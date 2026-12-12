@@ -1,173 +1,155 @@
 package updater
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
-func TestCompareVersions(t *testing.T) {
-	cases := []struct {
-		a, b string
-		want int
-	}{
-		{"0.1.0", "0.1.0", 0},
-		{"v0.1.0", "0.1.0", 0},
-		{"V1.2.3", "v1.2.3", 0},
-		{"1.2", "1.2.0", 0},
-		{"0.2.0", "0.1.0", 1},
-		{"0.1.0", "0.2.0", -1},
-		{"1.0.0", "0.9.99", 1},
-		{"1.0.0", "1.0.0-beta.1", 1},
-		{"1.0.0-beta.1", "1.0.0", -1},
-		{"1.0.0-alpha", "1.0.0-alpha.1", -1},
-		{"1.0.0-alpha.1", "1.0.0-alpha.beta", -1},
-		{"1.0.0-beta.2", "1.0.0-beta.10", -1},
-		{"1.0.0-rc.1", "1.0.0-beta.9", 1},
-		{"1.0.0+build.1", "1.0.0+build.2", 0},
-		{"1.0.1-alpha.1", "1.0.0", 1},
-	}
+type fakeBackend struct {
+	enabled  bool
+	checkFn  func(context.Context) (*Release, error)
+	relaunch func()
+}
 
-	for _, tc := range cases {
-		if got := CompareVersions(tc.a, tc.b); got != tc.want {
-			t.Errorf("CompareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
-		}
+func (f *fakeBackend) Enabled() bool {
+	return f.enabled
+}
+
+func (f *fakeBackend) Check(ctx context.Context) (*Release, error) {
+	if f.checkFn != nil {
+		return f.checkFn(ctx)
+	}
+	return nil, nil
+}
+
+func (f *fakeBackend) Relaunch() {
+	if f.relaunch != nil {
+		f.relaunch()
 	}
 }
 
-func TestMatchReleaseAsset(t *testing.T) {
-	assets := []githubAsset{
-		{Name: "nelan-0.2.0-windows-amd64.zip", Size: 100, BrowserDownloadURL: "https://dl/win.zip"},
-		{Name: "nelan-setup-0.2.0-windows-amd64.exe", Size: 200, BrowserDownloadURL: "https://dl/win-setup.exe"},
-		{Name: "nelan-0.2.0-macos-arm64.dmg", Size: 300, BrowserDownloadURL: "https://dl/mac-arm64.dmg"},
-		{Name: "nelan-0.2.0-macos-amd64.dmg", Size: 310, BrowserDownloadURL: "https://dl/mac-amd64.dmg"},
-		{Name: "SHA256SUMS.txt", Size: 50, BrowserDownloadURL: "https://dl/SHA256SUMS.txt"},
+func TestManagerDisabledBuild(t *testing.T) {
+	mgr := NewManager(Options{
+		CurrentVersion: "0.1.0",
+		Backend:        &fakeBackend{enabled: false},
+	})
+
+	// Silent check on disabled build stays quietly in StatusIdle with no error.
+	if err := mgr.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("CheckSilent on disabled build returned err=%v, want nil", err)
+	}
+	if st := mgr.State(); st.Status != StatusIdle || st.Error != "" {
+		t.Fatalf("unexpected state after CheckSilent on disabled build: %+v", st)
 	}
 
-	// Windows writable -> zip
-	a, sha, err := matchReleaseAsset(assets, "v0.2.0", "windows", "amd64", true)
-	if err != nil {
-		t.Fatalf("windows writable failed: %v", err)
+	// Manual check on disabled build reports StatusError and ErrUpdatesDisabled.
+	err := mgr.Check(context.Background())
+	if !errors.Is(err, mygo.ErrUpdatesDisabled) {
+		t.Fatalf("Check on disabled build returned err=%v, want ErrUpdatesDisabled", err)
 	}
-	if a.Name != "nelan-0.2.0-windows-amd64.zip" || sha != "https://dl/SHA256SUMS.txt" {
-		t.Fatalf("got asset=%+v sha=%q", a, sha)
-	}
-
-	// Windows non-writable -> setup.exe
-	a, sha, err = matchReleaseAsset(assets, "0.2.0", "windows", "amd64", false)
-	if err != nil {
-		t.Fatalf("windows non-writable failed: %v", err)
-	}
-	if a.Name != "nelan-setup-0.2.0-windows-amd64.exe" || sha != "https://dl/SHA256SUMS.txt" {
-		t.Fatalf("got asset=%+v sha=%q", a, sha)
+	if st := mgr.State(); st.Status != StatusError || st.Error == "" || st.LastCheckSilent {
+		t.Fatalf("unexpected state after manual Check on disabled build: %+v", st)
 	}
 
-	// Windows writable but zip missing -> fallback to setup.exe
-	noZip := []githubAsset{
-		{Name: "nelan-setup-0.2.0-windows-amd64.exe", Size: 200, BrowserDownloadURL: "https://dl/win-setup.exe"},
+	// Backend returning ErrUpdatesDisabled directly behaves identically.
+	mgrErr := NewManager(Options{
+		CurrentVersion: "0.1.0",
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return nil, mygo.ErrUpdatesDisabled
+			},
+		},
+	})
+	if err := mgrErr.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("CheckSilent with ErrUpdatesDisabled returned err=%v, want nil", err)
 	}
-	a, _, err = matchReleaseAsset(noZip, "0.2.0", "windows", "amd64", true)
-	if err != nil || a.Name != "nelan-setup-0.2.0-windows-amd64.exe" {
-		t.Fatalf("expected fallback to setup exe, got asset=%+v err=%v", a, err)
+	if st := mgrErr.State(); st.Status != StatusIdle || st.Error != "" {
+		t.Fatalf("unexpected state after CheckSilent ErrUpdatesDisabled: %+v", st)
 	}
-
-	// macOS arm64 & amd64
-	for _, arch := range []string{"arm64", "amd64"} {
-		a, sha, err = matchReleaseAsset(assets, "0.2.0", "darwin", arch, true)
-		if err != nil {
-			t.Fatalf("darwin/%s failed: %v", arch, err)
-		}
-		want := fmt.Sprintf("nelan-0.2.0-macos-%s.dmg", arch)
-		if a.Name != want || sha != "https://dl/SHA256SUMS.txt" {
-			t.Fatalf("darwin/%s got asset=%+v sha=%q", arch, a, sha)
-		}
+	if err := mgrErr.Check(context.Background()); !errors.Is(err, mygo.ErrUpdatesDisabled) {
+		t.Fatalf("Check with ErrUpdatesDisabled returned err=%v, want ErrUpdatesDisabled", err)
 	}
-
-	// Unsupported OS
-	if _, _, err := matchReleaseAsset(assets, "0.2.0", "linux", "amd64", true); err == nil {
-		t.Fatal("expected unsupported OS error for linux")
+	if st := mgrErr.State(); st.Status != StatusError || st.Error == "" || st.LastCheckSilent {
+		t.Fatalf("unexpected state after Check ErrUpdatesDisabled: %+v", st)
 	}
 }
 
-func TestManagerLifecycleDownloadVerifyAndInstall(t *testing.T) {
-	payload := bytes.Repeat([]byte("nelan-binary-chunk-"), 8192) // ~155KB
-	sum := sha256.Sum256(payload)
-	hexSum := hex.EncodeToString(sum[:])
+func TestManagerUpToDateAndCheckErrors(t *testing.T) {
+	mgrUp := NewManager(Options{
+		CurrentVersion: "v0.3.0",
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return nil, nil
+			},
+		},
+	})
+	if err := mgrUp.CheckSilent(context.Background()); err != nil {
+		t.Fatalf("CheckSilent up-to-date failed: %v", err)
+	}
+	if st := mgrUp.State(); st.Status != StatusUpToDate || st.LatestVersion != "0.3.0" || st.Installed || !st.LastCheckSilent {
+		t.Fatalf("unexpected up-to-date state: %+v", st)
+	}
 
-	assetName := "nelan-0.2.0-windows-amd64.zip"
-	var serveCorruptChecksum atomic.Bool
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/releases/latest":
-			rel := githubRelease{
-				TagName: "v0.2.0",
-				HTMLURL: "https://github.com/Voemp/nelan/releases/tag/v0.2.0",
-				Body:    "Release 0.2.0",
-				Assets: []githubAsset{
-					{
-						Name:               assetName,
-						Size:               int64(len(payload)),
-						BrowserDownloadURL: srv.URL + "/download/" + assetName,
-					},
-					{
-						Name:               "SHA256SUMS.txt",
-						Size:               128,
-						BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt",
-					},
-				},
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(rel)
-		case "/download/" + assetName:
-			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
-			const chunk = 16 * 1024
-			for off := 0; off < len(payload); off += chunk {
-				end := min(off+chunk, len(payload))
-				_, _ = w.Write(payload[off:end])
-				if fl, ok := w.(http.Flusher); ok {
-					fl.Flush()
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-		case "/download/SHA256SUMS.txt":
-			digest := hexSum
-			if serveCorruptChecksum.Load() {
-				digest = "0000000000000000000000000000000000000000000000000000000000000000"
-			}
-			_, _ = fmt.Fprintf(w, "%s  %s\n", digest, assetName)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
+	// Subsequent check error when no pending release exists must clear LatestVersion so badge stays hidden.
+	mgrFail := NewManager(Options{
+		CurrentVersion: "0.3.0",
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return nil, errors.New("network timeout")
+			},
+		},
+	})
+	if err := mgrFail.CheckSilent(context.Background()); err == nil {
+		t.Fatal("expected silent check error")
+	}
+	if st := mgrFail.State(); st.Status != StatusError || !st.LastCheckSilent || st.Error == "" || st.LatestVersion != "" {
+		t.Fatalf("unexpected silent error state: %+v", st)
+	}
+}
 
-	dlDir := t.TempDir()
-	var appliedPath, appliedName string
-	var exited atomic.Bool
+func TestManagerLifecycleWithDeltaFallbackAndRelaunch(t *testing.T) {
+	releaseDate := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	var backendRelaunched, onRelaunchCalled atomic.Bool
 	var logged []string
+	var logMu sync.Mutex
 
 	mgr := NewManager(Options{
-		CurrentVersion:  "0.1.0",
-		DownloadDir:     dlDir,
-		ReleaseURL:      srv.URL + "/releases/latest",
-		GOOS:            "windows",
-		GOARCH:          "amd64",
-		DirWritable:     func() bool { return true },
-		ApplyFunc:       func(_ context.Context, p, name string) error { appliedPath, appliedName = p, name; return nil },
-		OnExitForUpdate: func() { exited.Store(true) },
-		Logger:          func(lvl, msg string) { logged = append(logged, lvl+":"+msg) },
+		CurrentVersion: "0.1.0",
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return &Release{
+					Version: "v0.2.0",
+					Notes:   "Bug fixes and improvements",
+					Date:    releaseDate,
+					Install: func(_ context.Context, progress func(downloaded, total int64)) error {
+						// Simulate delta download up to 60%, then delta failure falling back to full archive.
+						progress(30, 100)
+						progress(60, 100)
+						progress(10, 1000)
+						progress(500, 1000)
+						progress(1000, 1000)
+						return nil
+					},
+				}, nil
+			},
+			relaunch: func() { backendRelaunched.Store(true) },
+		},
+		OnRelaunch: func() { onRelaunchCalled.Store(true) },
+		Logger: func(lvl, msg string) {
+			logMu.Lock()
+			logged = append(logged, lvl+":"+msg)
+			logMu.Unlock()
+		},
 	})
 
 	ch1, unsub1 := mgr.Subscribe()
@@ -178,8 +160,6 @@ func TestManagerLifecycleDownloadVerifyAndInstall(t *testing.T) {
 	if err := mgr.Check(context.Background()); err != nil {
 		t.Fatalf("Check failed: %v", err)
 	}
-
-	// Both subscribers should receive notification.
 	for i, ch := range []<-chan struct{}{ch1, ch2} {
 		select {
 		case <-ch:
@@ -192,28 +172,56 @@ func TestManagerLifecycleDownloadVerifyAndInstall(t *testing.T) {
 	unsub2()
 
 	st := mgr.State()
-	if st.Status != StatusAvailable || st.LatestVersion != "0.2.0" || st.AssetName != assetName {
+	if st.Status != StatusAvailable || st.LatestVersion != "0.2.0" || st.ReleaseNotes != "Bug fixes and improvements" || !st.ReleaseDate.Equal(releaseDate) || st.Installed {
 		t.Fatalf("unexpected state after Check: %+v", st)
 	}
 
-	// First test checksum mismatch error & cleanup of .part file.
-	serveCorruptChecksum.Store(true)
-	if err := mgr.Download(context.Background()); err == nil {
-		t.Fatal("expected checksum mismatch error")
-	}
-	stErr := mgr.State()
-	if stErr.Status != StatusError || stErr.Error == "" || stErr.DownloadedPath != "" {
-		t.Fatalf("unexpected state after checksum mismatch: %+v", stErr)
-	}
-	partPath := filepath.Join(dlDir, "updates", "0.2.0", assetName+".part")
-	if _, err := os.Stat(partPath); !os.IsNotExist(err) {
-		t.Fatalf("corrupt .part file should be deleted, stat err=%v", err)
+	// InstallAndRestart before Download must fail.
+	if err := mgr.InstallAndRestart(context.Background()); err == nil {
+		t.Fatal("expected InstallAndRestart before Download to fail")
 	}
 
-	// Now serve valid checksum and observe streaming progress -> StatusReady.
-	serveCorruptChecksum.Store(false)
-	var sawDownloading atomic.Bool
-	var maxSeenProgress float32
+	// Observe progress transitions including delta->full fallback reset.
+	var mu sync.Mutex
+	var seenProgress []float32
+	stepObserved := make(chan struct{}, 16)
+	progressGate := make(chan struct{})
+	var gateOnce sync.Once
+
+	mgr.opts.Backend = &fakeBackend{
+		enabled: true,
+		checkFn: func(context.Context) (*Release, error) {
+			return &Release{
+				Version: "v0.2.0",
+				Notes:   "Bug fixes and improvements",
+				Date:    releaseDate,
+				Install: func(_ context.Context, progress func(downloaded, total int64)) error {
+					// Simulate delta download up to 60%, then delta failure falling back to full archive.
+					for _, step := range [][2]int64{{30, 100}, {60, 100}, {10, 1000}, {500, 1000}} {
+						progress(step[0], step[1])
+						select {
+						case <-stepObserved:
+						case <-time.After(time.Second):
+						}
+					}
+					gateOnce.Do(func() { close(progressGate) })
+					progress(1000, 1000)
+					return nil
+				},
+			}, nil
+		},
+		relaunch: func() { backendRelaunched.Store(true) },
+	}
+	// Refresh pending release with gated Install while preserving Ready/Available state test flow.
+	if err := mgr.Check(context.Background()); err != nil {
+		t.Fatalf("re-Check before Download failed: %v", err)
+	}
+	// Drain ch1 from the re-Check above.
+	select {
+	case <-ch1:
+	default:
+	}
+
 	doneObserve := make(chan struct{})
 	go func() {
 		defer close(doneObserve)
@@ -222,15 +230,20 @@ func TestManagerLifecycleDownloadVerifyAndInstall(t *testing.T) {
 			case <-ch1:
 				s := mgr.State()
 				if s.Status == StatusDownloading {
-					sawDownloading.Store(true)
-					if s.Progress > maxSeenProgress {
-						maxSeenProgress = s.Progress
+					mu.Lock()
+					if s.Progress > 0 {
+						seenProgress = append(seenProgress, s.Progress)
+						select {
+						case stepObserved <- struct{}{}:
+						default:
+						}
 					}
+					mu.Unlock()
 				}
 				if s.Status == StatusReady {
 					return
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(3 * time.Second):
 				return
 			}
 		}
@@ -239,94 +252,151 @@ func TestManagerLifecycleDownloadVerifyAndInstall(t *testing.T) {
 	if err := mgr.Download(context.Background()); err != nil {
 		t.Fatalf("Download failed: %v", err)
 	}
+	<-progressGate
 	<-doneObserve
 
-	if !sawDownloading.Load() {
-		t.Fatal("expected to observe StatusDownloading progress notifications")
+	mu.Lock()
+	sawDrop := false
+	for i := 1; i < len(seenProgress); i++ {
+		if seenProgress[i] < seenProgress[i-1] {
+			sawDrop = true
+			break
+		}
+	}
+	progLen := len(seenProgress)
+	mu.Unlock()
+	if progLen == 0 || !sawDrop {
+		t.Fatalf("expected live progress including delta->full fallback reset, got %v", seenProgress)
 	}
 
 	ready := mgr.State()
-	if ready.Status != StatusReady || ready.Progress != 1 || ready.DownloadedBytes != int64(len(payload)) {
+	if ready.Status != StatusReady || !ready.Installed || ready.Progress != 1 || ready.Error != "" {
 		t.Fatalf("unexpected ready state: %+v", ready)
 	}
-	gotBytes, err := os.ReadFile(ready.DownloadedPath)
-	if err != nil || !bytes.Equal(gotBytes, payload) {
-		t.Fatalf("downloaded file mismatch: err=%v len=%d", err, len(gotBytes))
+
+	// Subsequent Check for same version preserves StatusReady & Installed=true.
+	if err := mgr.Check(context.Background()); err != nil {
+		t.Fatalf("re-Check failed: %v", err)
+	}
+	if stAfter := mgr.State(); stAfter.Status != StatusReady || !stAfter.Installed {
+		t.Fatalf("re-Check should preserve StatusReady & Installed=true: %+v", stAfter)
 	}
 
-	// Install & restart invokes ApplyFunc and OnExitForUpdate.
 	if err := mgr.InstallAndRestart(context.Background()); err != nil {
 		t.Fatalf("InstallAndRestart failed: %v", err)
 	}
-	if appliedPath != ready.DownloadedPath || appliedName != assetName || !exited.Load() {
-		t.Fatalf("install hooks mismatch: path=%q name=%q exited=%v", appliedPath, appliedName, exited.Load())
+	if !onRelaunchCalled.Load() || backendRelaunched.Load() {
+		t.Fatalf("expected OnRelaunch hook to be invoked: onRelaunch=%v backend=%v", onRelaunchCalled.Load(), backendRelaunched.Load())
 	}
-	if len(logged) == 0 {
-		t.Fatal("expected logger to record update events")
+	if stInstall := mgr.State(); stInstall.Status != StatusInstalling {
+		t.Fatalf("expected StatusInstalling after InstallAndRestart, got %+v", stInstall)
+	}
+
+	logMu.Lock()
+	hasLogs := len(logged) > 0
+	logMu.Unlock()
+	if !hasLogs {
+		t.Fatal("expected logger to record lifecycle events")
 	}
 }
 
-func TestManagerCheckSilentAndApplyError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/up-to-date":
-			_ = json.NewEncoder(w).Encode(githubRelease{TagName: "v0.1.0"})
-		case "/fail":
-			http.Error(w, "upstream down", http.StatusBadGateway)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
+func TestManagerDownloadErrorPreservesPendingForRetry(t *testing.T) {
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+	var relaunched atomic.Bool
 
 	mgr := NewManager(Options{
 		CurrentVersion: "0.1.0",
-		ReleaseURL:     srv.URL + "/up-to-date",
-		DownloadDir:    t.TempDir(),
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return &Release{
+					Version: "0.2.0",
+					Install: func(_ context.Context, progress func(downloaded, total int64)) error {
+						progress(50, 100)
+						if failFirst.Swap(false) {
+							return errors.New("signature verification failed")
+						}
+						progress(100, 100)
+						return nil
+					},
+				}, nil
+			},
+			relaunch: func() { relaunched.Store(true) },
+		},
 	})
-	if err := mgr.CheckSilent(context.Background()); err != nil {
-		t.Fatalf("CheckSilent up-to-date failed: %v", err)
-	}
-	if st := mgr.State(); st.Status != StatusUpToDate || !st.LastCheckSilent {
-		t.Fatalf("unexpected silent up-to-date state: %+v", st)
+
+	if err := mgr.Check(context.Background()); err != nil {
+		t.Fatalf("Check failed: %v", err)
 	}
 
-	mgrFail := NewManager(Options{
+	// First Download fails -> StatusError, preserves LatestVersion & pending release.
+	if err := mgr.Download(context.Background()); err == nil {
+		t.Fatal("expected first Download to fail")
+	}
+	stErr := mgr.State()
+	if stErr.Status != StatusError || stErr.LatestVersion != "0.2.0" || stErr.Installed || stErr.Error == "" {
+		t.Fatalf("unexpected state after Download failure: %+v", stErr)
+	}
+
+	// Retry Download succeeds -> StatusReady -> InstallAndRestart calls Backend.Relaunch.
+	if err := mgr.Download(context.Background()); err != nil {
+		t.Fatalf("retry Download failed: %v", err)
+	}
+	stReady := mgr.State()
+	if stReady.Status != StatusReady || !stReady.Installed || stReady.Progress != 1 || stReady.Error != "" {
+		t.Fatalf("unexpected state after retry Download: %+v", stReady)
+	}
+
+	if err := mgr.InstallAndRestart(context.Background()); err != nil {
+		t.Fatalf("InstallAndRestart failed: %v", err)
+	}
+	if !relaunched.Load() {
+		t.Fatal("expected Backend.Relaunch() to be called when OnRelaunch is nil")
+	}
+}
+
+func TestManagerConcurrentSubscribeFanOut(t *testing.T) {
+	mgr := NewManager(Options{
 		CurrentVersion: "0.1.0",
-		ReleaseURL:     srv.URL + "/fail",
-		DownloadDir:    t.TempDir(),
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return &Release{
+					Version: "0.2.0",
+					Install: func(context.Context, func(int64, int64)) error { return nil },
+				}, nil
+			},
+		},
 	})
-	if err := mgrFail.CheckSilent(context.Background()); err == nil {
-		t.Fatal("expected error from failing silent check")
+
+	const numSubs = 8
+	chans := make([]<-chan struct{}, numSubs)
+	unsubs := make([]func(), numSubs)
+	for i := range numSubs {
+		chans[i], unsubs[i] = mgr.Subscribe()
 	}
-	if st := mgrFail.State(); st.Status != StatusError || !st.LastCheckSilent || st.Error == "" {
-		t.Fatalf("unexpected silent error state: %+v", st)
+	defer func() {
+		for _, u := range unsubs {
+			u()
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for i := range numSubs {
+		wg.Add(1)
+		go func(ch <-chan struct{}) {
+			defer wg.Done()
+			select {
+			case <-ch:
+			case <-time.After(2 * time.Second):
+				t.Errorf("subscriber timed out waiting for Check notification")
+			}
+		}(chans[i])
 	}
 
-	// ApplyFunc error keeps DownloadedPath for retry and does not call OnExitForUpdate.
-	var exited atomic.Bool
-	dummyFile := filepath.Join(t.TempDir(), "nelan.zip")
-	_ = os.WriteFile(dummyFile, []byte("zip"), 0o644)
-	mgrApplyErr := NewManager(Options{
-		CurrentVersion:  "0.1.0",
-		DownloadDir:     t.TempDir(),
-		ApplyFunc:       func(context.Context, string, string) error { return errors.New("apply boom") },
-		OnExitForUpdate: func() { exited.Store(true) },
-	})
-	mgrApplyErr.mu.Lock()
-	mgrApplyErr.state.Status = StatusReady
-	mgrApplyErr.state.LatestVersion = "0.2.0"
-	mgrApplyErr.state.AssetName = "nelan-0.2.0-windows-amd64.zip"
-	mgrApplyErr.state.DownloadedPath = dummyFile
-	mgrApplyErr.mu.Unlock()
-
-	if err := mgrApplyErr.InstallAndRestart(context.Background()); err == nil {
-		t.Fatal("expected ApplyFunc error")
+	if err := mgr.Check(context.Background()); err != nil {
+		t.Fatalf("Check failed: %v", err)
 	}
-	if exited.Load() {
-		t.Fatal("OnExitForUpdate should not be called when ApplyFunc fails")
-	}
-	if st := mgrApplyErr.State(); st.Status != StatusError || st.DownloadedPath != dummyFile {
-		t.Fatalf("expected StatusError with preserved DownloadedPath, got %+v", st)
-	}
+	wg.Wait()
 }

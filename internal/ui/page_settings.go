@@ -40,10 +40,10 @@ func updateButtonPhase(st updater.State) updateBtnPhase {
 	case updater.StatusInstalling:
 		return updatePhaseInstalling
 	case updater.StatusError:
-		if st.DownloadedPath != "" {
+		if st.Installed {
 			return updatePhaseReady
 		}
-		if st.LatestVersion != "" && st.AssetURL != "" {
+		if st.LatestVersion != "" {
 			return updatePhaseDownload
 		}
 		return updatePhaseCheck
@@ -443,7 +443,7 @@ func (w *workspace) renderSettingsPage() {
 									}),
 								)
 							case updatePhaseInstalling:
-								kit.Button("正在安装…",
+								kit.Button("正在重启…",
 									kit.WithVariant(kit.ButtonPrimary),
 									kit.WithSize(kit.SizeSM),
 									kit.WithIcon(kit.IconRefresh),

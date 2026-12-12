@@ -24,7 +24,6 @@ import (
 )
 
 func main() {
-	updater.CleanupOldBinaries()
 	logger := log.New(os.Stderr, "nelan: ", log.LstdFlags)
 	// zju-connect writes raw gateway errors to the standard logger.
 	log.SetOutput(io.Discard)
@@ -121,10 +120,9 @@ func main() {
 	}
 	updateMgr := updater.NewManager(updater.Options{
 		CurrentVersion: appVersion,
-		DownloadDir:    appDir,
-		OnExitForUpdate: func() {
+		OnRelaunch: func() {
 			quitting.Store(true)
-			mygo.App.Quit()
+			mygo.App.Relaunch()
 		},
 		Logger: func(level, msg string) {
 			service.Log(app.LogLevel(level), msg)

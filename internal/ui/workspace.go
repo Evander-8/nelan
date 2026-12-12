@@ -992,7 +992,7 @@ func shouldShowUpdateBadge(st updater.State) bool {
 	case updater.StatusAvailable, updater.StatusDownloading, updater.StatusReady, updater.StatusInstalling:
 		return st.LatestVersion != ""
 	case updater.StatusError:
-		return st.LatestVersion != ""
+		return st.Installed || st.LatestVersion != ""
 	default:
 		return false
 	}
@@ -1044,9 +1044,9 @@ func (w *workspace) handleUpdateAction(c *ui.Context) {
 	case updater.StatusAvailable:
 		w.startDownloadUpdate(c)
 	case updater.StatusError:
-		if st.DownloadedPath != "" {
+		if st.Installed {
 			w.startInstallUpdate(c)
-		} else if st.AssetURL != "" {
+		} else if st.LatestVersion != "" {
 			w.startDownloadUpdate(c)
 		} else {
 			w.startCheckUpdate(c)
@@ -1063,9 +1063,9 @@ func (w *workspace) renderTitlebarUpdateBadge(c *ui.Context) {
 		case updater.StatusReady:
 			return "更新已就绪 · 点击安装重启"
 		case updater.StatusInstalling:
-			return "正在安装更新…"
+			return "正在重启更新…"
 		case updater.StatusError:
-			if st.DownloadedPath != "" {
+			if st.Installed {
 				return "更新已就绪 · 点击安装重启"
 			}
 			return "发现新版本 v" + st.LatestVersion + " · 点击下载"
@@ -1076,7 +1076,7 @@ func (w *workspace) renderTitlebarUpdateBadge(c *ui.Context) {
 
 	isReadyLook := func() bool {
 		st := w.updateState.Get()
-		return st.Status == updater.StatusReady || st.Status == updater.StatusInstalling || (st.Status == updater.StatusError && st.DownloadedPath != "")
+		return st.Status == updater.StatusReady || st.Status == updater.StatusInstalling || (st.Status == updater.StatusError && st.Installed)
 	}
 
 	badge := ui.ButtonBase().

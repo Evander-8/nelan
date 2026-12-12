@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -14,8 +11,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -3518,6 +3513,22 @@ func TestAutoLoginRaceAndQueuedProfileChallengeModal(t *testing.T) {
 	assertCleanUI(t, tt)
 }
 
+type fakeUpdaterBackend struct {
+	enabled  bool
+	checkFn  func(context.Context) (*updater.Release, error)
+	relaunch func()
+}
+
+func (f *fakeUpdaterBackend) Enabled() bool { return f.enabled }
+func (f *fakeUpdaterBackend) Check(ctx context.Context) (*updater.Release, error) {
+	return f.checkFn(ctx)
+}
+func (f *fakeUpdaterBackend) Relaunch() {
+	if f.relaunch != nil {
+		f.relaunch()
+	}
+}
+
 func TestInAppUpdateTitlebarBadgeAndAboutButton(t *testing.T) {
 	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 	if err != nil {
@@ -3525,76 +3536,36 @@ func TestInAppUpdateTitlebarBadgeAndAboutButton(t *testing.T) {
 	}
 	defer service.Close()
 
-	assetName := "nelan-9.9.0-windows-amd64.zip"
-	part1 := bytes.Repeat([]byte("A"), 32*1024)
-	part2 := bytes.Repeat([]byte("B"), 32*1024)
-	fullPayload := append(slices.Clone(part1), part2...)
-	sum := sha256.Sum256(fullPayload)
-	hexSum := hex.EncodeToString(sum[:])
-
 	firstChunkSent := make(chan struct{})
 	continueDownload := make(chan struct{})
 	var closeFirstOnce sync.Once
+	var installCalled, relaunchCalled atomic.Bool
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/releases/latest":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v9.9.0",
-				"html_url": "https://github.com/Voemp/nelan/releases/tag/v9.9.0",
-				"body":     "Mock release v9.9.0",
-				"assets": []map[string]any{
-					{
-						"name":                 assetName,
-						"size":                 len(fullPayload),
-						"browser_download_url": srv.URL + "/assets/" + assetName,
-					},
-					{
-						"name":                 "SHA256SUMS.txt",
-						"size":                 128,
-						"browser_download_url": srv.URL + "/assets/SHA256SUMS.txt",
-					},
-				},
-			})
-		case "/assets/" + assetName:
-			w.Header().Set("Content-Length", strconv.Itoa(len(fullPayload)))
-			_, _ = w.Write(part1)
-			if fl, ok := w.(http.Flusher); ok {
-				fl.Flush()
-			}
-			closeFirstOnce.Do(func() { close(firstChunkSent) })
-			select {
-			case <-continueDownload:
-			case <-time.After(5 * time.Second):
-			}
-			_, _ = w.Write(part2)
-		case "/assets/SHA256SUMS.txt":
-			_, _ = fmt.Fprintf(w, "%s  %s\n", hexSum, assetName)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	var appliedPath, appliedName string
-	var applyCalled, exitCalled atomic.Bool
 	mgr := updater.NewManager(updater.Options{
 		CurrentVersion: "0.1.0",
-		DownloadDir:    t.TempDir(),
-		ReleaseURL:     srv.URL + "/releases/latest",
-		GOOS:           "windows",
-		GOARCH:         "amd64",
-		DirWritable:    func() bool { return true },
-		ApplyFunc: func(_ context.Context, assetPath, name string) error {
-			appliedPath = assetPath
-			appliedName = name
-			applyCalled.Store(true)
-			return nil
+		Backend: &fakeUpdaterBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*updater.Release, error) {
+				return &updater.Release{
+					Version: "v9.9.0",
+					Notes:   "Mock release v9.9.0",
+					Date:    time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC),
+					Install: func(_ context.Context, progress func(downloaded, total int64)) error {
+						installCalled.Store(true)
+						progress(32*1024, 64*1024)
+						closeFirstOnce.Do(func() { close(firstChunkSent) })
+						select {
+						case <-continueDownload:
+						case <-time.After(5 * time.Second):
+						}
+						progress(64*1024, 64*1024)
+						return nil
+					},
+				}, nil
+			},
 		},
-		OnExitForUpdate: func() {
-			exitCalled.Store(true)
+		OnRelaunch: func() {
+			relaunchCalled.Store(true)
 		},
 	})
 
@@ -3644,7 +3615,7 @@ func TestInAppUpdateTitlebarBadgeAndAboutButton(t *testing.T) {
 	select {
 	case <-firstChunkSent:
 	case <-time.After(3 * time.Second):
-		t.Fatal("等待服务器发送首个下载分片超时")
+		t.Fatal("等待触发首次下载进度回调超时")
 	}
 
 	hasTextPrefix := func(prefix string) bool {
@@ -3666,16 +3637,13 @@ func TestInAppUpdateTitlebarBadgeAndAboutButton(t *testing.T) {
 		return tt.HasText("更新已就绪 · 点击安装重启") && tt.HasText("安装并重启")
 	})
 
-	// 4. Click titlebar badge -> ApplyFunc and OnExitForUpdate invoked.
+	// 4. Click titlebar badge -> Install and OnRelaunch invoked.
 	if err := tt.Click("更新已就绪 · 点击安装重启"); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, tt, "apply and exit hooks invoked", func() bool {
-		return applyCalled.Load() && exitCalled.Load()
+	waitUntil(t, tt, "relaunch hook invoked", func() bool {
+		return installCalled.Load() && relaunchCalled.Load()
 	})
-	if appliedPath == "" || appliedName != assetName {
-		t.Fatalf("ApplyFunc 参数异常：path=%q name=%q", appliedPath, appliedName)
-	}
 
 	assertCleanUI(t, tt)
 }

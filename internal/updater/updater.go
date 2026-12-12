@@ -2,27 +2,20 @@ package updater
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 const (
 	// DefaultVersion is the fallback version when the executable has no embedded version.
 	DefaultVersion = "0.1.0"
-	// DefaultReleaseURL is the GitHub Releases API endpoint for nelan.
-	DefaultReleaseURL = "https://api.github.com/repos/Voemp/nelan/releases/latest"
+
+	errUpdatesDisabledMessage = "当前构建不支持自动更新（仅正式安装包且目录可写时可用）"
 )
 
 // Status represents the lifecycle state of the in-app updater.
@@ -39,61 +32,84 @@ const (
 	StatusError       Status = "error"
 )
 
+// Release describes a newer version returned by Backend.Check.
+type Release struct {
+	Version string
+	Notes   string
+	Date    time.Time
+	Install func(ctx context.Context, progress func(downloaded, total int64)) error
+}
+
+// Backend abstracts official mygo.Updater and mygo.App.Relaunch for deterministic testing.
+type Backend interface {
+	Enabled() bool
+	Check(ctx context.Context) (*Release, error)
+	Relaunch()
+}
+
+type mygoBackend struct {
+	onRelaunch func()
+}
+
+func (b mygoBackend) Enabled() bool {
+	return mygo.Updater.Enabled()
+}
+
+func (b mygoBackend) Check(ctx context.Context) (*Release, error) {
+	up, err := mygo.Updater.Check(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if up == nil {
+		return nil, nil
+	}
+	return &Release{
+		Version: up.Version,
+		Notes:   up.Notes,
+		Date:    up.Date,
+		Install: up.Install,
+	}, nil
+}
+
+func (b mygoBackend) Relaunch() {
+	if b.onRelaunch != nil {
+		b.onRelaunch()
+		return
+	}
+	mygo.App.Relaunch()
+}
+
 // State is a snapshot of the updater's current version, release info, download progress, and error state.
 type State struct {
 	CurrentVersion  string
 	Status          Status
 	LatestVersion   string
-	ReleaseURL      string
 	ReleaseNotes    string
-	AssetName       string
-	AssetURL        string
-	AssetSize       int64
+	ReleaseDate     time.Time
 	DownloadedBytes int64
 	TotalBytes      int64
 	Progress        float32
-	DownloadedPath  string
+	Installed       bool
 	Error           string
 	LastCheckSilent bool
 }
 
 // Options configures a Manager instance.
 type Options struct {
-	CurrentVersion  string
-	DownloadDir     string
-	ReleaseURL      string
-	HTTPClient      *http.Client
-	GOOS            string
-	GOARCH          string
-	DirWritable     func() bool
-	ApplyFunc       func(ctx context.Context, assetPath, assetName string) error
-	OnExitForUpdate func()
-	Logger          func(level string, msg string)
+	CurrentVersion string
+	Backend        Backend
+	OnRelaunch     func()
+	Logger         func(level string, msg string)
 }
 
-type githubRelease struct {
-	TagName    string        `json:"tag_name"`
-	HTMLURL    string        `json:"html_url"`
-	Body       string        `json:"body"`
-	Draft      bool          `json:"draft"`
-	Prerelease bool          `json:"prerelease"`
-	Assets     []githubAsset `json:"assets"`
-}
-
-type githubAsset struct {
-	Name               string `json:"name"`
-	Size               int64  `json:"size"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-}
-
-// Manager coordinates checking GitHub releases, downloading verified update packages,
-// and invoking the platform installer with multi-subscriber UI notifications.
+// Manager coordinates checking, downloading/staging, and relaunching updates
+// on top of official mygo.Updater with multi-subscriber UI notifications.
 type Manager struct {
-	mu            sync.Mutex
-	opts          Options
-	state         State
-	sha256SumsURL string
-	subscribers   map[chan struct{}]struct{}
+	mu          sync.Mutex
+	opts        Options
+	state       State
+	pending     *Release
+	subscribers map[chan struct{}]struct{}
 }
 
 // NewManager creates an updater Manager with sensible defaults for missing options.
@@ -102,29 +118,8 @@ func NewManager(opts Options) *Manager {
 	if ver == "" {
 		ver = DefaultVersion
 	}
-	if strings.TrimSpace(opts.ReleaseURL) == "" {
-		opts.ReleaseURL = DefaultReleaseURL
-	}
-	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				ResponseHeaderTimeout: 30 * time.Second,
-				IdleConnTimeout:       90 * time.Second,
-			},
-		}
-	}
-	if strings.TrimSpace(opts.GOOS) == "" {
-		opts.GOOS = runtime.GOOS
-	}
-	if strings.TrimSpace(opts.GOARCH) == "" {
-		opts.GOARCH = runtime.GOARCH
-	}
-	if opts.DirWritable == nil {
-		opts.DirWritable = isExeDirWritable
-	}
-	if strings.TrimSpace(opts.DownloadDir) == "" {
-		opts.DownloadDir = filepath.Join(os.TempDir(), "nelan")
+	if opts.Backend == nil {
+		opts.Backend = mygoBackend{onRelaunch: opts.OnRelaunch}
 	}
 
 	return &Manager{
@@ -186,13 +181,13 @@ func (m *Manager) logf(level, format string, args ...any) {
 	}
 }
 
-// Check queries the configured release endpoint and reports availability.
+// Check queries the configured update backend and reports availability.
 func (m *Manager) Check(ctx context.Context) error {
 	return m.check(ctx, false)
 }
 
 // CheckSilent performs a background startup update check without triggering
-// non-actionable UI error or up-to-date toasts.
+// non-actionable UI errors or up-to-date toasts.
 func (m *Manager) CheckSilent(ctx context.Context) error {
 	return m.check(ctx, true)
 }
@@ -207,128 +202,128 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 		m.mu.Unlock()
 		return nil
 	}
+	backend := m.opts.Backend
+	currentVer := m.state.CurrentVersion
+	m.mu.Unlock()
+
+	if !backend.Enabled() {
+		return m.handleUpdatesDisabled(silent)
+	}
+
+	m.mu.Lock()
+	switch m.state.Status {
+	case StatusChecking, StatusDownloading, StatusInstalling:
+		m.mu.Unlock()
+		return nil
+	}
 	m.state.Status = StatusChecking
 	m.state.Error = ""
 	m.state.LastCheckSilent = silent
 	m.notifyLocked()
-	releaseURL := m.opts.ReleaseURL
-	currentVer := m.state.CurrentVersion
 	m.mu.Unlock()
 
-	rel, err := m.fetchRelease(ctx, releaseURL)
+	rel, err := backend.Check(ctx)
 	if err != nil {
-		m.setCheckError(err, silent)
+		if errors.Is(err, mygo.ErrUpdatesDisabled) {
+			return m.handleUpdatesDisabled(silent)
+		}
+		m.setCheckError(fmt.Errorf("检查更新失败：%w", err), silent)
 		return err
 	}
 
-	latestVer := normalizeVersion(rel.TagName)
-	if latestVer == "" {
-		err := errors.New("检查更新失败：远程版本标签为空")
-		m.setCheckError(err, silent)
-		return err
-	}
-
-	if CompareVersions(latestVer, currentVer) <= 0 {
+	if rel == nil {
 		m.mu.Lock()
+		m.pending = nil
 		m.state.Status = StatusUpToDate
-		m.state.LatestVersion = latestVer
-		m.state.ReleaseURL = rel.HTMLURL
-		m.state.ReleaseNotes = rel.Body
-		m.state.AssetName = ""
-		m.state.AssetURL = ""
-		m.state.AssetSize = 0
+		m.state.LatestVersion = currentVer
+		m.state.ReleaseNotes = ""
+		m.state.ReleaseDate = time.Time{}
 		m.state.DownloadedBytes = 0
 		m.state.TotalBytes = 0
 		m.state.Progress = 0
-		m.state.DownloadedPath = ""
+		m.state.Installed = false
 		m.state.Error = ""
 		m.state.LastCheckSilent = silent
-		m.sha256SumsURL = ""
 		m.notifyLocked()
 		m.mu.Unlock()
 		m.logf("INFO", "当前已是最新版本 v%s", currentVer)
 		return nil
 	}
 
-	writable := m.opts.DirWritable()
-	asset, shaURL, err := matchReleaseAsset(rel.Assets, latestVer, m.opts.GOOS, m.opts.GOARCH, writable)
-	if err != nil {
+	latestVer := normalizeVersion(rel.Version)
+	if latestVer == "" {
+		err := errors.New("检查更新失败：远程版本标签为空")
 		m.setCheckError(err, silent)
 		return err
 	}
 
 	m.mu.Lock()
-	sameReady := m.state.Status == StatusReady &&
-		m.state.LatestVersion == latestVer &&
-		m.state.AssetName == asset.Name &&
-		m.state.DownloadedPath != ""
-	if sameReady {
-		if _, statErr := os.Stat(m.state.DownloadedPath); statErr != nil {
-			sameReady = false
-		}
-	}
+	sameReady := m.state.Installed && m.state.LatestVersion == latestVer
 	if !sameReady {
+		m.pending = rel
 		m.state.Status = StatusAvailable
 		m.state.DownloadedBytes = 0
-		m.state.TotalBytes = asset.Size
+		m.state.TotalBytes = 0
 		m.state.Progress = 0
-		m.state.DownloadedPath = ""
+		m.state.Installed = false
+	} else {
+		m.state.Status = StatusReady
 	}
 	m.state.LatestVersion = latestVer
-	m.state.ReleaseURL = rel.HTMLURL
-	m.state.ReleaseNotes = rel.Body
-	m.state.AssetName = asset.Name
-	m.state.AssetURL = asset.BrowserDownloadURL
-	m.state.AssetSize = asset.Size
+	m.state.ReleaseNotes = rel.Notes
+	m.state.ReleaseDate = rel.Date
 	m.state.Error = ""
 	m.state.LastCheckSilent = silent
-	m.sha256SumsURL = shaURL
 	m.notifyLocked()
 	m.mu.Unlock()
 
-	m.logf("INFO", "发现新版本 v%s（%s）", latestVer, asset.Name)
+	m.logf("INFO", "发现新版本 v%s", latestVer)
 	return nil
+}
+
+func (m *Manager) handleUpdatesDisabled(silent bool) error {
+	if silent {
+		m.mu.Lock()
+		if m.state.Status != StatusIdle || m.state.Error != "" || !m.state.LastCheckSilent {
+			m.state.Status = StatusIdle
+			m.state.Error = ""
+			m.state.LastCheckSilent = true
+			m.notifyLocked()
+		}
+		m.mu.Unlock()
+		return nil
+	}
+
+	m.mu.Lock()
+	m.pending = nil
+	m.state.Status = StatusError
+	m.state.LatestVersion = ""
+	m.state.Installed = false
+	m.state.Error = errUpdatesDisabledMessage
+	m.state.LastCheckSilent = false
+	m.notifyLocked()
+	m.mu.Unlock()
+	m.logf("WARN", "%s", errUpdatesDisabledMessage)
+	return mygo.ErrUpdatesDisabled
 }
 
 func (m *Manager) setCheckError(err error, silent bool) {
 	m.mu.Lock()
 	m.state.Status = StatusError
+	if m.pending == nil && !m.state.Installed {
+		m.state.LatestVersion = ""
+	}
 	m.state.Error = err.Error()
 	m.state.LastCheckSilent = silent
 	m.notifyLocked()
 	m.mu.Unlock()
 	if !silent {
-		m.logf("WARN", "检查更新失败：%v", err)
+		m.logf("WARN", "%v", err)
 	}
 }
 
-func (m *Manager) fetchRelease(ctx context.Context, releaseURL string) (githubRelease, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL, nil)
-	if err != nil {
-		return githubRelease{}, fmt.Errorf("构造更新检查请求失败：%w", err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "nelan/"+m.state.CurrentVersion)
-
-	resp, err := m.opts.HTTPClient.Do(req)
-	if err != nil {
-		return githubRelease{}, fmt.Errorf("检查更新失败：%w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return githubRelease{}, fmt.Errorf("检查更新失败：HTTP %d", resp.StatusCode)
-	}
-
-	var rel githubRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
-		return githubRelease{}, fmt.Errorf("解析版本信息失败：%w", err)
-	}
-	return rel, nil
-}
-
-// Download streams the matched release asset into DownloadDir/updates/<version>/,
-// verifies its SHA-256 digest against SHA256SUMS.txt when present, and transitions to StatusReady.
+// Download invokes the release's official Install hook with live progress reporting,
+// verifying the update signature and staging/replacing the app files on disk.
 func (m *Manager) Download(ctx context.Context) error {
 	if m == nil {
 		return nil
@@ -339,213 +334,109 @@ func (m *Manager) Download(ctx context.Context) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if m.state.AssetURL == "" || m.state.AssetName == "" || m.state.LatestVersion == "" {
+	if m.state.Installed {
 		m.mu.Unlock()
-		return errors.New("没有可下载的更新包")
+		return nil
 	}
-	assetURL := m.state.AssetURL
-	assetName := filepath.Base(m.state.AssetName)
-	version := m.state.LatestVersion
-	totalBytes := m.state.AssetSize
-	shaURL := m.sha256SumsURL
+	if m.pending == nil || m.pending.Install == nil {
+		m.mu.Unlock()
+		return errors.New("没有可下载的更新")
+	}
 
+	rel := m.pending
+	ver := normalizeVersion(rel.Version)
 	m.state.Status = StatusDownloading
 	m.state.DownloadedBytes = 0
-	m.state.TotalBytes = totalBytes
+	m.state.TotalBytes = 0
 	m.state.Progress = 0
-	m.state.DownloadedPath = ""
+	m.state.Installed = false
 	m.state.Error = ""
 	m.state.LastCheckSilent = false
 	m.notifyLocked()
 	m.mu.Unlock()
 
-	failDownload := func(err error, partPath string) error {
-		if partPath != "" {
-			_ = os.Remove(partPath)
+	var (
+		progMu     sync.Mutex
+		lastProg   float32 = -1
+		lastTotal  int64   = -1
+		lastNotify time.Time
+	)
+
+	progress := func(downloaded, total int64) {
+		if downloaded < 0 {
+			downloaded = 0
 		}
+		var prog float32
+		if total > 0 {
+			prog = float32(downloaded) / float32(total)
+			if prog < 0 {
+				prog = 0
+			}
+			if prog > 1 {
+				prog = 1
+			}
+		}
+
+		progMu.Lock()
+		now := time.Now()
+		// Official mygo.Updater falls back from delta to full archive when delta patching fails,
+		// resetting downloaded bytes and changing total; reset progress smoothly on that transition.
+		reset := (lastTotal > 0 && total != lastTotal) || prog < lastProg
+		completed := total > 0 && downloaded >= total && lastProg < 1
+		shouldNotify := reset || completed || prog-lastProg >= 0.01 || lastNotify.IsZero() || now.Sub(lastNotify) >= 80*time.Millisecond
+		if shouldNotify {
+			lastProg = prog
+			lastTotal = total
+			lastNotify = now
+		}
+		progMu.Unlock()
+
+		if !shouldNotify {
+			return
+		}
+
+		m.mu.Lock()
+		if m.state.Status == StatusDownloading {
+			m.state.DownloadedBytes = downloaded
+			m.state.TotalBytes = total
+			m.state.Progress = prog
+			m.notifyLocked()
+		}
+		m.mu.Unlock()
+	}
+
+	if err := rel.Install(ctx, progress); err != nil {
 		m.mu.Lock()
 		m.state.Status = StatusError
-		m.state.Error = err.Error()
+		m.state.Error = fmt.Sprintf("下载更新失败：%v", err)
 		m.state.Progress = 0
 		m.state.DownloadedBytes = 0
-		m.state.DownloadedPath = ""
+		m.state.Installed = false
 		m.state.LastCheckSilent = false
 		m.notifyLocked()
 		m.mu.Unlock()
-		m.logf("ERROR", "下载更新失败：%v", err)
+		m.logf("WARN", "下载更新 v%s 失败：%v", ver, err)
 		return err
 	}
 
-	targetDir := filepath.Join(m.opts.DownloadDir, "updates", version)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return failDownload(fmt.Errorf("创建更新目录失败：%w", err), "")
-	}
-	finalPath := filepath.Join(targetDir, assetName)
-	partPath := finalPath + ".part"
-	_ = os.Remove(partPath)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
-	if err != nil {
-		return failDownload(fmt.Errorf("构造下载请求失败：%w", err), "")
-	}
-	req.Header.Set("User-Agent", "nelan/"+m.state.CurrentVersion)
-
-	resp, err := m.opts.HTTPClient.Do(req)
-	if err != nil {
-		return failDownload(fmt.Errorf("下载更新失败：%w", err), "")
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return failDownload(fmt.Errorf("下载更新失败：HTTP %d", resp.StatusCode), "")
-	}
-
-	if resp.ContentLength > 0 {
-		totalBytes = resp.ContentLength
-	}
-
-	outFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return failDownload(fmt.Errorf("创建临时更新文件失败：%w", err), "")
-	}
-
-	hasher := sha256.New()
-	mw := io.MultiWriter(outFile, hasher)
-	buf := make([]byte, 32*1024)
-
-	var written int64
-	var lastProg float32 = -1
-	lastNotify := time.Time{}
-
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, wErr := mw.Write(buf[:n]); wErr != nil {
-				_ = outFile.Close()
-				return failDownload(fmt.Errorf("写入更新文件失败：%w", wErr), partPath)
-			}
-			written += int64(n)
-
-			var prog float32
-			if totalBytes > 0 {
-				prog = float32(written) / float32(totalBytes)
-				if prog > 1 {
-					prog = 1
-				}
-			}
-			now := time.Now()
-			if prog-lastProg >= 0.01 || lastNotify.IsZero() || now.Sub(lastNotify) >= 80*time.Millisecond {
-				lastProg = prog
-				lastNotify = now
-				m.mu.Lock()
-				m.state.DownloadedBytes = written
-				m.state.TotalBytes = totalBytes
-				m.state.Progress = prog
-				m.notifyLocked()
-				m.mu.Unlock()
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			_ = outFile.Close()
-			return failDownload(fmt.Errorf("读取更新数据失败：%w", readErr), partPath)
-		}
-	}
-
-	if err := outFile.Sync(); err != nil {
-		_ = outFile.Close()
-		return failDownload(fmt.Errorf("刷新更新文件失败：%w", err), partPath)
-	}
-	if err := outFile.Close(); err != nil {
-		return failDownload(fmt.Errorf("关闭更新文件失败：%w", err), partPath)
-	}
-
-	if shaURL != "" {
-		gotSum := hex.EncodeToString(hasher.Sum(nil))
-		if err := m.verifySHA256(ctx, shaURL, assetName, gotSum); err != nil {
-			return failDownload(err, partPath)
-		}
-	}
-
-	_ = os.Remove(finalPath)
-	if err := os.Rename(partPath, finalPath); err != nil {
-		return failDownload(fmt.Errorf("保存更新文件失败：%w", err), partPath)
-	}
-
-	if totalBytes <= 0 {
-		totalBytes = written
-	}
 	m.mu.Lock()
+	if m.state.TotalBytes <= 0 && m.state.DownloadedBytes > 0 {
+		m.state.TotalBytes = m.state.DownloadedBytes
+	}
 	m.state.Status = StatusReady
-	m.state.DownloadedBytes = written
-	m.state.TotalBytes = totalBytes
 	m.state.Progress = 1
-	m.state.DownloadedPath = finalPath
+	m.state.Installed = true
 	m.state.Error = ""
 	m.state.LastCheckSilent = false
 	m.notifyLocked()
 	m.mu.Unlock()
 
-	m.logf("INFO", "更新包下载完成：%s (%d bytes)", assetName, written)
+	m.logf("INFO", "更新 v%s 下载并安装就绪，重启后生效", ver)
 	return nil
 }
 
-func (m *Manager) verifySHA256(ctx context.Context, shaURL, assetName, gotSum string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, shaURL, nil)
-	if err != nil {
-		return fmt.Errorf("构造校验文件请求失败：%w", err)
-	}
-	req.Header.Set("User-Agent", "nelan/"+m.state.CurrentVersion)
-
-	resp, err := m.opts.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("下载校验文件失败：%w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载校验文件失败：HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("读取校验文件失败：%w", err)
-	}
-
-	expected, ok := parseSHA256Sums(string(body), assetName)
-	if !ok {
-		return fmt.Errorf("校验文件缺少 %s 的摘要记录", assetName)
-	}
-	if !strings.EqualFold(expected, gotSum) {
-		return fmt.Errorf("更新包 SHA-256 校验失败：期望 %s，实际 %s", expected, gotSum)
-	}
-	return nil
-}
-
-func parseSHA256Sums(content, assetName string) (string, bool) {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		sum := strings.TrimSpace(fields[0])
-		name := strings.TrimPrefix(strings.TrimSpace(fields[len(fields)-1]), "*")
-		if filepath.Base(name) == assetName || name == assetName {
-			return sum, true
-		}
-	}
-	return "", false
-}
-
-// InstallAndRestart applies the downloaded update package and triggers OnExitForUpdate
-// when an automated restart is scheduled.
-func (m *Manager) InstallAndRestart(ctx context.Context) error {
+// InstallAndRestart relaunches the application into the already-installed update.
+func (m *Manager) InstallAndRestart(_ context.Context) error {
 	if m == nil {
 		return nil
 	}
@@ -554,95 +445,26 @@ func (m *Manager) InstallAndRestart(ctx context.Context) error {
 		m.mu.Unlock()
 		return nil
 	}
-	canInstall := m.state.DownloadedPath != "" && (m.state.Status == StatusReady || m.state.Status == StatusError)
-	if !canInstall {
+	if !m.state.Installed {
 		m.mu.Unlock()
-		return errors.New("更新包尚未下载就绪")
+		return errors.New("更新尚未安装就绪")
 	}
-	assetPath := m.state.DownloadedPath
-	assetName := m.state.AssetName
+	ver := m.state.LatestVersion
 	m.state.Status = StatusInstalling
 	m.state.Error = ""
 	m.state.LastCheckSilent = false
 	m.notifyLocked()
+	onRelaunch := m.opts.OnRelaunch
+	backend := m.opts.Backend
 	m.mu.Unlock()
 
-	var (
-		shouldExit bool
-		err        error
-	)
-	if m.opts.ApplyFunc != nil {
-		err = m.opts.ApplyFunc(ctx, assetPath, assetName)
-		shouldExit = err == nil
+	m.logf("INFO", "正在重启以应用更新 v%s", ver)
+	if onRelaunch != nil {
+		onRelaunch()
 	} else {
-		shouldExit, err = installPlatform(ctx, assetPath, assetName)
-	}
-
-	if err != nil {
-		m.mu.Lock()
-		m.state.Status = StatusError
-		m.state.Error = err.Error()
-		m.state.LastCheckSilent = false
-		m.notifyLocked()
-		m.mu.Unlock()
-		m.logf("ERROR", "安装更新失败：%v", err)
-		return err
-	}
-
-	if !shouldExit {
-		// Manual installation path (e.g. macOS DMG opened in Finder).
-		m.mu.Lock()
-		m.state.Status = StatusReady
-		m.state.Error = ""
-		m.notifyLocked()
-		m.mu.Unlock()
-		return nil
-	}
-
-	m.logf("INFO", "已准备重启以应用更新：%s", assetName)
-	if m.opts.OnExitForUpdate != nil {
-		m.opts.OnExitForUpdate()
+		backend.Relaunch()
 	}
 	return nil
-}
-
-func matchReleaseAsset(assets []githubAsset, version, goos, goarch string, dirWritable bool) (githubAsset, string, error) {
-	ver := normalizeVersion(version)
-	var shaURL string
-	byName := make(map[string]githubAsset, len(assets))
-	for _, a := range assets {
-		name := strings.TrimSpace(a.Name)
-		if name == "" {
-			continue
-		}
-		if name == "SHA256SUMS.txt" {
-			shaURL = a.BrowserDownloadURL
-		}
-		byName[name] = a
-	}
-
-	switch goos {
-	case "windows":
-		zipName := fmt.Sprintf("nelan-%s-windows-%s.zip", ver, goarch)
-		setupName := fmt.Sprintf("nelan-setup-%s-windows-%s.exe", ver, goarch)
-		if dirWritable {
-			if a, ok := byName[zipName]; ok && a.BrowserDownloadURL != "" {
-				return a, shaURL, nil
-			}
-		}
-		if a, ok := byName[setupName]; ok && a.BrowserDownloadURL != "" {
-			return a, shaURL, nil
-		}
-		return githubAsset{}, shaURL, fmt.Errorf("未找到适配 Windows (%s) 的更新包", goarch)
-	case "darwin":
-		dmgName := fmt.Sprintf("nelan-%s-macos-%s.dmg", ver, goarch)
-		if a, ok := byName[dmgName]; ok && a.BrowserDownloadURL != "" {
-			return a, shaURL, nil
-		}
-		return githubAsset{}, shaURL, fmt.Errorf("未找到适配 macOS (%s) 的更新包", goarch)
-	default:
-		return githubAsset{}, shaURL, fmt.Errorf("当前系统 %s/%s 暂不支持自动更新", goos, goarch)
-	}
 }
 
 func normalizeVersion(v string) string {
@@ -650,111 +472,4 @@ func normalizeVersion(v string) string {
 	v = strings.TrimPrefix(v, "v")
 	v = strings.TrimPrefix(v, "V")
 	return v
-}
-
-type parsedSemver struct {
-	nums [3]int
-	pre  []string
-}
-
-func parseSemver(raw string) parsedSemver {
-	s := normalizeVersion(raw)
-	if idx := strings.IndexByte(s, '+'); idx >= 0 {
-		s = s[:idx]
-	}
-	var prePart string
-	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		prePart = s[idx+1:]
-		s = s[:idx]
-	}
-	var out parsedSemver
-	parts := strings.Split(s, ".")
-	for i := 0; i < len(parts) && i < 3; i++ {
-		n, err := strconv.Atoi(parts[i])
-		if err == nil && n >= 0 {
-			out.nums[i] = n
-		}
-	}
-	if prePart != "" {
-		out.pre = strings.Split(prePart, ".")
-	}
-	return out
-}
-
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func compareUnsignedNumericStrings(a, b string) int {
-	a = strings.TrimLeft(a, "0")
-	b = strings.TrimLeft(b, "0")
-	if len(a) != len(b) {
-		if len(a) < len(b) {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(a, b)
-}
-
-// CompareVersions compares two SemVer strings (with optional leading "v" and "-prerelease" suffix).
-// It returns -1 if a < b, 0 if a == b, and +1 if a > b.
-func CompareVersions(a, b string) int {
-	pa := parseSemver(a)
-	pb := parseSemver(b)
-
-	for i := range 3 {
-		if pa.nums[i] != pb.nums[i] {
-			if pa.nums[i] < pb.nums[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-
-	if len(pa.pre) == 0 && len(pb.pre) == 0 {
-		return 0
-	}
-	if len(pa.pre) == 0 {
-		return 1
-	}
-	if len(pb.pre) == 0 {
-		return -1
-	}
-
-	n := min(len(pa.pre), len(pb.pre))
-	for i := range n {
-		ia, ib := pa.pre[i], pb.pre[i]
-		numA, numB := isASCIIDigits(ia), isASCIIDigits(ib)
-		switch {
-		case numA && numB:
-			if cmp := compareUnsignedNumericStrings(ia, ib); cmp != 0 {
-				return cmp
-			}
-		case numA && !numB:
-			return -1
-		case !numA && numB:
-			return 1
-		default:
-			if cmp := strings.Compare(ia, ib); cmp != 0 {
-				return cmp
-			}
-		}
-	}
-
-	if len(pa.pre) < len(pb.pre) {
-		return -1
-	}
-	if len(pa.pre) > len(pb.pre) {
-		return 1
-	}
-	return 0
 }
