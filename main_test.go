@@ -2683,6 +2683,9 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 			if !ok {
 				t.Fatalf("[%s] 未找到主在线计数文本：%v", size.name, tt.Texts())
 			}
+			if onlineIdleRect.Y-heroRect.Y > 24 {
+				t.Fatalf("[%s] 闲置状态下主在线计数(%+v)未贴近卡片顶部(%+v)，顶部间距 %.2f > 24", size.name, onlineIdleRect, heroRect, onlineIdleRect.Y-heroRect.Y)
+			}
 			summaryRect, ok := tt.Find("1 个已启用应用")
 			if !ok {
 				t.Fatalf("[%s] 在线无流量时应显示摘要文本：%v", size.name, tt.Texts())
@@ -2720,7 +2723,7 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 
 			flowsRect, ok := tt.Find("1 活跃连接")
 			if !ok {
-				t.Fatalf("[%s] 未找到顶部活跃连接文本：%v", size.name, tt.Texts())
+				t.Fatalf("[%s] 未找到活跃连接文本：%v", size.name, tt.Texts())
 			}
 			onlineActiveRect, ok := tt.Find("1 / 1 在线")
 			if !ok {
@@ -2735,11 +2738,14 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 				t.Fatalf("[%s] 未找到下载流量文本：%v", size.name, tt.Texts())
 			}
 
-			if flowsRect.Y+flowsRect.H > onlineActiveRect.Y {
-				t.Fatalf("[%s] 活跃连接(%+v)应位于在线计数(%+v)上方", size.name, flowsRect, onlineActiveRect)
+			if math.Abs(float64(onlineActiveRect.Y-onlineIdleRect.Y)) > 1.0 {
+				t.Fatalf("[%s] 出现流量前后主在线计数不应产生垂直位移：idle=%+v active=%+v", size.name, onlineIdleRect, onlineActiveRect)
 			}
-			if onlineActiveRect.Y+onlineActiveRect.H > upRect.Y {
-				t.Fatalf("[%s] 在线计数(%+v)应位于上传流量(%+v)上方", size.name, onlineActiveRect, upRect)
+			if flowsRect.Y < onlineActiveRect.Y+onlineActiveRect.H {
+				t.Fatalf("[%s] 活跃连接(%+v)应紧跟在在线计数(%+v)下方", size.name, flowsRect, onlineActiveRect)
+			}
+			if flowsRect.Y+flowsRect.H > upRect.Y {
+				t.Fatalf("[%s] 活跃连接(%+v)应位于上传流量(%+v)上方", size.name, flowsRect, upRect)
 			}
 			if downRect.Y <= upRect.Y {
 				t.Fatalf("[%s] 下载流量(%+v)应垂直堆叠在上传流量(%+v)下方", size.name, downRect, upRect)

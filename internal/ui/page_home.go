@@ -198,7 +198,7 @@ func (w *workspace) renderHomePage() {
 					style.Grow(1),
 					style.Basis(0),
 					style.MinWidth(0),
-					style.Padding(13, 16),
+					style.Padding(15, 16),
 					style.Gap(6),
 					style.Justify(style.SpaceBetween),
 					style.Radius(14),
@@ -224,41 +224,46 @@ func (w *workspace) renderHomePage() {
 						return st.ActiveFlows > 0 || st.RxBytes+st.TxBytes > 0
 					}
 
-					// Top-left: active connections count (shown only when traffic exists; MinHeight prevents vertical jump).
+					// Top-left group: primary metric anchored at top-left, with active connections directly beneath when traffic exists.
 					ui.Column().Style(
 						style.Width(style.Fill),
 						style.MinWidth(0),
-						style.MinHeight(16),
 						style.Align(style.Start),
-						style.PaddingRight(60),
+						style.Gap(4),
 					).Children(func() {
+						ui.Text(func() string {
+							st := w.state.Get()
+							return fmt.Sprintf("%d / %d 在线", countOnline(st), len(st.Profiles))
+						}).Style(
+							style.FontSize(25),
+							style.FontWeight(style.Bold),
+							style.TextColor(style.Hex("#FFFFFF")),
+							style.LetterSpacing(-0.5),
+							style.FontFeatures("tnum"),
+							style.SingleLine(true),
+						)
+
 						ui.Show(hasTraffic, func() {
-							ui.Text(func() string {
-								return fmt.Sprintf("%d 活跃连接", w.stats.Get().ActiveFlows)
-							}).Style(
-								style.FontSize(12),
-								style.FontWeight(style.Medium),
-								style.TextColor(style.RGBA(255, 255, 255, 0.86)),
-								style.FontFeatures("tnum"),
-								style.SingleLine(true),
-								style.NoWrap(true),
-								style.MaxWidth(style.Fill),
-							)
+							ui.Column().Style(
+								style.Width(style.Fill),
+								style.MinWidth(0),
+								style.Align(style.Start),
+								style.PaddingRight(60),
+							).Children(func() {
+								ui.Text(func() string {
+									return fmt.Sprintf("%d 活跃连接", w.stats.Get().ActiveFlows)
+								}).Style(
+									style.FontSize(12),
+									style.FontWeight(style.Medium),
+									style.TextColor(style.RGBA(255, 255, 255, 0.86)),
+									style.FontFeatures("tnum"),
+									style.SingleLine(true),
+									style.NoWrap(true),
+									style.MaxWidth(style.Fill),
+								)
+							})
 						})
 					})
-
-					// Middle-left: hero primary metric.
-					ui.Text(func() string {
-						st := w.state.Get()
-						return fmt.Sprintf("%d / %d 在线", countOnline(st), len(st.Profiles))
-					}).Style(
-						style.FontSize(25),
-						style.FontWeight(style.Bold),
-						style.TextColor(style.Hex("#FFFFFF")),
-						style.LetterSpacing(-0.5),
-						style.FontFeatures("tnum"),
-						style.SingleLine(true),
-					)
 
 					// Bottom-left: stacked upload/download traffic when active, or idle summary line; bounded strictly left of the portal glow.
 					ui.Column().Style(
