@@ -2,7 +2,10 @@
   "name": "nelan",
   "identifier": "top.voemp.nelan",
   "version": "0.1.0",
+  "license": "AGPL-3.0-only",
   "out": "build",
-  "ios": { "minimumSystemVersion": "17.0" },
-  "android": { "minSdk": 26 }
+  "updates": {
+    "publicKey": "vxaiQ4wjtbWbYwhJlYNI2A0ZKx8Z+bX085fhVaNe7aw=",
+    "github": "Voemp/nelan"
+  }
 }
