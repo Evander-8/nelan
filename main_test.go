@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -98,10 +99,14 @@ func (f *fakeTunDev) Close() error          { return nil }
 
 type fakeSession struct {
 	resources []routing.Resource
+	dial      func(context.Context, string, string) (net.Conn, error)
 }
 
 func (f *fakeSession) Resources() []routing.Resource { return slices.Clone(f.resources) }
-func (f *fakeSession) DialContext(context.Context, string, string) (net.Conn, error) {
+func (f *fakeSession) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if f.dial != nil {
+		return f.dial(ctx, network, address)
+	}
 	return nil, errors.New("not implemented in test")
 }
 func (f *fakeSession) Close() error { return nil }
@@ -200,12 +205,12 @@ func TestHomeControlCardsModesAndProfileAddDetect(t *testing.T) {
 	if tt.HasText("全部连接") {
 		t.Fatalf("首页不应再展示「全部连接」按钮：%v", tt.Texts())
 	}
-	for _, want := range []string{"首页", "0 活跃连接", "0 / 0 在线", "↑ 0 B", "↓ 0 B", "系统代理", "TUN 模式", "统一入口 (SOCKS5)", "socks5://127.0.0.1:1080"} {
+	for _, want := range []string{"首页", "0 / 0 在线", "暂无接入点", "系统代理", "TUN 模式", "统一入口 (SOCKS5)", "socks5://127.0.0.1:1080"} {
 		if !tt.HasText(want) {
 			t.Fatalf("首页缺少文本 %q，当前文本：%v", want, tt.Texts())
 		}
 	}
-	for _, forbidden := range []string{"运行状态", "待机", "在线运行", "正在连接"} {
+	for _, forbidden := range []string{"运行状态", "待机", "在线运行", "正在连接", "0 活跃连接", "↑ 0 B", "↓ 0 B"} {
 		if tt.HasText(forbidden) {
 			t.Fatalf("Hero 卡片不应再渲染 %q，当前文本：%v", forbidden, tt.Texts())
 		}
@@ -411,7 +416,7 @@ func TestSidebarCollapseAndNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("0 活跃连接") || !tt.HasText("0 / 0 在线") {
+	if !tt.HasText("暂无接入点") || !tt.HasText("0 / 0 在线") || tt.HasText("0 活跃连接") || tt.HasText("↑ 0 B") || tt.HasText("↓ 0 B") {
 		t.Fatalf("未能切换回首页：%v", tt.Texts())
 	}
 
@@ -1719,7 +1724,7 @@ func TestShortcutsAppsFilterLogsFilterAndWorstCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, tt, "all profiles disconnected", func() bool {
-		return tt.HasText("0 / 2 在线") && tt.HasText("0 活跃连接") && !tt.HasText("待机")
+		return tt.HasText("0 / 2 在线") && !tt.HasText("0 活跃连接") && !tt.HasText("↑ 0 B") && !tt.HasText("↓ 0 B") && !tt.HasText("待机")
 	})
 
 	assertCleanUI(t, tt)
@@ -2591,13 +2596,57 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 	} {
 		t.Run(size.name, func(t *testing.T) {
 			service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
-				return &fakeSession{}, nil
+				return &fakeSession{
+					resources: []routing.Resource{
+						{
+							AppID:     "app-oa",
+							AppName:   "OA 系统",
+							Domain:    "oa.example.com",
+							FirstPort: 443,
+							LastPort:  443,
+							Protocol:  "tcp",
+						},
+					},
+					dial: func(context.Context, string, string) (net.Conn, error) {
+						c, peer := net.Pipe()
+						go func() {
+							defer peer.Close()
+							_, _ = io.Copy(peer, peer)
+						}()
+						return c, nil
+					},
+				}, nil
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer service.Close()
 
+			tt := ui.NewTester(workspace.View(service, network.DefaultSOCKSAddress, workspace.NetworkOptions{}), size.w, size.h)
+			defer tt.Close()
+
+			heroRect, ok := tt.Find("home-hero-card")
+			if !ok {
+				t.Fatalf("[%s] 未找到 home-hero-card", size.name)
+			}
+			const markScale = 1.24
+			portalLeftX := heroRect.X + heroRect.W - 100*markScale + 14 + 32*markScale
+
+			// Idle with no profiles: no zero traffic counters, shows idle summary strictly left of portal glow.
+			for _, forbidden := range []string{"在线运行", "待机", "运行状态", "正在连接", "0 活跃连接", "↑ 0 B", "↓ 0 B"} {
+				if tt.HasText(forbidden) {
+					t.Fatalf("[%s] 闲置无流量时 Hero 卡片不应渲染 %q：%v", size.name, forbidden, tt.Texts())
+				}
+			}
+			emptySummaryRect, ok := tt.Find("暂无接入点")
+			if !ok {
+				t.Fatalf("[%s] 闲置无接入点时应显示「暂无接入点」：%v", size.name, tt.Texts())
+			}
+			if emptySummaryRect.X+emptySummaryRect.W >= portalLeftX {
+				t.Fatalf("[%s] 闲置摘要右边界 %.2f 侵入右侧门洞辉光区 %.2f (hero=%+v)", size.name, emptySummaryRect.X+emptySummaryRect.W, portalLeftX, heroRect)
+			}
+
+			// Save profile (offline) -> shows prompt summary strictly left of portal glow, still no zero traffic counters.
 			if err := service.SaveProfile(store.Profile{
 				ID:       "p-office",
 				Name:     "办公网",
@@ -2607,53 +2656,89 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			waitUntil(t, tt, "profile saved idle summary", func() bool {
+				return tt.HasText("添加并登录接入点以启用分流")
+			})
+			if savedSummaryRect, ok := tt.Find("添加并登录接入点以启用分流"); !ok || savedSummaryRect.X+savedSummaryRect.W >= portalLeftX {
+				t.Fatalf("[%s] 接入点未登录摘要异常或侵入辉光区：ok=%v rect=%+v portalLeftX=%.2f", size.name, ok, savedSummaryRect, portalLeftX)
+			}
+
+			// Connect profile -> online idle shows enabled app summary, still no zero traffic counters.
 			if err := service.Connect("p-office", "pw"); err != nil {
 				t.Fatal(err)
 			}
 
-			tt := ui.NewTester(workspace.View(service, network.DefaultSOCKSAddress, workspace.NetworkOptions{}), size.w, size.h)
-			defer tt.Close()
-
 			waitUntil(t, tt, "hero online", func() bool {
-				return tt.HasText("1 / 1 在线")
+				return tt.HasText("1 / 1 在线") && tt.HasText("1 个已启用应用")
 			})
 			tt.Advance(300 * time.Millisecond)
 
-			for _, forbidden := range []string{"在线运行", "待机", "运行状态", "正在连接"} {
+			for _, forbidden := range []string{"在线运行", "待机", "运行状态", "正在连接", "0 活跃连接", "↑ 0 B", "↓ 0 B"} {
 				if tt.HasText(forbidden) {
-					t.Fatalf("[%s] Hero 卡片不应渲染 %q：%v", size.name, forbidden, tt.Texts())
+					t.Fatalf("[%s] 在线无流量时 Hero 卡片不应渲染 %q：%v", size.name, forbidden, tt.Texts())
 				}
 			}
-
-			heroRect, ok := tt.Find("home-hero-card")
-			if !ok {
-				t.Fatalf("[%s] 未找到 home-hero-card", size.name)
-			}
-			flowsRect, ok := tt.Find("0 活跃连接")
-			if !ok {
-				t.Fatalf("[%s] 未找到顶部活跃连接文本：%v", size.name, tt.Texts())
-			}
-			onlineRect, ok := tt.Find("1 / 1 在线")
+			onlineIdleRect, ok := tt.Find("1 / 1 在线")
 			if !ok {
 				t.Fatalf("[%s] 未找到主在线计数文本：%v", size.name, tt.Texts())
 			}
-			upRect, ok := tt.Find("↑ 0 B")
+			summaryRect, ok := tt.Find("1 个已启用应用")
+			if !ok {
+				t.Fatalf("[%s] 在线无流量时应显示摘要文本：%v", size.name, tt.Texts())
+			}
+			if onlineIdleRect.Y+onlineIdleRect.H > summaryRect.Y {
+				t.Fatalf("[%s] 在线计数(%+v)应位于摘要文本(%+v)上方", size.name, onlineIdleRect, summaryRect)
+			}
+			if summaryRect.X+summaryRect.W >= portalLeftX {
+				t.Fatalf("[%s] 在线摘要右边界 %.2f 侵入右侧门洞辉光区 %.2f (hero=%+v)", size.name, summaryRect.X+summaryRect.W, portalLeftX, heroRect)
+			}
+
+			// Establish a real tunneled connection and transfer bytes -> shows active flow + stacked traffic metrics.
+			conn, err := service.DialContext(context.Background(), "tcp", "oa.example.com:443")
+			if err != nil {
+				t.Fatalf("[%s] DialContext 失败：%v", size.name, err)
+			}
+			payload := bytes.Repeat([]byte("n"), 1536)
+			if _, err := conn.Write(payload); err != nil {
+				_ = conn.Close()
+				t.Fatalf("[%s] Write 失败：%v", size.name, err)
+			}
+			echoBuf := make([]byte, len(payload))
+			if _, err := io.ReadFull(conn, echoBuf); err != nil {
+				_ = conn.Close()
+				t.Fatalf("[%s] ReadFull 失败：%v", size.name, err)
+			}
+
+			waitUntil(t, tt, "hero traffic visible", func() bool {
+				return tt.HasText("1 活跃连接") && tt.HasText("↑ 1.5 KB") && tt.HasText("↓ 1.5 KB")
+			})
+
+			if tt.HasText("1 个已启用应用") {
+				t.Fatalf("[%s] 有流量时应隐藏闲置摘要文本：%v", size.name, tt.Texts())
+			}
+
+			flowsRect, ok := tt.Find("1 活跃连接")
+			if !ok {
+				t.Fatalf("[%s] 未找到顶部活跃连接文本：%v", size.name, tt.Texts())
+			}
+			onlineActiveRect, ok := tt.Find("1 / 1 在线")
+			if !ok {
+				t.Fatalf("[%s] 未找到主在线计数文本：%v", size.name, tt.Texts())
+			}
+			upRect, ok := tt.Find("↑ 1.5 KB")
 			if !ok {
 				t.Fatalf("[%s] 未找到上传流量文本：%v", size.name, tt.Texts())
 			}
-			downRect, ok := tt.Find("↓ 0 B")
+			downRect, ok := tt.Find("↓ 1.5 KB")
 			if !ok {
 				t.Fatalf("[%s] 未找到下载流量文本：%v", size.name, tt.Texts())
 			}
 
-			const markScale = 1.24
-			portalLeftX := heroRect.X + heroRect.W - 100*markScale + 14 + 32*markScale
-
-			if flowsRect.Y+flowsRect.H > onlineRect.Y {
-				t.Fatalf("[%s] 活跃连接(%+v)应位于在线计数(%+v)上方", size.name, flowsRect, onlineRect)
+			if flowsRect.Y+flowsRect.H > onlineActiveRect.Y {
+				t.Fatalf("[%s] 活跃连接(%+v)应位于在线计数(%+v)上方", size.name, flowsRect, onlineActiveRect)
 			}
-			if onlineRect.Y+onlineRect.H > upRect.Y {
-				t.Fatalf("[%s] 在线计数(%+v)应位于上传流量(%+v)上方", size.name, onlineRect, upRect)
+			if onlineActiveRect.Y+onlineActiveRect.H > upRect.Y {
+				t.Fatalf("[%s] 在线计数(%+v)应位于上传流量(%+v)上方", size.name, onlineActiveRect, upRect)
 			}
 			if downRect.Y <= upRect.Y {
 				t.Fatalf("[%s] 下载流量(%+v)应垂直堆叠在上传流量(%+v)下方", size.name, downRect, upRect)
@@ -2671,8 +2756,28 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 				t.Fatalf("[%s] 下载流量右边界 %.2f 侵入右侧门洞辉光区 %.2f (hero=%+v)", size.name, downRect.X+downRect.W, portalLeftX, heroRect)
 			}
 
-			t.Logf("[%s] hero=%+v portalLeftX=%.2f flows=%+v online=%+v up=%+v down=%+v",
-				size.name, heroRect, portalLeftX, flowsRect, onlineRect, upRect, downRect)
+			// Close connection -> ActiveFlows returns to 0, traffic totals remain displayed and clear of portal.
+			if err := conn.Close(); err != nil {
+				t.Fatalf("[%s] 关闭连接失败：%v", size.name, err)
+			}
+			waitUntil(t, tt, "active flows dropped after close", func() bool {
+				return tt.HasText("0 活跃连接")
+			})
+			if tt.HasText("1 个已启用应用") {
+				t.Fatalf("[%s] 存在累计流量时不应切回闲置摘要：%v", size.name, tt.Texts())
+			}
+			if closedFlowsRect, ok := tt.Find("0 活跃连接"); !ok || closedFlowsRect.X+closedFlowsRect.W >= portalLeftX {
+				t.Fatalf("[%s] 连接关闭后活跃连接文本异常：ok=%v rect=%+v portalLeftX=%.2f", size.name, ok, closedFlowsRect, portalLeftX)
+			}
+			if closedUpRect, ok := tt.Find("↑ 1.5 KB"); !ok || closedUpRect.X+closedUpRect.W >= portalLeftX {
+				t.Fatalf("[%s] 连接关闭后上传流量应保持显示且不侵入辉光区：ok=%v rect=%+v portalLeftX=%.2f", size.name, ok, closedUpRect, portalLeftX)
+			}
+			if closedDownRect, ok := tt.Find("↓ 1.5 KB"); !ok || closedDownRect.X+closedDownRect.W >= portalLeftX {
+				t.Fatalf("[%s] 连接关闭后下载流量应保持显示且不侵入辉光区：ok=%v rect=%+v portalLeftX=%.2f", size.name, ok, closedDownRect, portalLeftX)
+			}
+
+			t.Logf("[%s] hero=%+v portalLeftX=%.2f summary=%+v flows=%+v online=%+v up=%+v down=%+v",
+				size.name, heroRect, portalLeftX, summaryRect, flowsRect, onlineActiveRect, upRect, downRect)
 
 			assertCleanUI(t, tt)
 		})

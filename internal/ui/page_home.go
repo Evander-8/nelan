@@ -219,24 +219,32 @@ func (w *workspace) renderHomePage() {
 					paintHeroPortalMark(p, r, glowTween.Step(p, target))
 				})
 				heroCard.Children(func() {
-					// Top-left: active connections count (clear of the right-side portal mark).
+					hasTraffic := func() bool {
+						st := w.stats.Get()
+						return st.ActiveFlows > 0 || st.RxBytes+st.TxBytes > 0
+					}
+
+					// Top-left: active connections count (shown only when traffic exists; MinHeight prevents vertical jump).
 					ui.Column().Style(
 						style.Width(style.Fill),
 						style.MinWidth(0),
+						style.MinHeight(16),
 						style.Align(style.Start),
 						style.PaddingRight(60),
 					).Children(func() {
-						ui.Text(func() string {
-							return fmt.Sprintf("%d 活跃连接", w.stats.Get().ActiveFlows)
-						}).Style(
-							style.FontSize(12),
-							style.FontWeight(style.Medium),
-							style.TextColor(style.RGBA(255, 255, 255, 0.86)),
-							style.FontFeatures("tnum"),
-							style.SingleLine(true),
-							style.NoWrap(true),
-							style.MaxWidth(style.Fill),
-						)
+						ui.Show(hasTraffic, func() {
+							ui.Text(func() string {
+								return fmt.Sprintf("%d 活跃连接", w.stats.Get().ActiveFlows)
+							}).Style(
+								style.FontSize(12),
+								style.FontWeight(style.Medium),
+								style.TextColor(style.RGBA(255, 255, 255, 0.86)),
+								style.FontFeatures("tnum"),
+								style.SingleLine(true),
+								style.NoWrap(true),
+								style.MaxWidth(style.Fill),
+							)
+						})
 					})
 
 					// Middle-left: hero primary metric.
@@ -252,7 +260,7 @@ func (w *workspace) renderHomePage() {
 						style.SingleLine(true),
 					)
 
-					// Bottom-left: upload & download totals stacked vertically, bounded strictly left of the portal glow.
+					// Bottom-left: stacked upload/download traffic when active, or idle summary line; bounded strictly left of the portal glow.
 					ui.Column().Style(
 						style.Width(style.Fill),
 						style.MinWidth(0),
@@ -260,26 +268,39 @@ func (w *workspace) renderHomePage() {
 						style.Align(style.Start),
 						style.PaddingRight(60),
 					).Children(func() {
-						ui.Text(func() string {
-							return fmt.Sprintf("↑ %s", app.FormatBytes(w.stats.Get().TxBytes))
-						}).Style(
-							style.FontSize(12),
-							style.FontFeatures("tnum"),
-							style.TextColor(style.RGBA(255, 255, 255, 0.88)),
-							style.SingleLine(true),
-							style.NoWrap(true),
-							style.MaxWidth(style.Fill),
-						)
-						ui.Text(func() string {
-							return fmt.Sprintf("↓ %s", app.FormatBytes(w.stats.Get().RxBytes))
-						}).Style(
-							style.FontSize(12),
-							style.FontFeatures("tnum"),
-							style.TextColor(style.RGBA(255, 255, 255, 0.88)),
-							style.SingleLine(true),
-							style.NoWrap(true),
-							style.MaxWidth(style.Fill),
-						)
+						ui.Show(hasTraffic, func() {
+							ui.Text(func() string {
+								return fmt.Sprintf("↑ %s", app.FormatBytes(w.stats.Get().TxBytes))
+							}).Style(
+								style.FontSize(12),
+								style.FontFeatures("tnum"),
+								style.TextColor(style.RGBA(255, 255, 255, 0.88)),
+								style.SingleLine(true),
+								style.NoWrap(true),
+								style.MaxWidth(style.Fill),
+							)
+							ui.Text(func() string {
+								return fmt.Sprintf("↓ %s", app.FormatBytes(w.stats.Get().RxBytes))
+							}).Style(
+								style.FontSize(12),
+								style.FontFeatures("tnum"),
+								style.TextColor(style.RGBA(255, 255, 255, 0.88)),
+								style.SingleLine(true),
+								style.NoWrap(true),
+								style.MaxWidth(style.Fill),
+							)
+						})
+						ui.Show(func() bool { return !hasTraffic() }, func() {
+							ui.Text(func() string {
+								return homeSummaryLine(w.state.Get())
+							}).Style(
+								style.FontSize(12),
+								style.FontFeatures("tnum"),
+								style.TextColor(style.RGBA(255, 255, 255, 0.86)),
+								style.MaxLines(2),
+								style.MaxWidth(style.Fill),
+							)
+						})
 					})
 				})
 
@@ -517,6 +538,42 @@ func (w *workspace) renderHomePage() {
 			})
 		})
 	})
+}
+
+func homeSummaryLine(st app.State) string {
+	if len(st.Profiles) == 0 {
+		return "暂无接入点"
+	}
+	enabledApps := 0
+	auto := 0
+	seenApps := make(map[string]struct{})
+	for _, p := range st.Profiles {
+		if p.AutoLogin {
+			auto++
+		}
+		if p.Status == app.Online {
+			for _, r := range p.Resources {
+				if p.Disabled[r.AppID] {
+					continue
+				}
+				key := p.ID + ":" + r.AppID
+				if _, ok := seenApps[key]; !ok {
+					seenApps[key] = struct{}{}
+					enabledApps++
+				}
+			}
+		}
+	}
+	switch {
+	case enabledApps > 0 && auto > 0:
+		return fmt.Sprintf("%d 个已启用应用 · %d 个自动登录", enabledApps, auto)
+	case enabledApps > 0:
+		return fmt.Sprintf("%d 个已启用应用", enabledApps)
+	case auto > 0:
+		return fmt.Sprintf("%d 个启动自动登录", auto)
+	default:
+		return "添加并登录接入点以启用分流"
+	}
 }
 
 func (w *workspace) renderConflictBanner() {
