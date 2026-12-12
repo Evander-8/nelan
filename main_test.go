@@ -1316,6 +1316,189 @@ func TestQuitConfirmationAndThemeSwitching(t *testing.T) {
 	assertCleanUI(t, tt)
 }
 
+func TestQuitModalHeaderIconAndActions(t *testing.T) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		return &fakeSession{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	if err := service.SaveProfile(store.Profile{
+		ID:       "p-online",
+		Name:     "总部内网",
+		Gateway:  "vpn.example.com",
+		Method:   "auth/psw",
+		Username: "alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Connect("p-online", "pw"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := &workspace.Controller{}
+	confirmCalls := 0
+
+	tt := ui.NewTester(workspace.View(service, network.DefaultSOCKSAddress, workspace.NetworkOptions{
+		Controller: ctrl,
+		OnConfirmQuit: func() {
+			confirmCalls++
+		},
+	}), 1080, 700)
+	defer tt.Close()
+
+	waitUntil(t, tt, "profile online", func() bool {
+		for _, p := range service.State().Profiles {
+			if p.ID == "p-online" && p.Status == app.Online {
+				return true
+			}
+		}
+		return false
+	})
+
+	ctrl.RequestQuit()
+	waitUntil(t, tt, "quit modal opened with online badge", func() bool {
+		return tt.HasText("确认退出 nelan？") && tt.HasText("当前有 1 个接入点在线")
+	})
+	tt.Advance(300 * time.Millisecond)
+
+	modalInfo, ok := tt.AccessByRole(ui.RoleDialog, "确认退出 nelan？")
+	if !ok {
+		t.Fatalf("未找到退出确认弹窗：%v", tt.Texts())
+	}
+	modalRect := modalInfo.Bounds
+	if modalRect.W < 400 || modalRect.W > 460 {
+		t.Fatalf("退出弹窗宽度异常：bounds=%+v", modalRect)
+	}
+
+	iconRect, ok := tt.Find("modal-quit-icon")
+	if !ok {
+		t.Fatalf("未找到 modal-quit-icon：%v", tt.Texts())
+	}
+	if math.Abs(float64(iconRect.W-36)) > 0.5 || math.Abs(float64(iconRect.H-36)) > 0.5 {
+		t.Fatalf("modal-quit-icon 尺寸应为 36x36，实际为 %+v", iconRect)
+	}
+
+	titleInfo, ok := tt.AccessByRole(ui.RoleText, "确认退出 nelan？")
+	if !ok {
+		t.Fatal("未找到弹窗标题文本")
+	}
+	bodyInfo, ok := tt.AccessByRole(ui.RoleText, "退出后将断开所有已连接的接入点，并停止统一入口代理与 TUN 隧道。")
+	if !ok {
+		t.Fatal("未找到弹窗正文文本")
+	}
+	badgeRect, ok := tt.Find("当前有 1 个接入点在线")
+	if !ok {
+		t.Fatal("未找到在线接入点警告徽章")
+	}
+
+	insideModal := func(r ui.Rect) bool {
+		return r.X >= modalRect.X && r.Y >= modalRect.Y &&
+			r.X+r.W <= modalRect.X+modalRect.W && r.Y+r.H <= modalRect.Y+modalRect.H
+	}
+	if !insideModal(iconRect) || !insideModal(titleInfo.Bounds) || !insideModal(bodyInfo.Bounds) || !insideModal(badgeRect) {
+		t.Fatalf("弹窗头部元素越界：modal=%+v icon=%+v title=%+v body=%+v badge=%+v",
+			modalRect, iconRect, titleInfo.Bounds, bodyInfo.Bounds, badgeRect)
+	}
+
+	// Icon tile anchored at top-left of modal content (padding=22).
+	if math.Abs(float64(iconRect.X-(modalRect.X+22))) > 1.5 || math.Abs(float64(iconRect.Y-(modalRect.Y+22))) > 1.5 {
+		t.Fatalf("modal-quit-icon 未对齐弹窗左上内边距：icon=%+v modal=%+v", iconRect, modalRect)
+	}
+	// Title/body/badge column sits to the right of the 36x36 icon tile and is top-aligned with it.
+	if titleInfo.Bounds.X <= iconRect.X+iconRect.W {
+		t.Fatalf("弹窗标题应位于图标右侧：icon=%+v title=%+v", iconRect, titleInfo.Bounds)
+	}
+	if math.Abs(float64(titleInfo.Bounds.Y-iconRect.Y)) > 4 {
+		t.Fatalf("弹窗标题应与图标顶部对齐：icon=%+v title=%+v", iconRect, titleInfo.Bounds)
+	}
+	if math.Abs(float64(bodyInfo.Bounds.X-titleInfo.Bounds.X)) > 1.5 || bodyInfo.Bounds.Y < titleInfo.Bounds.Y+titleInfo.Bounds.H {
+		t.Fatalf("弹窗正文应与标题左对齐并位于标题下方：title=%+v body=%+v", titleInfo.Bounds, bodyInfo.Bounds)
+	}
+	// StatusBadge has 1px border + 8px left padding + 7px dot + 5px gap = 21px before the text node.
+	if math.Abs(float64((badgeRect.X-21)-bodyInfo.Bounds.X)) > 1.5 || badgeRect.Y < bodyInfo.Bounds.Y+bodyInfo.Bounds.H {
+		t.Fatalf("在线状态徽章应与正文左对齐并位于正文下方：body=%+v badgeText=%+v", bodyInfo.Bounds, badgeRect)
+	}
+
+	// Verify soft danger background tint and centered IconLogOut ink inside modal-quit-icon.
+	img := tt.Image()
+	bgPx := img.RGBAAt(int(iconRect.X)+5, int(iconRect.Y)+5)
+	if int(bgPx.R)-int(bgPx.G) < 12 || int(bgPx.R)-int(bgPx.B) < 12 {
+		t.Fatalf("modal-quit-icon 背景缺少柔和危险底色：pixel=%+v", bgPx)
+	}
+	absDiff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	minInkX, maxInkX := int(iconRect.X+iconRect.W), int(iconRect.X)
+	minInkY, maxInkY := int(iconRect.Y+iconRect.H), int(iconRect.Y)
+	inkCount := 0
+	for y := int(iconRect.Y) + 3; y < int(iconRect.Y+iconRect.H)-3; y++ {
+		for x := int(iconRect.X) + 3; x < int(iconRect.X+iconRect.W)-3; x++ {
+			px := img.RGBAAt(x, y)
+			if absDiff(px.R, bgPx.R)+absDiff(px.G, bgPx.G)+absDiff(px.B, bgPx.B) > 40 {
+				inkCount++
+				if x < minInkX {
+					minInkX = x
+				}
+				if x > maxInkX {
+					maxInkX = x
+				}
+				if y < minInkY {
+					minInkY = y
+				}
+				if y > maxInkY {
+					maxInkY = y
+				}
+			}
+		}
+	}
+	if inkCount < 30 {
+		t.Fatalf("modal-quit-icon 内未检测到足够的图标像素：inkCount=%d bg=%+v", inkCount, bgPx)
+	}
+	leftMargin := float64(minInkX) - float64(iconRect.X)
+	rightMargin := float64(iconRect.X+iconRect.W) - float64(maxInkX+1)
+	topMargin := float64(minInkY) - float64(iconRect.Y)
+	bottomMargin := float64(iconRect.Y+iconRect.H) - float64(maxInkY+1)
+	if math.Abs(leftMargin-rightMargin) > 2.5 || math.Abs(topMargin-bottomMargin) > 2.5 {
+		t.Fatalf("modal-quit-icon 图标像素未居中：margins=(L=%.1f R=%.1f T=%.1f B=%.1f) icon=%+v",
+			leftMargin, rightMargin, topMargin, bottomMargin, iconRect)
+	}
+
+	t.Logf("modal=%+v icon=%+v title=%+v body=%+v badge=%+v inkMargins=(L=%.1f R=%.1f T=%.1f B=%.1f) bg=%+v",
+		modalRect, iconRect, titleInfo.Bounds, bodyInfo.Bounds, badgeRect,
+		leftMargin, rightMargin, topMargin, bottomMargin, bgPx)
+
+	// Clicking "取消" closes modal without invoking OnConfirmQuit.
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.HasText("确认退出 nelan？") || confirmCalls != 0 {
+		t.Fatalf("点击取消后弹窗未关闭或误触发 OnConfirmQuit：confirmCalls=%d", confirmCalls)
+	}
+
+	// Reopen and click "确认退出" -> closes modal and invokes OnConfirmQuit once.
+	ctrl.RequestQuit()
+	waitUntil(t, tt, "quit modal reopened", func() bool {
+		return tt.HasText("确认退出 nelan？")
+	})
+	tt.Advance(240 * time.Millisecond)
+	if err := tt.Click("确认退出"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.HasText("确认退出 nelan？") || confirmCalls != 1 {
+		t.Fatalf("点击确认退出后弹窗未关闭或未触发 OnConfirmQuit：confirmCalls=%d", confirmCalls)
+	}
+
+	assertCleanUI(t, tt)
+}
+
 func TestShortcutsAppsFilterLogsFilterAndWorstCase(t *testing.T) {
 	secrets := newMemSecrets()
 

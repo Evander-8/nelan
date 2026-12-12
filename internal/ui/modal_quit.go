@@ -10,20 +10,22 @@ import (
 )
 
 func (w *workspace) renderQuitModal() {
-	kit.Modal(w.quitOpen, 400, func(panel ui.Element) {
+	kit.Modal(w.quitOpen, 420, func(panel ui.Element) {
 		panel.Key("modal-quit").Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				kit.Icon(kit.IconAlert, 18, kit.Tokens.Warning)
-				ui.Text("确认退出 nelan？").Style(kit.TextTitle)
-			})
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(14)).Children(func() {
+				kit.IconTile(kit.IconLogOut, kit.ToneDanger, 36).Key("modal-quit-icon").Label("modal-quit-icon")
 
-			ui.Text("退出后将断开所有已连接的接入点，并停止统一入口代理与 TUN 隧道。").Style(kit.TextBody)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+					ui.Text("确认退出 nelan？").Style(kit.TextTitle)
+					ui.Text("退出后将断开所有已连接的接入点，并停止统一入口代理与 TUN 隧道。").Style(kit.TextBody, style.Width(style.Fill))
 
-			ui.Show(func() bool { return countOnline(w.state.Get()) > 0 }, func() {
-				ui.Row().Style(style.Width(style.Fill)).Children(func() {
-					kit.StatusBadge(func() string {
-						return fmt.Sprintf("当前有 %d 个接入点在线", countOnline(w.state.Get()))
-					}, kit.ToneWarning)
+					ui.Show(func() bool { return countOnline(w.state.Get()) > 0 }, func() {
+						ui.Row().Style(style.Width(style.Fill), style.PaddingTop(4)).Children(func() {
+							kit.StatusBadge(func() string {
+								return fmt.Sprintf("当前有 %d 个接入点在线", countOnline(w.state.Get()))
+							}, kit.ToneWarning)
+						})
+					})
 				})
 			})
 
