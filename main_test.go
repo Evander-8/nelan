@@ -624,13 +624,43 @@ func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
 		t.Fatalf("折叠状态下第二张卡片不应与第一张重叠：alpha=%+v beta=%+v", cardAlpha, cardBeta)
 	}
 
+	ep0Rect, ok := tt.Find("portal.corp.example.com · 443 tcp")
+	if !ok {
+		t.Fatal("未找到首条端点文本")
+	}
+	expandRect, ok := tt.Find("展开 多端点门户")
+	if !ok {
+		t.Fatal("未找到展开按钮")
+	}
+	if gap := expandRect.X - (ep0Rect.X + ep0Rect.W); gap < 0 || gap > 16 {
+		t.Fatalf("展开按钮应紧邻首条端点右侧：ep0=%+v expand=%+v gap=%v", ep0Rect, expandRect, gap)
+	}
+	imgCollapsed := tt.Image()
+	cardBgSample := imgCollapsed.RGBAAt(int(math.Round(float64(expandRect.X-4))), int(math.Round(float64(expandRect.Y+expandRect.H/2))))
+	for _, pt := range []struct {
+		name string
+		x, y int
+	}{
+		{"top-edge", int(math.Round(float64(expandRect.X + expandRect.W/2))), int(math.Floor(float64(expandRect.Y)))},
+		{"bottom-edge", int(math.Round(float64(expandRect.X + expandRect.W/2))), int(math.Ceil(float64(expandRect.Y+expandRect.H))) - 1},
+		{"left-edge", int(math.Floor(float64(expandRect.X))), int(math.Round(float64(expandRect.Y + expandRect.H/2)))},
+		{"top-left-inset", int(math.Floor(float64(expandRect.X))) + 1, int(math.Floor(float64(expandRect.Y))) + 1},
+	} {
+		if got := imgCollapsed.RGBAAt(pt.x, pt.y); got != cardBgSample {
+			t.Fatalf("展开按钮静止态应为无边框透明文本按钮（%s 处像素 %v != 卡片背景 %v）", pt.name, got, cardBgSample)
+		}
+	}
+
 	swCollapsed, ok := tt.AccessByRole(ui.RoleSwitch, "多端点门户")
 	if !ok {
 		t.Fatal("未找到多端点门户开关")
 	}
-	initialSwitchOffsetY := swCollapsed.Bounds.Y - cardAlpha.Y
+	collapsedCenterDiff := math.Abs(float64((swCollapsed.Bounds.Y + swCollapsed.Bounds.H/2) - (cardAlpha.Y + cardAlpha.H/2)))
+	if collapsedCenterDiff > 1.5 {
+		t.Fatalf("折叠状态下开关未在卡片内垂直居中：switch=%+v card=%+v diff=%v", swCollapsed.Bounds, cardAlpha, collapsedCenterDiff)
+	}
 
-	// 2. Expanding reveals all 5 endpoints, pushes card below cleanly, and keeps switch pinned top-right.
+	// 2. Expanding reveals all 5 endpoints with uniform vertical spacing, pushes card below cleanly, and keeps switch vertically centered.
 	if err := tt.Click("+4 条"); err != nil {
 		t.Fatal(err)
 	}
@@ -655,6 +685,33 @@ func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
 		}
 	}
 
+	ep0Expanded, ok := tt.Find(wantEndpoints[0])
+	if !ok {
+		t.Fatal("展开后未找到第 1 条端点")
+	}
+	ep1Expanded, ok := tt.Find(wantEndpoints[1])
+	if !ok {
+		t.Fatal("展开后未找到第 2 条端点")
+	}
+	ep2Expanded, ok := tt.Find(wantEndpoints[2])
+	if !ok {
+		t.Fatal("展开后未找到第 3 条端点")
+	}
+	step01 := ep1Expanded.Y - ep0Expanded.Y
+	step12 := ep2Expanded.Y - ep1Expanded.Y
+	gap01 := ep1Expanded.Y - (ep0Expanded.Y + ep0Expanded.H)
+	gap12 := ep2Expanded.Y - (ep1Expanded.Y + ep1Expanded.H)
+	if math.Abs(float64(step01-step12)) > 1.0 || math.Abs(float64(gap01-gap12)) > 1.0 {
+		t.Fatalf("展开后第 1->2 与第 2->3 条端点垂直间距应一致：step01=%v step12=%v gap01=%v gap12=%v", step01, step12, gap01, gap12)
+	}
+	collapseRect, ok := tt.Find("展开 多端点门户")
+	if !ok {
+		t.Fatal("展开后未找到收起按钮")
+	}
+	if gap := collapseRect.X - (ep0Expanded.X + ep0Expanded.W); gap < 0 || gap > 16 {
+		t.Fatalf("展开后收起按钮应仍紧邻首条端点右侧：ep0=%+v collapse=%+v gap=%v", ep0Expanded, collapseRect, gap)
+	}
+
 	expandedAlpha, ok := tt.Find("app-card-app-alpha")
 	if !ok {
 		t.Fatal("展开后未找到 app-card-app-alpha")
@@ -674,9 +731,9 @@ func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
 	if !ok {
 		t.Fatal("展开后未找到多端点门户开关")
 	}
-	expandedSwitchOffsetY := swExpanded.Bounds.Y - expandedAlpha.Y
-	if math.Abs(float64(expandedSwitchOffsetY-initialSwitchOffsetY)) > 0.5 {
-		t.Fatalf("展开后开关未固定在右侧顶部：initialOffsetY=%v expandedOffsetY=%v", initialSwitchOffsetY, expandedSwitchOffsetY)
+	expandedCenterDiff := math.Abs(float64((swExpanded.Bounds.Y + swExpanded.Bounds.H/2) - (expandedAlpha.Y + expandedAlpha.H/2)))
+	if expandedCenterDiff > 1.5 {
+		t.Fatalf("展开后开关未在卡片内垂直居中：switch=%+v card=%+v diff=%v", swExpanded.Bounds, expandedAlpha, expandedCenterDiff)
 	}
 	if math.Abs(float64(swExpanded.Bounds.X-swCollapsed.Bounds.X)) > 0.5 {
 		t.Fatalf("展开后开关 X 坐标偏移：before=%v after=%v", swCollapsed.Bounds.X, swExpanded.Bounds.X)

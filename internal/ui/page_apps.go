@@ -25,19 +25,17 @@ var (
 		style.Direction(style.Horizontal),
 		style.Height(20),
 		style.Align(style.Center),
-		style.Gap(4),
-		style.Padding(0, 8),
-		style.Radius(6),
-		style.BorderWidth(1),
-		style.BorderColor(kit.Tokens.Border),
-		style.Background(kit.Tokens.ControlBg),
-		style.TextColor(kit.Tokens.TextSecondary),
+		style.Gap(3),
+		style.Padding(0, 4),
+		style.Radius(5),
+		style.BorderWidth(0),
+		style.Background(style.Transparent),
+		style.TextColor(kit.Tokens.AccentFg),
 		style.Cursor(style.CursorPointer),
 		style.NoShrink(true),
 		style.Hover(
-			style.Background(kit.Tokens.ControlHover),
-			style.BorderColor(kit.Tokens.BorderStrong),
-			style.TextColor(kit.Tokens.TextPrimary),
+			style.Background(kit.Tokens.AccentSoft),
+			style.TextColor(kit.Tokens.AccentFg),
 		),
 		kit.HoverTransition,
 	)
@@ -419,7 +417,7 @@ func (w *workspace) renderAppsPage() {
 
 						ui.Box().Style(style.Width(style.Fill), style.PaddingBottom(10)).Children(func() {
 							card := kit.Card(func() {
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(12)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
 									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
 										ui.Row().Style(style.Width(style.Fill), style.Height(22), style.Align(style.Center), style.Gap(8)).Children(func() {
 											ui.Text(appName).Style(kit.TextSection, style.SingleLine(true), style.NoWrap(true), style.MinWidth(0))
@@ -428,53 +426,55 @@ func (w *workspace) renderAppsPage() {
 											}
 										})
 
-										ui.Row().Style(style.Width(style.Fill), style.Height(20), style.Align(style.Center), style.Gap(8)).Children(func() {
-											ui.Text(firstEndpoint).Style(kit.TextMuted, style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-											if len(endpoints) > 1 {
-												ui.ButtonBase().
-													Role(ui.RoleButton).
-													Key("app-expand-"+appID).
-													Label("展开 "+appName).
-													Expanded(isExpanded).
-													Style(appExpandButtonStyle).
-													OnClick(func() {
-														cur := expandedApps.Peek()
-														next := maps.Clone(cur)
-														if next == nil {
-															next = make(map[string]bool)
-														}
-														if next[expandKey] {
-															delete(next, expandKey)
-														} else {
-															next[expandKey] = true
-														}
-														expandedApps.Set(next)
-													}).
-													Children(func() {
-														ui.Text(func() string {
-															if isExpanded() {
-																return "收起"
+										ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+											ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(20), style.Align(style.Center), style.Gap(8)).Children(func() {
+												ui.Text(firstEndpoint).Style(kit.TextMuted, style.SingleLine(true), style.MinWidth(0))
+												if len(endpoints) > 1 {
+													ui.ButtonBase().
+														Role(ui.RoleButton).
+														Key("app-expand-"+appID).
+														Label("展开 "+appName).
+														Expanded(isExpanded).
+														Style(appExpandButtonStyle).
+														OnClick(func() {
+															cur := expandedApps.Peek()
+															next := maps.Clone(cur)
+															if next == nil {
+																next = make(map[string]bool)
 															}
-															return fmt.Sprintf("+%d 条", len(endpoints)-1)
-														}).Style(appExpandLabelStyle)
-														kit.Icon(kit.IconChevronDown, 12, style.Color{}).Style(
-															appChevronRotateTransition,
-															style.When(isExpanded, style.Rotate(180)),
-														)
-													})
-											}
-										})
+															if next[expandKey] {
+																delete(next, expandKey)
+															} else {
+																next[expandKey] = true
+															}
+															expandedApps.Set(next)
+														}).
+														Children(func() {
+															ui.Text(func() string {
+																if isExpanded() {
+																	return "收起"
+																}
+																return fmt.Sprintf("+%d 条", len(endpoints)-1)
+															}).Style(appExpandLabelStyle)
+															kit.Icon(kit.IconChevronDown, 12, style.Color{}).Style(
+																appChevronRotateTransition,
+																style.When(isExpanded, style.Rotate(180)),
+															)
+														})
+												}
+											})
 
-										if len(endpoints) > 1 {
-											ui.Show(isExpanded, func() {
-												ui.Column().Style(style.Width(style.Fill), style.Gap(3), style.PaddingTop(2)).Children(func() {
+											if len(endpoints) > 1 {
+												ui.Show(isExpanded, func() {
 													for _, ep := range endpoints[1:] {
 														endpoint := ep
-														ui.Text(endpoint).Style(kit.TextMuted, style.SingleLine(true), style.MaxWidth(style.Fill))
+														ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(20), style.Align(style.Center)).Children(func() {
+															ui.Text(endpoint).Style(kit.TextMuted, style.SingleLine(true), style.MaxWidth(style.Fill))
+														})
 													}
 												})
-											})
-										}
+											}
+										})
 									})
 
 									kit.ControlledSwitch(
