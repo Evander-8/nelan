@@ -62,7 +62,7 @@ type TunMode struct {
 }
 
 // NewTunMode builds the TUN mode controller. routes reports the service's
-// current IPv4 TCP route set and dial is the service's DialContext. start may
+// current IPv4 TCP route set and dial is the service's DialTUNContext. start may
 // be nil to use tun.Start.
 func NewTunMode(routes func() []netip.Prefix, dial tun.Dial, start TunStarter) *TunMode {
 	if start == nil {

@@ -92,7 +92,7 @@ func main() {
 		}()
 	}
 	if routes != nil {
-		options.TUN = app.NewTunMode(service.IPv4Routes, service.DialContext, nil)
+		options.TUN = app.NewTunMode(service.IPv4Routes, service.DialTUNContext, nil)
 		options.TUN.WithRoutes(routes)
 		options.TUN.WithLogger(service.Logs())
 		if options.Proxy != nil {

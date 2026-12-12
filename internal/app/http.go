@@ -13,17 +13,23 @@ import (
 // silently falling back for disabled/offline apps) and dials unmatched traffic
 // directly.
 func (s *Service) DialHTTPContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.dialTunnelOrDirect(ctx, network, address)
+	return s.dialTunnelOrDirect(ctx, "系统代理", network, address)
 }
 
 // DialSOCKSContext strictly forwards matched enabled apps through the tunnel
 // and rejects unmatched traffic with routing.ErrUnmatched.
 func (s *Service) DialSOCKSContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.DialContext(ctx, network, address)
+	return s.dialTunnel(ctx, "SOCKS5", "", network, address, true)
 }
 
-func (s *Service) dialTunnelOrDirect(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := s.DialContext(ctx, network, address)
+// DialTUNContext strictly forwards matched enabled apps through the tunnel
+// and rejects unmatched traffic with routing.ErrUnmatched.
+func (s *Service) DialTUNContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return s.dialTunnel(ctx, "TUN", "", network, address, true)
+}
+
+func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, address string) (net.Conn, error) {
+	conn, err := s.dialTunnel(ctx, source, "", network, address, false)
 	if !errors.Is(err, routing.ErrUnmatched) {
 		return conn, err
 	}
@@ -33,31 +39,40 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, network, address strin
 	}
 	var direct net.Dialer
 	if _, err := netip.ParseAddr(target.Host); err == nil {
-		return direct.DialContext(ctx, network, target.Address())
+		conn, err := direct.DialContext(ctx, network, target.Address())
+		if err != nil {
+			s.logs.Addf(LogWarn, "[分流] %s -> 直连失败 %s：%v", source, target.Address(), err)
+			return nil, err
+		}
+		s.logs.Addf(LogInfo, "[分流] %s -> 直连 %s", source, target.Address())
+		return conn, nil
 	}
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", target.Host)
 	if err != nil {
+		s.logs.Addf(LogWarn, "[分流] %s -> 直连失败 %s：%v", source, target.Address(), err)
 		return nil, err
 	}
 	var unmatched []string
 	for _, ip := range addresses {
 		literal := target
 		literal.Host = ip.Unmap().String()
-		conn, err := s.DialContext(ctx, network, literal.Address())
+		conn, err := s.dialTunnel(ctx, source, target.Address(), network, literal.Address(), false)
 		if !errors.Is(err, routing.ErrUnmatched) {
 			return conn, err
 		}
 		unmatched = append(unmatched, literal.Address())
 	}
 	var dialError error
-	for _, address := range unmatched {
-		conn, dialError = direct.DialContext(ctx, network, address)
+	for _, addr := range unmatched {
+		conn, dialError = direct.DialContext(ctx, network, addr)
 		if dialError == nil {
+			s.logs.Addf(LogInfo, "[分流] %s -> 直连 %s", source, target.Address())
 			return conn, nil
 		}
 	}
 	if dialError == nil {
 		dialError = routing.ErrUnmatched
 	}
+	s.logs.Addf(LogWarn, "[分流] %s -> 直连失败 %s：%v", source, target.Address(), dialError)
 	return nil, dialError
 }

@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	"nelan/internal/atrust"
@@ -358,10 +360,30 @@ func (s *Service) Close() {
 }
 
 func (s *Service) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return s.dialTunnel(ctx, "代理", "", network, address, true)
+}
+
+func formatRouteDest(displayTarget, actualTarget string) string {
+	if displayTarget != "" && displayTarget != actualTarget {
+		return displayTarget + " -> " + actualTarget
+	}
+	return actualTarget
+}
+
+func formatTunnelScope(profileName, appName string) string {
+	if appName != "" {
+		return fmt.Sprintf("（%s / %s）", profileName, appName)
+	}
+	return fmt.Sprintf("（%s）", profileName)
+}
+
+func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network, address string, logUnmatched bool) (net.Conn, error) {
 	target, err := routing.ParseTarget(network, address)
 	if err != nil {
 		return nil, err
 	}
+	dest := formatRouteDest(displayTarget, target.Address())
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -370,36 +392,83 @@ func (s *Service) DialContext(ctx context.Context, network, address string) (net
 	id, err := s.routes.Select(target)
 	if err != nil {
 		var conflict *routing.Conflict
-		if errors.As(err, &conflict) {
+		switch {
+		case errors.As(err, &conflict):
 			shouldLog := s.conflict == nil || s.conflict.Target != conflict.Target
 			s.conflict = conflict
 			s.signalLocked()
 			if shouldLog {
 				s.logs.Addf(LogWarn, "检测到路由归属冲突：%s（%d 个候选接入点）", target.Address(), len(conflict.Candidates))
 			}
+		case errors.Is(err, routing.ErrDisabled):
+			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（应用已停用） %s", source, dest)
+		case errors.Is(err, routing.ErrOffline):
+			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
+		case errors.Is(err, routing.ErrUnmatched):
+			if logUnmatched {
+				s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
+			}
 		}
 		s.mu.Unlock()
 		return nil, err
 	}
 	current := s.connections[id]
-	disabled := s.config.Profiles[s.profileIndex(id)].Disabled
+	index := s.profileIndex(id)
+	profileName := id
+	var disabled map[string]bool
+	if index >= 0 {
+		if name := strings.TrimSpace(s.config.Profiles[index].Name); name != "" {
+			profileName = name
+		}
+		disabled = s.config.Profiles[index].Disabled
+	}
+	var appName string
+	if current != nil {
+		if res, _, ok := findMatchingResource(current.resources, disabled, target); ok {
+			appName = strings.TrimSpace(res.AppName)
+		}
+	}
 	s.mu.Unlock()
+
+	if current == nil || current.session == nil {
+		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
+		return nil, routing.ErrOffline
+	}
+
+	scope := formatTunnelScope(profileName, appName)
 	conn, err := current.session.DialContext(atrust.WithDisabledApps(ctx, disabled), target.Network, target.Address())
 	if err != nil {
+		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, err)
 		return nil, err
 	}
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	newID, err := s.routes.Select(target)
-	if s.closed || err != nil || newID != id || s.connections[id] != current || !maps.Equal(disabled, s.config.Profiles[s.profileIndex(id)].Disabled) {
+	if s.closed {
+		s.mu.Unlock()
 		_ = conn.Close()
-		return nil, errors.New("拨号期间目标路由已变更")
+		return nil, net.ErrClosed
+	}
+	newID, err := s.routes.Select(target)
+	newIndex := s.profileIndex(id)
+	var currentDisabled map[string]bool
+	if newIndex >= 0 {
+		currentDisabled = s.config.Profiles[newIndex].Disabled
+	}
+	if err != nil || newID != id || s.connections[id] != current || !maps.Equal(disabled, currentDisabled) {
+		s.mu.Unlock()
+		_ = conn.Close()
+		routeErr := errors.New("拨号期间目标路由已变更")
+		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, routeErr)
+		return nil, routeErr
 	}
 	tracked := &flow{Conn: conn, service: s, target: target, profileID: id}
 	s.flows[tracked] = struct{}{}
 	s.activeFlows.Store(int64(len(s.flows)))
 	s.totalConns.Add(1)
 	s.signalLocked()
+	s.mu.Unlock()
+
+	s.logs.Addf(LogInfo, "[分流] %s -> 隧道%s %s", source, scope, dest)
 	return tracked, nil
 }
 
