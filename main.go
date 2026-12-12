@@ -221,7 +221,7 @@ func main() {
 						Disabled: true,
 					},
 					{
-						Label: "显示窗口",
+						Label: trayMenuShowWindowLabel,
 						Click: func(*mygo.MenuItem, *mygo.Window) { showMainWindow() },
 					},
 				}
@@ -229,7 +229,7 @@ func main() {
 					items = append(items,
 						mygo.Separator(),
 						&mygo.MenuItem{
-							Label:   "系统代理",
+							Label:   trayMenuSystemProxyLabel,
 							Type:    mygo.MenuItemCheckbox,
 							Checked: options.Proxy.Active(),
 							Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -263,7 +263,7 @@ func main() {
 				items = append(items,
 					mygo.Separator(),
 					&mygo.MenuItem{
-						Label: "退出",
+						Label: trayMenuQuitLabel,
 						Click: func(*mygo.MenuItem, *mygo.Window) {
 							showMainWindow()
 							ctrl.RequestQuit()
@@ -348,10 +348,26 @@ func trayToolTipText(st app.State) string {
 	return fmt.Sprintf("nelan · %d/%d 在线", online, len(st.Profiles))
 }
 
+const (
+	trayMenuShowWindowLabel  = "显示窗口"
+	trayMenuSystemProxyLabel = "系统代理"
+	trayMenuQuitLabel        = "退出"
+)
+
 func trayMenuStatusText(st app.State) string {
-	online := countOnlineProfiles(st)
-	if len(st.Profiles) == 0 || online == 0 {
+	if len(st.Profiles) == 0 {
 		return "nelan · 待机"
 	}
-	return fmt.Sprintf("nelan · %d/%d 接入点在线", online, len(st.Profiles))
+	return fmt.Sprintf("%d/%d 在线", countOnlineProfiles(st), len(st.Profiles))
+}
+
+func trayMenuLabels(st app.State, hasProxy bool) []string {
+	labels := []string{
+		trayMenuStatusText(st),
+		trayMenuShowWindowLabel,
+	}
+	if hasProxy {
+		labels = append(labels, trayMenuSystemProxyLabel)
+	}
+	return append(labels, trayMenuQuitLabel)
 }
