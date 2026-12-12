@@ -15,168 +15,142 @@ permissions:
   contents: write
 
 jobs:
-  meta:
-    name: Resolve Release Tag
+  draft-release:
+    name: Create Draft Release
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
-      - name: Compute version metadata
-        id: meta
+      - name: Resolve release tag
+        id: resolve
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          VERSION="${TAG#v}"
           PRERELEASE="false"
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE="true"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
-  build-windows:
-    name: Release Windows (${{ needs.meta.outputs.tag }})
-    needs: meta
-    runs-on: windows-latest
-    steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.meta.outputs.tag }}
+          ref: ${{ steps.resolve.outputs.tag }}
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Test & Vet
-        shell: pwsh
+      - name: Check version consistency
+        shell: bash
         env:
-          CGO_ENABLED: "0"
+          TAG: ${{ steps.resolve.outputs.tag }}
         run: |
-          go test -count=1 ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go tool mygo vet .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go tool mygo vet internal/ui
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          EXPECTED="v$(jq -r .version mygo.json)"
+          if ! test "$TAG" = "$EXPECTED"; then
+            echo "::error::Release tag '$TAG' does not match mygo.json version '$EXPECTED' (expected tag '$EXPECTED')."
+            exit 1
+          fi
 
-      - name: Build Windows Release Artifacts
-        shell: pwsh
+      - name: Create the draft release
+        shell: bash
         env:
-          VERSION: ${{ needs.meta.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          PRERELEASE: ${{ steps.resolve.outputs.prerelease }}
         run: |
-          go tool mygo build -platform windows/amd64,windows/arm64 -version "$env:VERSION" -o build .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force dist | Out-Null
-          foreach ($arch in @("amd64", "arm64")) {
-            $dir = "build/windows-$arch"
-            $installer = Get-ChildItem "$dir/nelan-setup-*.exe" | Select-Object -First 1
-            if ($null -eq $installer) {
-              throw "Missing Windows installer in $dir"
-            }
-            Copy-Item $installer.FullName "dist/nelan-setup-$($env:VERSION)-windows-$arch.exe"
-            Compress-Archive -Path "$dir/nelan.exe" -DestinationPath "dist/nelan-$($env:VERSION)-windows-$arch.zip" -Force
-          }
-          Get-ChildItem dist
-
-      - name: Upload Windows Release Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: dist/*
-
-  build-macos:
-    name: Release macOS (${{ needs.meta.outputs.tag }})
-    needs: meta
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.meta.outputs.tag }}
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Test & Vet
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          go test -count=1 ./...
-          go tool mygo vet .
-          go tool mygo vet internal/ui
-
-      - name: Build macOS Release Artifacts
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          go tool mygo build -platform darwin/arm64,darwin/amd64 -version "$VERSION" -o build .
-          mkdir -p dist
-          cp "build/darwin-arm64/nelan-${VERSION}-arm64.dmg" "dist/nelan-${VERSION}-macos-arm64.dmg"
-          cp "build/darwin-amd64/nelan-${VERSION}-amd64.dmg" "dist/nelan-${VERSION}-macos-amd64.dmg"
-          ls -lh dist
-
-      - name: Upload macOS Release Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: dist/*
-
-  publish:
-    name: Publish GitHub Release (${{ needs.meta.outputs.tag }})
-    needs: [meta, build-windows, build-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.meta.outputs.tag }}
-
-      - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: release-windows
-          path: dist
-
-      - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: release-macos
-          path: dist
-
-      - name: Generate SHA256SUMS
-        run: |
-          cd dist
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Create or update GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.meta.outputs.tag }}
-          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             EXTRA_ARGS=()
             if [ "$PRERELEASE" = "true" ]; then
               EXTRA_ARGS+=(--prerelease)
             fi
-            gh release create "$TAG" dist/* \
-              --title "nelan ${TAG}" \
-              --generate-notes \
-              "${EXTRA_ARGS[@]}"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$TAG" --generate-notes "${EXTRA_ARGS[@]}"
+          fi
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: draft-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.draft-release.outputs.tag }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run unit tests
+        shell: bash
+        run: CGO_ENABLED=0 go test -count=1 ./...
+
+      - name: Run Go & MyGo vet
+        shell: bash
+        run: |
+          go vet -tags e2e .
+          go tool mygo vet .
+          go tool mygo vet ./internal/ui
+          go tool mygo vet ./internal/ui/kit
+
+  build:
+    name: Release ${{ matrix.name }} (${{ needs.draft-release.outputs.tag }})
+    needs: [draft-release, test]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, platform: "darwin/arm64,darwin/amd64" }
+          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.draft-release.outputs.tag }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install NSIS, for the Windows installers
+        if: matrix.name == 'Windows' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nsis
+
+      - name: Build and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: go tool mygo build -platform "${{ matrix.platform }}" -upload
+
+  publish:
+    name: Publish Release (${{ needs.draft-release.outputs.tag }})
+    needs: [draft-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-release.outputs.tag }}
+          PRERELEASE: ${{ needs.draft-release.outputs.prerelease }}
+        run: |
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
           fi

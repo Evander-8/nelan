@@ -33,20 +33,27 @@ jobs:
           cache: true
 
       - name: Run unit tests
-        env:
-          CGO_ENABLED: "0"
-        run: go test -count=1 ./...
+        shell: bash
+        run: CGO_ENABLED=0 go test -count=1 ./...
 
-      - name: Run MyGo vet
+      - name: Run Go & MyGo vet
         shell: bash
         run: |
+          go vet -tags e2e .
           go tool mygo vet .
-          go tool mygo vet internal/ui
+          go tool mygo vet ./internal/ui
+          go tool mygo vet ./internal/ui/kit
 
-  build-windows:
-    name: Build Windows
+  build:
+    name: Build (${{ matrix.name }})
     needs: test
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, platform: "darwin/arm64,darwin/amd64" }
+          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,51 +64,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build Windows packages
-        shell: pwsh
-        run: |
-          go tool mygo build -platform windows/amd64,windows/arm64 -o build .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force dist | Out-Null
-          foreach ($arch in @("amd64", "arm64")) {
-            $dir = "build/windows-$arch"
-            Copy-Item "$dir/nelan-setup-*.exe" dist/ -ErrorAction SilentlyContinue
-            Compress-Archive -Path "$dir/nelan.exe" -DestinationPath "dist/nelan-windows-$arch.zip" -Force
-          }
-          Get-ChildItem dist
+      - name: Install NSIS, for the Windows installers
+        if: matrix.name == 'Windows' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nsis
 
-      - name: Upload Windows artifacts
+      - name: Build
+        run: go tool mygo build -platform "${{ matrix.platform }}"
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nelan-windows
-          path: dist/*
-          retention-days: 7
-
-  build-macos:
-    name: Build macOS
-    needs: test
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build macOS packages
-        run: |
-          go tool mygo build -platform darwin/arm64,darwin/amd64 -o build .
-          mkdir -p dist
-          cp build/darwin-arm64/nelan-*-arm64.dmg dist/
-          cp build/darwin-amd64/nelan-*-amd64.dmg dist/
-          ls -lh dist
-
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: nelan-macos
-          path: dist/*
+          name: nelan-${{ matrix.name }}
+          path: |
+            build/*/*.dmg
+            build/*/*-setup-*.exe
           retention-days: 7
