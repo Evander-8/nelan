@@ -2782,6 +2782,93 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 				size.name, heroRect, portalLeftX, summaryRect, flowsRect, onlineActiveRect, upRect, downRect)
 
 			assertCleanUI(t, tt)
+
+			t.Run("stacked_idle_summary", func(t *testing.T) {
+				resources := make([]routing.Resource, 0, 11)
+				for i := 1; i <= 11; i++ {
+					resources = append(resources, routing.Resource{
+						AppID:     fmt.Sprintf("app-%02d", i),
+						AppName:   fmt.Sprintf("应用 %02d", i),
+						Domain:    fmt.Sprintf("app%02d.example.com", i),
+						FirstPort: 443,
+						LastPort:  443,
+						Protocol:  "tcp",
+					})
+				}
+				stackedService, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+					return &fakeSession{resources: resources}, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stackedService.Close()
+
+				stackedTT := ui.NewTester(workspace.View(stackedService, network.DefaultSOCKSAddress, workspace.NetworkOptions{}), size.w, size.h)
+				defer stackedTT.Close()
+
+				stackedHeroRect, ok := stackedTT.Find("home-hero-card")
+				if !ok {
+					t.Fatalf("[%s] 未找到 home-hero-card", size.name)
+				}
+				stackedPortalLeftX := stackedHeroRect.X + stackedHeroRect.W - 100*markScale + 14 + 32*markScale
+
+				if err := stackedService.SaveProfile(store.Profile{
+					ID:        "p-auto",
+					Name:      "校园网",
+					Gateway:   "vpn.example.com",
+					Method:    "auth/psw",
+					Username:  "alice",
+					AutoLogin: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				waitUntil(t, stackedTT, "offline auto-login idle summary", func() bool {
+					return stackedTT.HasText("1 个启动自动登录")
+				})
+				if offlineAutoRect, ok := stackedTT.Find("1 个启动自动登录"); !ok || offlineAutoRect.X+offlineAutoRect.W >= stackedPortalLeftX {
+					t.Fatalf("[%s] 离线自动登录摘要异常或侵入辉光区：ok=%v rect=%+v portalLeftX=%.2f", size.name, ok, offlineAutoRect, stackedPortalLeftX)
+				}
+
+				if err := stackedService.Connect("p-auto", "pw"); err != nil {
+					t.Fatal(err)
+				}
+				waitUntil(t, stackedTT, "stacked idle summary", func() bool {
+					return stackedTT.HasText("1 / 1 在线") && stackedTT.HasText("11 个已启用应用") && stackedTT.HasText("1 个自动登录")
+				})
+				stackedTT.Advance(300 * time.Millisecond)
+
+				for _, txt := range stackedTT.Texts() {
+					if (strings.Contains(txt, "已启用应用") || strings.Contains(txt, "自动登录")) && strings.Contains(txt, "·") {
+						t.Fatalf("[%s] 闲置摘要不应使用点号拼接单行：%q (%v)", size.name, txt, stackedTT.Texts())
+					}
+				}
+				if stackedTT.HasText("11 个已启用应用 · 1 个自动登录") {
+					t.Fatalf("[%s] 闲置摘要不应合并为单行：%v", size.name, stackedTT.Texts())
+				}
+
+				appsRect, ok := stackedTT.Find("11 个已启用应用")
+				if !ok {
+					t.Fatalf("[%s] 未找到「11 个已启用应用」：%v", size.name, stackedTT.Texts())
+				}
+				autoRect, ok := stackedTT.Find("1 个自动登录")
+				if !ok {
+					t.Fatalf("[%s] 未找到「1 个自动登录」：%v", size.name, stackedTT.Texts())
+				}
+				if autoRect.Y <= appsRect.Y {
+					t.Fatalf("[%s] 「1 个自动登录」(%+v) 应垂直堆叠在「11 个已启用应用」(%+v) 下方", size.name, autoRect, appsRect)
+				}
+				if math.Abs(float64(autoRect.X-appsRect.X)) > 1.0 {
+					t.Fatalf("[%s] 两行闲置摘要应左对齐：apps=%+v auto=%+v", size.name, appsRect, autoRect)
+				}
+				if appsRect.X+appsRect.W >= stackedPortalLeftX {
+					t.Fatalf("[%s] 「11 个已启用应用」右边界 %.2f 侵入右侧门洞辉光区 %.2f (hero=%+v)", size.name, appsRect.X+appsRect.W, stackedPortalLeftX, stackedHeroRect)
+				}
+				if autoRect.X+autoRect.W >= stackedPortalLeftX {
+					t.Fatalf("[%s] 「1 个自动登录」右边界 %.2f 侵入右侧门洞辉光区 %.2f (hero=%+v)", size.name, autoRect.X+autoRect.W, stackedPortalLeftX, stackedHeroRect)
+				}
+
+				assertCleanUI(t, stackedTT)
+			})
 		})
 	}
 }

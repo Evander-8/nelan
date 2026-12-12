@@ -265,7 +265,7 @@ func (w *workspace) renderHomePage() {
 						})
 					})
 
-					// Bottom-left: stacked upload/download traffic when active, or idle summary line; bounded strictly left of the portal glow.
+					// Bottom-left: stacked upload/download traffic when active, or stacked idle summary lines; bounded strictly left of the portal glow.
 					ui.Column().Style(
 						style.Width(style.Fill),
 						style.MinWidth(0),
@@ -297,14 +297,18 @@ func (w *workspace) renderHomePage() {
 						})
 						ui.Show(func() bool { return !hasTraffic() }, func() {
 							ui.Text(func() string {
-								return homeSummaryLine(w.state.Get())
-							}).Style(
-								style.FontSize(12),
-								style.FontFeatures("tnum"),
-								style.TextColor(style.RGBA(255, 255, 255, 0.86)),
-								style.MaxLines(2),
-								style.MaxWidth(style.Fill),
-							)
+								l1, _ := homeSummaryLines(w.state.Get())
+								return l1
+							}).Style(heroSummaryTextStyle)
+							ui.Show(func() bool {
+								_, l2 := homeSummaryLines(w.state.Get())
+								return l2 != ""
+							}, func() {
+								ui.Text(func() string {
+									_, l2 := homeSummaryLines(w.state.Get())
+									return l2
+								}).Style(heroSummaryTextStyle)
+							})
 						})
 					})
 				})
@@ -545,9 +549,16 @@ func (w *workspace) renderHomePage() {
 	})
 }
 
-func homeSummaryLine(st app.State) string {
+var heroSummaryTextStyle = style.Of(
+	style.FontSize(12),
+	style.FontFeatures("tnum"),
+	style.TextColor(style.RGBA(255, 255, 255, 0.86)),
+	style.MaxWidth(style.Fill),
+)
+
+func homeSummaryLines(st app.State) (line1, line2 string) {
 	if len(st.Profiles) == 0 {
-		return "暂无接入点"
+		return "暂无接入点", ""
 	}
 	enabledApps := 0
 	auto := 0
@@ -571,13 +582,13 @@ func homeSummaryLine(st app.State) string {
 	}
 	switch {
 	case enabledApps > 0 && auto > 0:
-		return fmt.Sprintf("%d 个已启用应用 · %d 个自动登录", enabledApps, auto)
+		return fmt.Sprintf("%d 个已启用应用", enabledApps), fmt.Sprintf("%d 个自动登录", auto)
 	case enabledApps > 0:
-		return fmt.Sprintf("%d 个已启用应用", enabledApps)
+		return fmt.Sprintf("%d 个已启用应用", enabledApps), ""
 	case auto > 0:
-		return fmt.Sprintf("%d 个启动自动登录", auto)
+		return fmt.Sprintf("%d 个启动自动登录", auto), ""
 	default:
-		return "添加并登录接入点以启用分流"
+		return "添加并登录接入点以启用分流", ""
 	}
 }
 
