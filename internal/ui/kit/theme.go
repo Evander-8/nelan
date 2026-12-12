@@ -42,6 +42,7 @@ type PaletteTokens struct {
 	DangerHover   style.Color
 	DangerPressed style.Color
 	DangerSoft    style.Color
+	DangerBorder  style.Color
 	DangerText    style.Color
 
 	Info     style.Color
@@ -92,6 +93,7 @@ var Tokens = func() PaletteTokens {
 		DangerHover:     style.LightDark(style.Hex("#B91C1C"), style.Hex("#F87171")),
 		DangerPressed:   style.LightDark(style.Hex("#991B1B"), style.Hex("#DC2626")),
 		DangerSoft:      style.LightDark(style.RGBA(220, 38, 38, 0.10), style.RGBA(239, 68, 68, 0.18)),
+		DangerBorder:    style.LightDark(style.Hex("#FCA5A5"), style.RGBA(239, 68, 68, 0.45)),
 		DangerText:      white,
 		Info:            style.LightDark(style.Hex("#2F6DB8"), style.Hex("#67A4E6")),
 		InfoSoft:        style.LightDark(style.RGBA(47, 109, 184, 0.11), style.RGBA(103, 164, 230, 0.18)),

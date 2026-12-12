@@ -319,14 +319,10 @@ func (w *workspace) renderProfileModal() {
 					}
 					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
 						kit.Button("删除接入点",
-							kit.WithVariant(kit.ButtonGhost),
+							kit.WithVariant(kit.ButtonDangerOutline),
 							kit.WithSize(kit.SizeMD),
 							kit.WithIcon(kit.IconTrash),
 							kit.WithKey("btn-delete-profile-in-modal"),
-							kit.WithStyle(
-								style.TextColor(kit.Tokens.Danger),
-								style.Hover(style.Background(kit.Tokens.DangerSoft), style.TextColor(kit.Tokens.Danger)),
-							),
 							kit.WithDisabled(func() bool {
 								return saving.Get() || w.busy.Get() || isProfileActive()
 							}),

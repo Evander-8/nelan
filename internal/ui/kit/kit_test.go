@@ -56,6 +56,9 @@ func TestIconsAndThemeLightDark(t *testing.T) {
 	if !Tokens.AccentBorder.IsSet() || light.Resolve(Tokens.AccentBorder) != style.Hex("#BDD3FC") {
 		t.Fatalf("unexpected Tokens.AccentBorder: %v", light.Resolve(Tokens.AccentBorder))
 	}
+	if !Tokens.DangerBorder.IsSet() || light.Resolve(Tokens.DangerBorder) != style.Hex("#FCA5A5") {
+		t.Fatalf("unexpected Tokens.DangerBorder: %v", light.Resolve(Tokens.DangerBorder))
+	}
 
 	var c *ui.Context
 	tt := ui.NewTester(func() {
@@ -952,6 +955,7 @@ func TestUniformButtonAndBadgeHeights(t *testing.T) {
 					Button("Secondary", WithVariant(ButtonSecondary), WithSize(sz), WithIcon(IconEdit)),
 					Button("Soft", WithVariant(ButtonSoftAccent), WithSize(sz), WithIcon(IconPower)),
 					Button("Danger", WithVariant(ButtonDanger), WithSize(sz)),
+					Button("DangerOutline", WithVariant(ButtonDangerOutline), WithSize(sz)),
 					Button("Ghost", WithVariant(ButtonGhost), WithSize(sz)),
 					IconButton(IconTrash, "Delete", WithSize(sz)),
 					IconButton(IconCopy, "Copy", WithVariant(ButtonSecondary), WithSize(sz)),
@@ -1189,4 +1193,113 @@ func TestUniformControlHeights(t *testing.T) {
 	checkSize(SizeSM, 32)
 	checkSize(SizeMD, 36)
 	checkSize(SizeLG, 40)
+}
+
+func TestButtonDangerOutlineVisualStates(t *testing.T) {
+	theme := LightTheme()
+	cardBg := theme.Resolve(Tokens.CardBg)
+	dangerBorder := theme.Resolve(Tokens.DangerBorder)
+	danger := theme.Resolve(Tokens.Danger)
+	dangerSoft := theme.Resolve(Tokens.DangerSoft)
+
+	blendOver := func(fg, bg style.Color) style.Color {
+		a := float64(fg.A) / 255.0
+		return style.Color{
+			R: uint8(float64(fg.R)*a + float64(bg.R)*(1-a) + 0.5),
+			G: uint8(float64(fg.G)*a + float64(bg.G)*(1-a) + 0.5),
+			B: uint8(float64(fg.B)*a + float64(bg.B)*(1-a) + 0.5),
+			A: 255,
+		}
+	}
+	absDiff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	closeColor := func(gotR, gotG, gotB uint8, want style.Color, tol int) bool {
+		return absDiff(gotR, want.R) <= tol && absDiff(gotG, want.G) <= tol && absDiff(gotB, want.B) <= tol
+	}
+
+	var c *ui.Context
+	var outlineEl, ghostEl ui.Element
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		c.SetTheme(theme)
+		ui.Row().Style(style.Background(Tokens.CardBg), style.Padding(20), style.Gap(16), style.Align(style.Center)).Children(func() {
+			outlineEl = Button("Delete Profile",
+				WithVariant(ButtonDangerOutline),
+				WithSize(SizeMD),
+				WithIcon(IconTrash),
+				WithKey("btn-danger-outline"),
+			)
+			ghostEl = Button("Ghost Action",
+				WithVariant(ButtonGhost),
+				WithSize(SizeMD),
+				WithKey("btn-ghost"),
+			)
+		})
+	}, 480, 120)
+	defer tt.Close()
+
+	// Ensure pointer is away so both buttons are at rest.
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(220 * time.Millisecond)
+
+	outlineRect := outlineEl.Bounds()
+	ghostRect := ghostEl.Bounds()
+	if outlineRect.H != ControlHeightMD {
+		t.Fatalf("ButtonDangerOutline height = %v, want %v", outlineRect.H, ControlHeightMD)
+	}
+
+	img := tt.Image()
+	// Interior padding pixel (right side inside border, away from text) must be transparent (shows CardBg).
+	interiorX := int(outlineRect.X+outlineRect.W) - 6
+	interiorY := int(outlineRect.Y) + 5
+	interiorPx := img.RGBAAt(interiorX, interiorY)
+	if !closeColor(interiorPx.R, interiorPx.G, interiorPx.B, cardBg, 2) {
+		t.Fatalf("at rest interior pixel (%d,%d) = rgb(%d,%d,%d), want transparent over CardBg=%v",
+			interiorX, interiorY, interiorPx.R, interiorPx.G, interiorPx.B, cardBg)
+	}
+
+	// 1px border on the top/bottom/left/right edge midpoints must show visible DangerBorder (unlike Ghost).
+	borderMidTop := img.RGBAAt(int(outlineRect.X+outlineRect.W/2), int(outlineRect.Y))
+	ghostMidTop := img.RGBAAt(int(ghostRect.X+ghostRect.W/2), int(ghostRect.Y))
+	if !closeColor(ghostMidTop.R, ghostMidTop.G, ghostMidTop.B, cardBg, 2) {
+		t.Fatalf("ghost button edge = rgb(%d,%d,%d), want CardBg=%v", ghostMidTop.R, ghostMidTop.G, ghostMidTop.B, cardBg)
+	}
+	if !closeColor(borderMidTop.R, borderMidTop.G, borderMidTop.B, dangerBorder, 12) ||
+		int(borderMidTop.R)-int(borderMidTop.G) < 30 {
+		t.Fatalf("ButtonDangerOutline rest top border = rgb(%d,%d,%d), want visible DangerBorder near %v",
+			borderMidTop.R, borderMidTop.G, borderMidTop.B, dangerBorder)
+	}
+
+	// Hovering fills interior with DangerSoft and deepens border to Danger.
+	if err := tt.Hover("Delete Profile"); err != nil {
+		t.Fatalf("hover ButtonDangerOutline: %v", err)
+	}
+	tt.Advance(220 * time.Millisecond)
+
+	hoverImg := tt.Image()
+	wantHoverFill := blendOver(dangerSoft, cardBg)
+	hoverInteriorPx := hoverImg.RGBAAt(interiorX, interiorY)
+	if !closeColor(hoverInteriorPx.R, hoverInteriorPx.G, hoverInteriorPx.B, wantHoverFill, 4) {
+		t.Fatalf("hovered interior pixel (%d,%d) = rgb(%d,%d,%d), want DangerSoft blended over CardBg=%v",
+			interiorX, interiorY, hoverInteriorPx.R, hoverInteriorPx.G, hoverInteriorPx.B, wantHoverFill)
+	}
+	hoverBorderPx := hoverImg.RGBAAt(int(outlineRect.X+outlineRect.W/2), int(outlineRect.Y))
+	if !closeColor(hoverBorderPx.R, hoverBorderPx.G, hoverBorderPx.B, danger, 16) {
+		t.Fatalf("hovered border pixel = rgb(%d,%d,%d), want Danger near %v",
+			hoverBorderPx.R, hoverBorderPx.G, hoverBorderPx.B, danger)
+	}
+
+	// Dark theme renders cleanly as well.
+	tt.SetDark(true)
+	c.Post(func() { c.SetTheme(DarkTheme()) })
+	tt.Advance(220 * time.Millisecond)
+	if darkImg := tt.Image(); darkImg == nil || darkImg.Bounds().Dx() == 0 {
+		t.Fatal("dark mode render produced empty image")
+	}
+
+	assertCleanReactiveGraph(t, tt)
 }

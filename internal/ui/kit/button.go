@@ -13,6 +13,7 @@ const (
 	ButtonPrimary
 	ButtonGhost
 	ButtonDanger
+	ButtonDangerOutline
 	ButtonSoftAccent
 )
 
@@ -233,6 +234,14 @@ var (
 		style.Hover(style.Background(Tokens.DangerHover)),
 		style.Pressed(style.Background(Tokens.DangerPressed), style.Scale(0.965)),
 	)
+	btnDangerOutlineStyle = style.Of(
+		style.Background(style.Transparent),
+		style.BorderWidth(1),
+		style.BorderColor(Tokens.DangerBorder),
+		style.TextColor(Tokens.Danger),
+		style.Hover(style.Background(Tokens.DangerSoft), style.BorderColor(Tokens.Danger), style.TextColor(Tokens.Danger)),
+		style.Pressed(style.Background(Tokens.DangerSoft), style.BorderColor(Tokens.DangerHover), style.TextColor(Tokens.DangerHover), style.Scale(0.965)),
+	)
 	btnSoftAccentStyle = style.Of(
 		style.Background(Tokens.AccentSoft),
 		style.BorderWidth(1),
@@ -273,6 +282,8 @@ func variantStyle(v ButtonVariant) style.Attr {
 		return btnPrimaryStyle
 	case ButtonDanger:
 		return btnDangerStyle
+	case ButtonDangerOutline:
+		return btnDangerOutlineStyle
 	case ButtonGhost:
 		return btnGhostStyle
 	case ButtonSoftAccent:

@@ -31,6 +31,7 @@ import (
 	"nelan/internal/store"
 	"nelan/internal/tun"
 	"nelan/internal/ui"
+	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
 )
 
@@ -3976,4 +3977,145 @@ func TestTrayMenuStatusTextCompactWidth(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEditProfileModalDeleteButtonOutlineAndDisabledWhenActive(t *testing.T) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		return &fakeSession{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	if err := service.SaveProfile(store.Profile{
+		ID:       "p1",
+		Name:     "总部内网",
+		Gateway:  "vpn.example.com",
+		Method:   "auth/psw",
+		Username: "alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(workspace.View(service, network.DefaultSOCKSAddress, workspace.NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+
+	light := kit.LightTheme()
+	wantBorder := light.Resolve(kit.Tokens.DangerBorder)
+	wantCardBg := light.Resolve(kit.Tokens.CardBg)
+	absDiff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	closeColor := func(gotR, gotG, gotB uint8, wantR, wantG, wantB uint8, tol int) bool {
+		return absDiff(gotR, wantR) <= tol && absDiff(gotG, wantG) <= tol && absDiff(gotB, wantB) <= tol
+	}
+
+	// 1. Offline: open edit-profile modal and inspect "删除接入点" button size, outline pixels, and click behavior.
+	if err := tt.Click("编辑 总部内网"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "edit profile modal opened", func() bool {
+		return tt.HasText("编辑接入点") && tt.HasText("删除接入点")
+	})
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(240 * time.Millisecond)
+
+	btnInfo, ok := tt.AccessByRole(ui.RoleButton, "删除接入点")
+	if !ok {
+		t.Fatalf("未找到 RoleButton 删除接入点：%v", tt.Texts())
+	}
+	if btnInfo.Disabled {
+		t.Fatal("离线状态下「删除接入点」按钮不应禁用")
+	}
+	if math.Abs(float64(btnInfo.Bounds.H-kit.ControlHeightMD)) > 0.5 {
+		t.Fatalf("「删除接入点」按钮高度 = %v, want %v", btnInfo.Bounds.H, kit.ControlHeightMD)
+	}
+	btnRect := btnInfo.Bounds
+
+	img := tt.Image()
+	// Verify 1px danger outline border at rest on top and left edge midpoints, and transparent interior.
+	// Modal is vertically centered, so btnRect.X/Y may be fractional (.5); check the 1px border band around the edge.
+	midX := int(math.Round(float64(btnRect.X + btnRect.W/2)))
+	midY := int(math.Round(float64(btnRect.Y + btnRect.H/2)))
+	foundTopBorder := false
+	var topSamples []color.RGBA
+	for y := int(math.Floor(float64(btnRect.Y))) - 1; y <= int(math.Ceil(float64(btnRect.Y)))+1; y++ {
+		px := img.RGBAAt(midX, y)
+		topSamples = append(topSamples, px)
+		if closeColor(px.R, px.G, px.B, wantBorder.R, wantBorder.G, wantBorder.B, 30) && int(px.R)-int(px.G) >= 20 {
+			foundTopBorder = true
+		}
+	}
+	if !foundTopBorder {
+		t.Fatalf("「删除接入点」上边框未检测到 DangerBorder (rect=%+v, samples=%+v, want=%v)",
+			btnRect, topSamples, wantBorder)
+	}
+	foundLeftBorder := false
+	var leftSamples []color.RGBA
+	for x := int(math.Floor(float64(btnRect.X))) - 1; x <= int(math.Ceil(float64(btnRect.X)))+1; x++ {
+		px := img.RGBAAt(x, midY)
+		leftSamples = append(leftSamples, px)
+		if closeColor(px.R, px.G, px.B, wantBorder.R, wantBorder.G, wantBorder.B, 30) && int(px.R)-int(px.G) >= 20 {
+			foundLeftBorder = true
+		}
+	}
+	if !foundLeftBorder {
+		t.Fatalf("「删除接入点」左边框未检测到 DangerBorder (rect=%+v, samples=%+v, want=%v)",
+			btnRect, leftSamples, wantBorder)
+	}
+	interiorPx := img.RGBAAt(int(btnRect.X+btnRect.W)-6, int(btnRect.Y)+5)
+	if !closeColor(interiorPx.R, interiorPx.G, interiorPx.B, wantCardBg.R, wantCardBg.G, wantCardBg.B, 2) {
+		t.Fatalf("「删除接入点」静止内部背景像素 = rgb(%d,%d,%d), want 透明底透出 CardBg=%v",
+			interiorPx.R, interiorPx.G, interiorPx.B, wantCardBg)
+	}
+
+	// Clicking opens the delete confirmation modal.
+	if err := tt.Click("删除接入点"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "delete confirm modal opened", func() bool {
+		return tt.HasText("删除接入点？") && tt.HasText("确认删除")
+	})
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(240 * time.Millisecond)
+
+	// 2. Active/online: open edit modal before connecting, then connect -> "删除接入点" becomes disabled and does not open delete confirmation modal.
+	if err := tt.Click("编辑 总部内网"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "edit profile modal reopened", func() bool {
+		return tt.HasText("编辑接入点") && tt.HasText("删除接入点")
+	})
+	if err := service.Connect("p1", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "profile online and delete disabled in modal", func() bool {
+		st := service.State()
+		return len(st.Profiles) == 1 && st.Profiles[0].Status == app.Online && tt.HasText("断开后可删除")
+	})
+	tt.Advance(240 * time.Millisecond)
+
+	activeBtnInfo, ok := tt.AccessByRole(ui.RoleButton, "删除接入点")
+	if !ok {
+		t.Fatal("在线状态下未找到 RoleButton 删除接入点")
+	}
+	if !activeBtnInfo.Disabled {
+		t.Fatal("在线状态下「删除接入点」按钮应保持禁用")
+	}
+	if math.Abs(float64(activeBtnInfo.Bounds.H-kit.ControlHeightMD)) > 0.5 {
+		t.Fatalf("在线状态下「删除接入点」按钮高度 = %v, want %v", activeBtnInfo.Bounds.H, kit.ControlHeightMD)
+	}
+	_ = tt.Click("删除接入点")
+	tt.Advance(200 * time.Millisecond)
+	if tt.HasText("删除接入点？") {
+		t.Fatal("在线状态下点击禁用的「删除接入点」不应打开删除确认弹窗")
+	}
+
+	assertCleanUI(t, tt)
 }
