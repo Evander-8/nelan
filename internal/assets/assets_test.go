@@ -73,7 +73,7 @@ func TestEmbeddedSVGs(t *testing.T) {
 		w, h float32
 	}{
 		{"WordmarkSVG", WordmarkSVG, 168, 56},
-		{"WordmarkZhSVG", WordmarkZhSVG, 104, 56},
+		{"WordmarkZhSVG", WordmarkZhSVG, 100, 56},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
