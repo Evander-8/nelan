@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/banner.png" alt="nelan" width="100%">
+  <img src="docs/banner.png" alt="nelan（匿连）" width="100%">
 </p>
 
-# nelan
+# nelan（匿连）
 
-nelan 是一个面向 Windows 与 macOS 的多接入点 aTrust 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源执行分流。
+nelan（匿连）是一个面向 Windows 与 macOS 的多接入点 aTrust 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源执行分流。
 
 ## 核心能力
 
