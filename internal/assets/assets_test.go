@@ -67,18 +67,30 @@ func TestAppIconMatchesResourceFile(t *testing.T) {
 
 func TestEmbeddedSVGs(t *testing.T) {
 	ink := color.NRGBA{R: 15, G: 23, B: 42, A: 255}
-	wordmark, err := ui.ParseSVG([]byte(WordmarkSVG))
-	if err != nil {
-		t.Fatalf("ParseSVG(WordmarkSVG) failed: %v", err)
+	cases := []struct {
+		name string
+		svg  string
+		w, h float32
+	}{
+		{"WordmarkSVG", WordmarkSVG, 168, 56},
+		{"WordmarkZhSVG", WordmarkZhSVG, 104, 56},
 	}
-	if w, h := wordmark.Size(); w != 168 || h != 56 {
-		t.Fatalf("WordmarkSVG size = %vx%v, want 168x56", w, h)
-	}
-	if unsupported := wordmark.Unsupported(); len(unsupported) > 0 {
-		t.Fatalf("WordmarkSVG has unsupported SVG features: %v", unsupported)
-	}
-	if img := wordmark.Image(168, 56, ink); !hasOpaqueColor(img, ink) {
-		t.Fatal("WordmarkSVG rendered no opaque pixels in currentColor")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := ui.ParseSVG([]byte(tc.svg))
+			if err != nil {
+				t.Fatalf("ParseSVG(%s) failed: %v", tc.name, err)
+			}
+			if w, h := parsed.Size(); w != tc.w || h != tc.h {
+				t.Fatalf("%s size = %vx%v, want %vx%v", tc.name, w, h, tc.w, tc.h)
+			}
+			if unsupported := parsed.Unsupported(); len(unsupported) > 0 {
+				t.Fatalf("%s has unsupported SVG features: %v", tc.name, unsupported)
+			}
+			if img := parsed.Image(int(tc.w), int(tc.h), ink); !hasOpaqueColor(img, ink) {
+				t.Fatalf("%s rendered no opaque pixels in currentColor", tc.name)
+			}
+		})
 	}
 }
 

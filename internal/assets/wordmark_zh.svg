@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="56" viewBox="0 0 104 56">
+  <!-- 匿 (x: 3.4..47.2, y: 10.2..48.8): portal-arch 匚 sheltering 若, matching nelan's 19.2° oblique cuts -->
+  <path d="M 11.60 10.20 L 46.40 10.20 L 44.80 14.80 L 12.20 14.80 C 10.00 14.80, 8.90 15.90, 8.90 18.10 L 8.90 40.90 C 8.90 43.10, 10.00 44.20, 12.20 44.20 L 47.20 44.20 L 45.60 48.80 L 11.60 48.80 C 6.20 48.80, 3.40 46.00, 3.40 40.60 L 3.40 18.40 C 3.40 13.00, 6.20 10.20, 11.60 10.20 Z" fill="currentColor"/>
+  <!-- 匿 -> 艹: horizontal bar with two 19.2° chiseled ticks -->
+  <path d="M 13.10 18.60 L 44.70 18.60 L 43.45 22.15 L 13.10 22.15 Z" fill="currentColor"/>
+  <path d="M 20.50 17.20 L 24.50 15.80 L 24.50 23.25 L 20.50 23.25 Z" fill="currentColor"/>
+  <path d="M 33.20 17.20 L 37.20 15.80 L 37.20 23.25 L 33.20 23.25 Z" fill="currentColor"/>
+  <!-- 匿 -> 𠂇: crossbar and arched pie with clean separation below 艹 -->
+  <path d="M 13.10 26.50 L 45.30 26.50 L 44.05 30.10 L 13.10 30.10 Z" fill="currentColor"/>
+  <path d="M 24.90 25.45 L 29.10 24.00 C 27.65 30.80, 23.40 36.45, 15.40 41.10 L 12.30 38.20 C 19.20 34.50, 23.30 30.05, 24.90 25.45 Z" fill="currentColor"/>
+  <!-- 匿 -> 口: portal-arch-top counter echoing nelan's signature arch -->
+  <path fill-rule="evenodd" d="M 26.50 32.00 L 38.70 32.00 C 41.50 32.00, 43.30 33.80, 43.30 36.60 L 43.30 40.50 C 43.30 41.55, 42.55 42.30, 41.50 42.30 L 23.70 42.30 C 22.65 42.30, 21.90 41.55, 21.90 40.50 L 21.90 36.60 C 21.90 33.80, 23.70 32.00, 26.50 32.00 Z M 26.90 35.15 C 25.85 35.15, 25.30 35.75, 25.30 36.80 L 25.30 39.15 L 39.90 39.15 L 39.90 36.80 C 39.90 35.75, 39.35 35.15, 38.30 35.15 Z" fill="currentColor"/>
+
+  <!-- 连 (x: 54.0..100.6, y: 10.2..48.8): kinetic tunnel-bridge 辶 cradling architectural 车 -->
+  <!-- 连 -> 车: top bar, central chiseled spine (matching 'l'), open pie-zhe, lower bar -->
+  <path d="M 69.80 14.80 L 98.00 14.80 L 96.55 18.90 L 69.80 18.90 Z" fill="currentColor"/>
+  <path d="M 81.40 12.00 L 86.60 10.20 L 86.60 40.30 L 81.40 42.10 Z" fill="currentColor"/>
+  <path d="M 75.00 18.40 L 79.45 18.40 L 74.20 26.70 L 96.20 26.70 L 94.85 30.60 L 71.15 30.60 C 69.00 30.60, 67.85 29.05, 69.00 27.10 Z" fill="currentColor"/>
+  <path d="M 68.40 34.40 L 99.20 34.40 L 97.75 38.50 L 68.40 38.50 Z" fill="currentColor"/>
+
+  <!-- 连 -> 辶: oblique pulse dot + smooth arch-shoulder stem fused into tunnel baseline -->
+  <path d="M 56.50 13.40 L 60.90 11.85 L 65.60 17.95 L 61.10 19.50 Z" fill="currentColor"/>
+  <path d="M 54.60 24.80 L 61.60 24.80 C 64.60 24.80, 66.05 26.50, 65.40 29.50 L 63.15 40.00 C 65.10 40.45, 67.05 41.35, 69.25 42.50 C 71.25 43.55, 73.15 44.20, 76.10 44.20 L 100.60 44.20 L 99.00 48.80 L 75.40 48.80 C 71.60 48.80, 69.00 47.85, 66.20 46.25 C 64.35 45.20, 62.95 44.65, 61.35 44.65 C 59.65 44.65, 58.45 45.55, 57.10 47.55 L 53.75 44.60 C 55.35 42.20, 57.10 40.65, 59.15 40.10 L 61.15 29.65 C 61.25 29.05, 60.95 28.80, 60.30 28.80 L 54.60 28.80 Z" fill="currentColor"/>
+</svg>

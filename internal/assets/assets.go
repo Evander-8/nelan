@@ -16,6 +16,11 @@ var LogoPNG []byte
 //go:embed wordmark.svg
 var WordmarkSVG string
 
+// WordmarkZhSVG is the monochrome currentColor bespoke Chinese wordmark ("匿连") in SVG format.
+//
+//go:embed wordmark_zh.svg
+var WordmarkZhSVG string
+
 // WindowIconPNG is the 64x64 RGBA PNG used for desktop window icons.
 //
 //go:embed icon_64.png
