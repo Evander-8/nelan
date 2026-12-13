@@ -2,9 +2,9 @@
   <img src="docs/banner.png" alt="nelan（匿连）" width="100%">
 </p>
 
-# nelan（匿连）
+# nelan · 匿连
 
-nelan（匿连）是一个面向 Windows 与 macOS 的多接入点 aTrust 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源执行分流。
+nelan 是一个面向 Windows 与 macOS 的多接入点 aTrust 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源执行分流。
 
 ## 核心能力
 
@@ -116,10 +116,6 @@ go test -tags e2e -v .
 | `NELAN_DISABLE_AUTO_UPDATE` | 设为 `1` 时跳过启动静默更新检查 |
 | `NELAN_SCREENSHOT_DIR` | 运行 `-tags e2e` 测试时导出窗口截图的目标目录 |
 | `MYGO_UPDATER_PRIVATE_KEY` | 发布构建时用于签名更新归档与生成增量补丁的 Ed25519 私钥 |
-
-## 发布流水线
-
-项目的构建配置位于 [mygo.json](mygo.json)，发布工作流位于 [.github/workflows/release.yml](.github/workflows/release.yml)。推送与 `mygo.json` 中 `version` 一致的标签（例如 `v0.1.0`）后，GitHub Actions 会依次校验版本号、运行 Windows 与 macOS 测试、执行 `go tool mygo build -upload` 上传安装包与签名更新文件，并在全平台完成后发布版本。含连字符的标签会自动标记为预发布版本。
 
 ## 项目结构
 
