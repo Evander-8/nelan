@@ -39,6 +39,7 @@ func main() {
 		}
 		appDir = filepath.Join(configDir, "nelan")
 	}
+	mygo.App.SetPath(mygo.PathUserData, appDir)
 
 	mygo.Theme.SetSource(mygo.ThemeSystem)
 
@@ -297,25 +298,38 @@ func main() {
 			}()
 		}
 
-		service.SetNotifier(func(ev app.NotifyEvent) {
+		sendNotification := func(title, body string, onClick func()) {
 			if !mygo.NotificationsSupported() {
 				return
 			}
 			n := mygo.NewNotification(mygo.NotificationOptions{
-				Title: ev.Title,
-				Body:  ev.Body,
+				Title: title,
+				Body:  body,
 				Image: assets.WindowIconPNG,
 			})
-			n.OnClick(func() {
+			if onClick != nil {
+				n.OnClick(onClick)
+			}
+			if err := n.Show(); err != nil {
+				logger.Printf("发送系统通知失败：%v", err)
+			}
+		}
+
+		service.SetNotifier(func(ev app.NotifyEvent) {
+			sendNotification(ev.Title, ev.Body, func() {
 				showMainWindow()
 				if ev.NeedsAuth {
 					ctrl.FocusProfileChallenge(ev.ProfileID)
 				}
 			})
-			if err := n.Show(); err != nil {
-				logger.Printf("发送系统通知失败：%v", err)
-			}
 		})
+
+		if rolledBack := strings.TrimPrefix(strings.TrimSpace(mygo.Updater.RolledBack()), "v"); rolledBack != "" {
+			msg := fmt.Sprintf("更新 v%s 首次启动异常，已自动回退到当前版本。", rolledBack)
+			logger.Print(msg)
+			service.Log(app.LogWarn, msg)
+			sendNotification("nelan 更新已回退", msg, showMainWindow)
+		}
 
 		service.StartAutoLogin()
 		if os.Getenv("NELAN_DISABLE_AUTO_UPDATE") != "1" {
