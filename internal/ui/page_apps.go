@@ -49,6 +49,12 @@ var (
 	)
 )
 
+// appCardHeaderBlockHeight is the collapsed height of an app card's left
+// column: title row (22) + column gap (6) + first endpoint row (20). The
+// right-side switch stays centered inside this fixed, top-aligned block so
+// it never drifts down when the endpoint list expands.
+const appCardHeaderBlockHeight float32 = 22 + 6 + 20
+
 type appSummary struct {
 	ID            string
 	Name          string
@@ -476,17 +482,28 @@ func (w *workspace) renderAppsPage() {
 										})
 									})
 
-									kit.ControlledSwitch(
-										checked,
-										w.busy.Get,
-										func() {
-											enable := lookup(w.state.Peek(), tabID).Disabled[appID]
-											w.run(func() error { return w.service.SetEnabled(tabID, appID, enable) }, nil)
-										},
-										"",
-										"app-switch-"+appID,
-										kit.WithAriaLabel(appName),
-									)
+									// Pin the switch to the top of the card: it stays centered in the
+									// collapsed header block, so expanding the address list never moves it.
+									ui.Box().Style(
+										style.Direction(style.Vertical),
+										style.Height(appCardHeaderBlockHeight),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.NoShrink(true),
+										style.AlignSelf(style.Start),
+									).Children(func() {
+										kit.ControlledSwitch(
+											checked,
+											w.busy.Get,
+											func() {
+												enable := lookup(w.state.Peek(), tabID).Disabled[appID]
+												w.run(func() error { return w.service.SetEnabled(tabID, appID, enable) }, nil)
+											},
+											"",
+											"app-switch-"+appID,
+											kit.WithAriaLabel(appName),
+										)
+									})
 								})
 							},
 								style.Padding(12, 16),

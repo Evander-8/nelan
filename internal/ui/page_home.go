@@ -588,15 +588,8 @@ func (w *workspace) renderProfileCard(id string) {
 						return string(profile().Status)
 					}, profileTone)
 
-					ui.Show(func() bool { return profile().AutoLogin }, func() {
-						kit.Badge("启动自启", kit.ToneAccent)
-					})
-				})
-
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-					ui.Text(func() string { return profile().Gateway }).Style(kit.TextMuted, style.MaxWidth(style.Fill))
-					ui.Text(func() string { return formatMethodSummary(profile().Profile) }).Style(kit.TextMuted, style.MaxWidth(style.Fill))
-
+					// App-count pill sits right after the connection status badge and
+					// before the autostart badge, under the same online condition.
 					ui.Show(func() bool {
 						p := profile()
 						return p.Status == app.Online && countUniqueApps(p.Resources) > 0
@@ -635,6 +628,15 @@ func (w *workspace) renderProfileCard(id string) {
 								}).Style(style.FontSize(11), style.FontWeight(style.Medium), style.SingleLine(true), style.NoWrap(true))
 							})
 					})
+
+					ui.Show(func() bool { return profile().AutoLogin }, func() {
+						kit.Badge("启动自启", kit.ToneAccent)
+					})
+				})
+
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+					ui.Text(func() string { return profile().Gateway }).Style(kit.TextMuted, style.MaxWidth(style.Fill))
+					ui.Text(func() string { return formatMethodSummary(profile().Profile) }).Style(kit.TextMuted, style.MaxWidth(style.Fill))
 				})
 			})
 

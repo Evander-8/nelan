@@ -660,7 +660,7 @@ func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
 		t.Fatalf("折叠状态下开关未在卡片内垂直居中：switch=%+v card=%+v diff=%v", swCollapsed.Bounds, cardAlpha, collapsedCenterDiff)
 	}
 
-	// 2. Expanding reveals all 5 endpoints with uniform vertical spacing, pushes card below cleanly, and keeps switch vertically centered.
+	// 2. Expanding reveals all 5 endpoints with uniform vertical spacing, pushes card below cleanly, and keeps the switch pinned at the top.
 	if err := tt.Click("+4 条"); err != nil {
 		t.Fatal(err)
 	}
@@ -731,9 +731,13 @@ func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
 	if !ok {
 		t.Fatal("展开后未找到多端点门户开关")
 	}
-	expandedCenterDiff := math.Abs(float64((swExpanded.Bounds.Y + swExpanded.Bounds.H/2) - (expandedAlpha.Y + expandedAlpha.H/2)))
-	if expandedCenterDiff > 1.5 {
-		t.Fatalf("展开后开关未在卡片内垂直居中：switch=%+v card=%+v diff=%v", swExpanded.Bounds, expandedAlpha, expandedCenterDiff)
+	// 展开后开关固定在顶部头部位置：不随端点列表下移，仍居中于卡片顶部
+	// 48px 头部区块内（卡片边框 1 + 上内边距 12 + (48-22)/2）。
+	if moved := math.Abs(float64(swExpanded.Bounds.Y - swCollapsed.Bounds.Y)); moved > 0.5 {
+		t.Fatalf("展开后开关应固定在顶部位置不动：collapsed=%+v expanded=%+v moved=%v", swCollapsed.Bounds, swExpanded.Bounds, moved)
+	}
+	if wantY := expandedAlpha.Y + 13 + (48-swExpanded.Bounds.H)/2; math.Abs(float64(swExpanded.Bounds.Y-wantY)) > 1.5 {
+		t.Fatalf("展开后开关应位于卡片顶部头部区块内居中：switch=%+v card=%+v wantY=%v", swExpanded.Bounds, expandedAlpha, wantY)
 	}
 	if math.Abs(float64(swExpanded.Bounds.X-swCollapsed.Bounds.X)) > 0.5 {
 		t.Fatalf("展开后开关 X 坐标偏移：before=%v after=%v", swCollapsed.Bounds.X, swExpanded.Bounds.X)
