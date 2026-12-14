@@ -4,11 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"nelan/internal/atrust"
 	"nelan/internal/store"
 )
+
+func (s *Service) preserveSessionWithoutSIDLocked(profile store.Profile, raw []byte) []byte {
+	if len(raw) == 0 && profile.Remember && s.secrets != nil {
+		raw, _ = s.secrets.Get(profile.ID + ".session")
+	}
+	stripped := stripSessionBytes(raw)
+	if profile.Remember && s.secrets != nil && len(stripped) > 0 {
+		if err := s.secrets.Set(profile.ID+".session", stripped); err != nil {
+			s.logs.Addf(LogWarn, "接入点「%s」保存设备会话信息失败：%v", profile.Name, err)
+		}
+	}
+	return stripped
+}
 
 type sessionHealth interface {
 	CheckSession(context.Context) error
@@ -83,14 +97,18 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 	}
 
 	if !autoReconnect {
+		var nextResume []byte
+		if rotated {
+			nextResume = slices.Clone(current.resume)
+		} else {
+			nextResume = s.preserveSessionWithoutSIDLocked(profile, current.resume)
+		}
 		next := &connection{
 			status:     Offline,
 			problem:    "连接已断开（自动重连已关闭）",
 			resources:  current.resources,
 			passphrase: current.passphrase,
-		}
-		if !rotated && profile.Remember && s.secrets != nil {
-			_ = s.secrets.Delete(profile.ID + ".session")
+			resume:     nextResume,
 		}
 		s.connections[profile.ID] = next
 		s.rebuildLocked()
@@ -109,6 +127,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 		return
 	}
 
+	var preservedResume []byte
 	if rotated && len(current.resume) != 0 {
 		renewCtx, renewCancel := context.WithCancel(context.Background())
 		renewConn := &connection{
@@ -137,14 +156,10 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 			s.mu.Unlock()
 			return
 		}
-		if profile.Remember && s.secrets != nil {
-			_ = s.secrets.Delete(profile.ID + ".session")
-		}
+		preservedResume = s.preserveSessionWithoutSIDLocked(profile, renewConn.resume)
 		s.logs.Addf(LogWarn, "接入点「%s」会话续期失败，尝试自动重新登录", profile.Name)
-	}
-
-	if !rotated && profile.Remember && s.secrets != nil {
-		_ = s.secrets.Delete(profile.ID + ".session")
+	} else {
+		preservedResume = s.preserveSessionWithoutSIDLocked(profile, current.resume)
 	}
 
 	method := profile.Method
@@ -156,6 +171,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 			status:    Offline,
 			problem:   "连接已断开，未保存密码，需要手动重新登录",
 			resources: current.resources,
+			resume:    preservedResume,
 		}
 		s.connections[profile.ID] = next
 		s.rebuildLocked()
@@ -180,6 +196,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 		problem:    "正在自动重连",
 		resources:  current.resources,
 		passphrase: savedPassphrase,
+		resume:     preservedResume,
 		cancel:     reloginCancel,
 	}
 	s.connections[profile.ID] = reloginConn

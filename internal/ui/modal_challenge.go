@@ -353,6 +353,7 @@ func (w *workspace) renderCodeChallengeStep(
 	renderFooter func(submitDisabled func() bool, onSubmit func()),
 ) {
 	codeText := ui.NewSignal("")
+	skipSecondaryAuth := ui.NewSignal(ch.CanSkipSecondaryAuth)
 
 	if len(ch.Image) > 0 {
 		bitmap, err := ui.DecodeBitmap(ch.Image)
@@ -405,7 +406,10 @@ func (w *workspace) renderCodeChallengeStep(
 		errMsg.Set("")
 		waitingNext.Set(true)
 		codeText.Set("")
-		w.service.Answer(profileID, prompt.ID, atrust.Answer{Text: val})
+		w.service.Answer(profileID, prompt.ID, atrust.Answer{
+			Text:              val,
+			SkipSecondaryAuth: ch.CanSkipSecondaryAuth && skipSecondaryAuth.Peek(),
+		})
 	}
 
 	kit.TextField(codeText,
@@ -416,6 +420,10 @@ func (w *workspace) renderCodeChallengeStep(
 		kit.WithFullWidth(),
 		kit.WithOnSubmit(submitCode),
 	)
+
+	if ch.CanSkipSecondaryAuth {
+		kit.Checkbox(skipSecondaryAuth, "信任此设备，短时间内免二次验证", "field-challenge-skip-secondary-auth").Disabled(waitingNext)
+	}
 
 	ui.Show(func() bool { return errMsg.Get() != "" }, func() {
 		ui.Text(errMsg).Style(kit.TextCaption, style.TextColor(kit.Tokens.Danger))

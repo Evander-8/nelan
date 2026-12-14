@@ -33,12 +33,14 @@ type Settings struct {
 type Challenge struct {
 	Kind, CodeKind, Message, URL string
 	Image                        []byte
+	CanSkipSecondaryAuth         bool
 }
 
 type Answer struct {
-	Text          string
-	Points        [][2]int
-	Width, Height int
+	Text              string
+	Points            [][2]int
+	Width, Height     int
+	SkipSecondaryAuth bool
 }
 
 type resource struct {
@@ -198,11 +200,15 @@ func challengeHandler(ctx context.Context, gateway *url.URL, ask func(context.Co
 	return authchallenge.HandlerFuncs{
 		Code: func(c authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
 			answer, err := prompt(Challenge{
-				Kind:     "code",
-				CodeKind: string(c.Kind),
-				Message:  codeChallengeMessage(c),
+				Kind:                 "code",
+				CodeKind:             string(c.Kind),
+				Message:              codeChallengeMessage(c),
+				CanSkipSecondaryAuth: c.CanSkipSecondaryAuth,
 			})
-			return authchallenge.CodeResponse{Code: answer.Text}, err
+			return authchallenge.CodeResponse{
+				Code:              answer.Text,
+				SkipSecondaryAuth: answer.SkipSecondaryAuth,
+			}, err
 		},
 		TextCaptcha: func(c authchallenge.TextCaptchaChallenge) (authchallenge.TextCaptchaResponse, error) {
 			answer, err := prompt(Challenge{
@@ -430,4 +436,35 @@ func (s *Session) Close() error {
 		return s.underlay.Close()
 	}
 	return nil
+}
+
+// StripSessionSID parses serialized auth.ClientAuthData JSON, removes any "sid"
+// cookie, and returns the updated JSON preserving DeviceID, MACAddresses,
+// ServerVersionInfo, and all other trust cookies. It returns "" if raw is empty
+// or invalid JSON.
+func StripSessionSID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var data auth.ClientAuthData
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		return ""
+	}
+	kept := make([]auth.Cookie, 0, len(data.Cookies))
+	for _, cookie := range data.Cookies {
+		if cookie.Name == "sid" {
+			continue
+		}
+		kept = append(kept, cookie)
+	}
+	data.Cookies = kept
+	if data.DeviceID == "" && len(data.MACAddresses) == 0 && len(data.Cookies) == 0 && len(data.ServerVersionInfo) == 0 {
+		return ""
+	}
+	out, err := json.Marshal(data)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }

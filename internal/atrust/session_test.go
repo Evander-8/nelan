@@ -98,23 +98,105 @@ func TestChallengeHandlerPreservesCodeKindAndDeviceMessage(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		kind     authchallenge.CodeKind
-		msg      string
-		wantKind string
-		wantSub  string
+		kind                 authchallenge.CodeKind
+		msg                  string
+		canSkipSecondaryAuth bool
+		skipSecondaryAuth    bool
+		wantKind             string
+		wantSub              string
 	}{
-		{authchallenge.CodeSMS, "Please enter SMS", "sms", "短信"},
-		{authchallenge.CodeTOTP, "", "totp", "TOTP"},
-		{authchallenge.CodeRadius, "", "radius", "RADIUS"},
-		{authchallenge.CodeDevice, "1) Laptop os=Windows\nTrusted devices: 2/2, enter 1 number(s) to unbind", "device", "1) Laptop os=Windows"},
+		{authchallenge.CodeSMS, "Please enter SMS", true, true, "sms", "短信"},
+		{authchallenge.CodeTOTP, "", true, false, "totp", "TOTP"},
+		{authchallenge.CodeRadius, "", true, true, "radius", "RADIUS"},
+		{authchallenge.CodeDevice, "1) Laptop os=Windows\nTrusted devices: 2/2, enter 1 number(s) to unbind", false, false, "device", "1) Laptop os=Windows"},
 	} {
-		if _, err := handler.HandleCodeChallenge(authchallenge.CodeChallenge{Kind: tc.kind, Message: tc.msg}); err != nil {
+		handler = challengeHandler(context.Background(), gateway, func(_ context.Context, c Challenge) (Answer, error) {
+			captured = append(captured, c)
+			return Answer{Text: "1", SkipSecondaryAuth: tc.skipSecondaryAuth}, nil
+		})
+		resp, err := handler.HandleCodeChallenge(authchallenge.CodeChallenge{
+			Kind:                 tc.kind,
+			Message:              tc.msg,
+			CanSkipSecondaryAuth: tc.canSkipSecondaryAuth,
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 		last := captured[len(captured)-1]
-		if last.Kind != "code" || last.CodeKind != tc.wantKind || !strings.Contains(last.Message, tc.wantSub) {
-			t.Fatalf("challenge = %+v, want kind=%q sub=%q", last, tc.wantKind, tc.wantSub)
+		if last.Kind != "code" || last.CodeKind != tc.wantKind || !strings.Contains(last.Message, tc.wantSub) || last.CanSkipSecondaryAuth != tc.canSkipSecondaryAuth {
+			t.Fatalf("challenge = %+v, want kind=%q sub=%q canSkip=%v", last, tc.wantKind, tc.wantSub, tc.canSkipSecondaryAuth)
 		}
+		if resp.SkipSecondaryAuth != tc.skipSecondaryAuth {
+			t.Fatalf("response.SkipSecondaryAuth = %v, want %v", resp.SkipSecondaryAuth, tc.skipSecondaryAuth)
+		}
+	}
+}
+
+func TestStripSessionSIDAndSessionClientData(t *testing.T) {
+	if got := StripSessionSID(""); got != "" {
+		t.Fatalf("StripSessionSID empty = %q, want empty", got)
+	}
+	if got := StripSessionSID("not-json"); got != "" {
+		t.Fatalf("StripSessionSID invalid = %q, want empty", got)
+	}
+
+	raw := `{
+		"device_id": "dev-123",
+		"mac_addresses": ["02:11:22:33:44:55"],
+		"server_version_info": {"code":0,"data":{"options":{"tun0rtt":{"enable":true}}}},
+		"cookies": [
+			{"host":"vpn.example.org","scheme":"https","name":"sid","value":"expired-sid"},
+			{"host":"vpn.example.org","scheme":"https","name":"trust_token","value":"keep-me"},
+			{"host":"vpn.example.org","scheme":"https","name":"sid","value":"dup-sid"}
+		]
+	}`
+	stripped := StripSessionSID(raw)
+	if stripped == "" {
+		t.Fatal("expected non-empty stripped JSON")
+	}
+	if strings.Contains(stripped, "expired-sid") || strings.Contains(stripped, "dup-sid") {
+		t.Fatalf("sid cookie was not removed: %s", stripped)
+	}
+	if !strings.Contains(stripped, "dev-123") || !strings.Contains(stripped, "02:11:22:33:44:55") ||
+		!strings.Contains(stripped, "trust_token") || !strings.Contains(stripped, "keep-me") ||
+		!strings.Contains(stripped, "tun0rtt") {
+		t.Fatalf("expected device identity, version info, and trust cookies preserved: %s", stripped)
+	}
+
+	// Verify Session.ClientData returns latest health snapshot.
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/passport/v1/public/authConfig" {
+			http.NotFound(w, r)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "new-sid", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "trust_device", Value: "trusted", Path: "/"})
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+	}))
+	defer gateway.Close()
+
+	sess := &Session{
+		health: sessionHealth{
+			gateway: strings.TrimPrefix(gateway.URL, "https://"),
+			sid:     "old-sid",
+			data: auth.ClientAuthData{
+				DeviceID:     "dev-123",
+				MACAddresses: []string{"02:11:22:33:44:55"},
+			},
+			dial: (&net.Dialer{}).DialContext,
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := sess.CheckSession(ctx); err != ErrSessionRotated {
+		t.Fatalf("CheckSession = %v, want ErrSessionRotated", err)
+	}
+	snap, err := sess.ClientData()
+	if err != nil {
+		t.Fatalf("ClientData failed: %v", err)
+	}
+	if !strings.Contains(string(snap), "new-sid") || !strings.Contains(string(snap), "trust_device") || !strings.Contains(string(snap), "dev-123") {
+		t.Fatalf("ClientData missing latest cookies/device: %s", snap)
 	}
 }
 

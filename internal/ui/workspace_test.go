@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/atrust"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
@@ -281,6 +284,166 @@ func TestAppsPageSwitchPinnedWhenExpanded(t *testing.T) {
 	}
 	if again.Bounds != collapsed {
 		t.Fatalf("switch position changed after collapse: collapsed=%+v now=%+v", collapsed, again.Bounds)
+	}
+
+	assertCleanUI(t, tt)
+}
+
+func TestChallengeModalSkipSecondaryAuthCheckbox(t *testing.T) {
+	w := newTestWorkspace(app.State{})
+	var answered []atrust.Answer
+
+	got1 := make(chan atrust.Answer, 1)
+	got2 := make(chan atrust.Answer, 1)
+	got3 := make(chan atrust.Answer, 1)
+	var step int
+
+	// Drive real Service prompt flow so w.service.Answer captures submitted answers.
+	svc2, err := app.Open(filepath.Join(t.TempDir(), "config2.json"), nil, func(ctx context.Context, _ atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		step++
+		switch step {
+		case 1:
+			ans, err := ask(ctx, atrust.Challenge{
+				Kind:                 "code",
+				CodeKind:             "sms",
+				Message:              "请输入短信验证码",
+				CanSkipSecondaryAuth: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			got1 <- ans
+			ans2, err := ask(ctx, atrust.Challenge{
+				Kind:                 "code",
+				CodeKind:             "totp",
+				Message:              "请输入动态口令",
+				CanSkipSecondaryAuth: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			got2 <- ans2
+			ans3, err := ask(ctx, atrust.Challenge{
+				Kind:                 "code",
+				CodeKind:             "sms",
+				Message:              "请输入主短信验证码",
+				CanSkipSecondaryAuth: false,
+			})
+			if err != nil {
+				return nil, err
+			}
+			got3 <- ans3
+		}
+		return nil, context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Close()
+
+	if err := svc2.SaveProfile(store.Profile{
+		ID: "p1", Name: "校园网", Gateway: "https://vpn.example.edu", Method: "auth/psw", Username: "alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w.service = svc2
+	w.ctx = context.Background()
+	w.challengeProfileID = ui.NewSignal("p1")
+	w.challengeOpen = ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(kit.LightTheme())
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			w.renderChallengeModal()
+		})
+	}, 640, 540)
+
+	ch, unsub := svc2.Subscribe()
+	defer unsub()
+	if err := svc2.Connect("p1", "pw"); err != nil {
+		t.Fatal(err)
+	}
+
+	syncState := func(wantPrompt int) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			st := svc2.State()
+			if len(st.Profiles) == 1 && st.Profiles[0].Pending != nil && int(st.Profiles[0].Pending.ID) >= wantPrompt {
+				w.state.Set(st)
+				tt.Frame()
+				return
+			}
+			select {
+			case <-ch:
+			case <-deadline:
+				t.Fatalf("timed out waiting for prompt %d", wantPrompt)
+			}
+		}
+	}
+
+	// Step 1: CanSkipSecondaryAuth=true defaults checkbox to checked and submits SkipSecondaryAuth=true.
+	syncState(1)
+	cb, ok := tt.AccessByRole(ui.RoleCheckBox, "信任此设备，短时间内免二次验证")
+	if !ok || !cb.Checked {
+		t.Fatalf("expected skip-secondary-auth checkbox checked by default, ok=%v cb=%+v texts=%v", ok, cb, tt.Texts())
+	}
+	if err := tt.Click("短信验证码"); err != nil {
+		t.Fatalf("focus code input: %v", err)
+	}
+	tt.Type("123456")
+	if err := tt.Click("提交验证"); err != nil {
+		t.Fatalf("submit step 1: %v", err)
+	}
+	ans1 := <-got1
+	answered = append(answered, ans1)
+	if ans1.Text != "123456" || !ans1.SkipSecondaryAuth {
+		t.Fatalf("step 1 answer = %+v, want Text=123456 SkipSecondaryAuth=true", ans1)
+	}
+
+	// Step 2: Uncheck the checkbox -> submits SkipSecondaryAuth=false.
+	syncState(2)
+	if err := tt.Click("信任此设备，短时间内免二次验证"); err != nil {
+		t.Fatalf("uncheck checkbox: %v", err)
+	}
+	tt.Frame()
+	cb2, ok := tt.AccessByRole(ui.RoleCheckBox, "信任此设备，短时间内免二次验证")
+	if !ok || cb2.Checked {
+		t.Fatalf("expected checkbox unchecked after click, ok=%v cb=%+v", ok, cb2)
+	}
+	if err := tt.Click("动态口令 (TOTP)"); err != nil {
+		t.Fatalf("focus step 2 input: %v", err)
+	}
+	tt.Type("654321")
+	if err := tt.Click("提交验证"); err != nil {
+		t.Fatalf("submit step 2: %v", err)
+	}
+	ans2 := <-got2
+	answered = append(answered, ans2)
+	if ans2.Text != "654321" || ans2.SkipSecondaryAuth {
+		t.Fatalf("step 2 answer = %+v, want Text=654321 SkipSecondaryAuth=false", ans2)
+	}
+
+	// Step 3: CanSkipSecondaryAuth=false hides checkbox and submits SkipSecondaryAuth=false.
+	syncState(3)
+	if _, ok := tt.AccessByRole(ui.RoleCheckBox, "信任此设备，短时间内免二次验证"); ok {
+		t.Fatalf("checkbox should not appear when CanSkipSecondaryAuth=false")
+	}
+	if err := tt.Click("短信验证码"); err != nil {
+		t.Fatalf("focus step 3 input: %v", err)
+	}
+	tt.Type("111222")
+	if err := tt.Click("提交验证"); err != nil {
+		t.Fatalf("submit step 3: %v", err)
+	}
+	ans3 := <-got3
+	answered = append(answered, ans3)
+	if ans3.Text != "111222" || ans3.SkipSecondaryAuth {
+		t.Fatalf("step 3 answer = %+v, want Text=111222 SkipSecondaryAuth=false", ans3)
+	}
+	if len(answered) != 3 {
+		t.Fatalf("unexpected answered count: %d", len(answered))
 	}
 
 	assertCleanUI(t, tt)

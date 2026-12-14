@@ -410,9 +410,8 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 	}
 	if profile.Method == "auth/psw" && password != "" {
 		if s.secrets != nil {
-			_ = s.secrets.Delete(profile.ID + ".session")
 			if err := s.secrets.Set(profile.ID+".password", []byte(password)); err != nil {
-				s.logs.Addf(LogWarn, "接入点「%s」系统凭据库不可用，密码仅保留在本次运行中", profile.Name)
+				s.logs.Addf(LogWarn, "接入点「%s」系统凭据库不可用，密码仅保留在本次运行中：%v", profile.Name, err)
 			}
 		}
 		current := s.connections[profile.ID]
@@ -421,7 +420,6 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 			s.connections[profile.ID] = current
 		}
 		current.passphrase = password
-		current.resume = nil
 	}
 	if isNew {
 		s.logs.Addf(LogInfo, "已添加接入点「%s」（%s）", profile.Name, profile.Gateway)

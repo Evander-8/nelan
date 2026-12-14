@@ -18,6 +18,7 @@ import (
 	"nelan/internal/app"
 	"nelan/internal/assets"
 	"nelan/internal/platform"
+	"nelan/internal/store"
 	"nelan/internal/tun"
 	"nelan/internal/ui"
 	"nelan/internal/updater"
@@ -67,7 +68,8 @@ func main() {
 		logger.Print(problem)
 	}
 
-	service, err := app.Open(filepath.Join(appDir, "config.json"), mygo.Secrets, nil)
+	secrets := store.NewSecretStore(mygo.Secrets, filepath.Join(appDir, "secrets"))
+	service, err := app.Open(filepath.Join(appDir, "config.json"), secrets, nil)
 	if err != nil {
 		logger.Fatal(err)
 	}

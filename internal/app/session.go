@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,21 @@ import (
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
+
+type sessionSnapshotter interface {
+	ClientData() ([]byte, error)
+}
+
+func stripSessionBytes(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	stripped := atrust.StripSessionSID(string(raw))
+	if stripped == "" {
+		return nil
+	}
+	return []byte(stripped)
+}
 
 func (s *Service) Connect(id, passphrase string) error {
 	_, err := s.connectWithStatus(id, passphrase)
@@ -35,13 +51,13 @@ func (s *Service) connectWithStatus(id, passphrase string) (bool, error) {
 	current := &connection{cancel: cancel, status: Connecting, passphrase: passphrase}
 	if previous != nil {
 		current.resources = previous.resources
-		current.resume = previous.resume
+		current.resume = slices.Clone(previous.resume)
 		if passphrase == "" {
 			current.passphrase = previous.passphrase
 		}
 	}
 	if passphrase != "" {
-		current.resume = nil
+		current.resume = stripSessionBytes(current.resume)
 	}
 	s.connections[id] = current
 	s.rebuildLocked()
@@ -98,17 +114,20 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		s.mu.Unlock()
 		return false, false
 	}
-	passphrase, resume := current.passphrase, current.resume
+	passphrase, resume := current.passphrase, slices.Clone(current.resume)
 	if profile.Remember && s.secrets != nil && !renewing {
 		if passphrase == "" {
 			value, _ := s.secrets.Get(profile.ID + ".password")
 			passphrase = string(value)
 		}
-		if !fresh && len(resume) == 0 {
+		if len(resume) == 0 {
 			resume, _ = s.secrets.Get(profile.ID + ".session")
 		}
 	}
 	s.mu.Unlock()
+	if fresh && len(resume) > 0 {
+		resume = stripSessionBytes(resume)
+	}
 	settings := atrust.Settings{
 		Gateway: profile.Gateway, Method: profile.Method, Username: profile.Username,
 		Password: passphrase, Domain: profile.Domain, Phone: profile.Phone, Resume: resume,
@@ -122,9 +141,12 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		defer s.mu.Unlock()
 		if s.connections[profile.ID] == current && ctx.Err() == nil {
 			current.resume = slices.Clone(value)
-			if profile.Remember && s.secrets != nil && s.secrets.Set(profile.ID+".session", value) != nil {
-				current.problem = "系统凭据库不可用，会话仅保留在本次运行中"
-				s.signalLocked()
+			if profile.Remember && s.secrets != nil {
+				if saveErr := s.secrets.Set(profile.ID+".session", value); saveErr != nil {
+					s.logs.Addf(LogWarn, "接入点「%s」保存会话失败：%v", profile.Name, saveErr)
+					current.problem = "系统凭据库不可用，会话仅保留在本次运行中"
+					s.signalLocked()
+				}
 			}
 		}
 		return nil
@@ -167,7 +189,16 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			current.problem = "会话续期失败，请重新登录"
 		}
 		current.passphrase = ""
-		current.resume = nil
+		if errors.Is(err, context.Canceled) {
+			current.resume = slices.Clone(resume)
+		} else {
+			current.resume = stripSessionBytes(resume)
+			if profile.Remember && s.secrets != nil && len(current.resume) > 0 && !bytes.Equal(current.resume, resume) {
+				if saveErr := s.secrets.Set(profile.ID+".session", current.resume); saveErr != nil {
+					s.logs.Addf(LogWarn, "接入点「%s」更新会话失败：%v", profile.Name, saveErr)
+				}
+			}
+		}
 		if !(renewing && autoReconnect) {
 			current.cancel()
 		}
@@ -183,8 +214,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	current.problem = ""
 	if profile.Remember {
 		current.passphrase = passphrase
-		if passphrase != "" && s.secrets != nil && s.secrets.Set(profile.ID+".password", []byte(passphrase)) != nil {
-			current.problem = "系统凭据库不可用，凭据仅保留在本次运行中"
+		if passphrase != "" && s.secrets != nil {
+			if saveErr := s.secrets.Set(profile.ID+".password", []byte(passphrase)); saveErr != nil {
+				s.logs.Addf(LogWarn, "接入点「%s」保存凭据失败：%v", profile.Name, saveErr)
+				current.problem = "系统凭据库不可用，凭据仅保留在本次运行中"
+			}
 		}
 	} else {
 		current.passphrase = ""
@@ -265,21 +299,37 @@ func (s *Service) Disconnect(id string, forget bool) error {
 		s.mu.Unlock()
 		return err
 	}
+	index := s.profileIndex(id)
+	name := id
+	remember := false
+	if index >= 0 {
+		name = s.config.Profiles[index].Name
+		remember = s.config.Profiles[index].Remember
+	}
+	var snapshot []byte
+	if !forget && remember {
+		if snap, ok := current.session.(sessionSnapshotter); ok {
+			if data, snapErr := snap.ClientData(); snapErr == nil && len(data) > 0 {
+				current.resume = slices.Clone(data)
+			}
+		}
+		snapshot = slices.Clone(current.resume)
+	}
 	if current.cancel != nil {
 		current.cancel()
 	}
 	previous := &connection{status: Offline, resources: current.resources}
-	index := s.profileIndex(id)
-	name := id
-	if index >= 0 {
-		name = s.config.Profiles[index].Name
-	}
-	if !forget && index >= 0 && s.config.Profiles[index].Remember {
+	if !forget && remember {
 		previous.resume, previous.passphrase = current.resume, current.passphrase
 	}
 	s.connections[id] = previous
 	s.rebuildLocked()
 	s.mu.Unlock()
+	if !forget && remember && len(snapshot) > 0 && s.secrets != nil {
+		if saveErr := s.secrets.Set(id+".session", snapshot); saveErr != nil {
+			s.logs.Addf(LogWarn, "接入点「%s」保存会话失败：%v", name, saveErr)
+		}
+	}
 	if forget {
 		s.logs.Addf(LogInfo, "接入点「%s」已断开并清除保存的凭据", name)
 	} else {
@@ -336,12 +386,36 @@ func (s *Service) Close() {
 		return
 	}
 	s.closed = true
+	type sessionSnapshot struct {
+		id   string
+		name string
+		data []byte
+	}
+	var snapshots []sessionSnapshot
 	var sessions []Session
-	for _, current := range s.connections {
+	for id, current := range s.connections {
 		if current.cancel != nil {
 			current.cancel()
 		}
 		if current.session != nil {
+			if index := s.profileIndex(id); index >= 0 && s.config.Profiles[index].Remember && s.secrets != nil {
+				var data []byte
+				if snap, ok := current.session.(sessionSnapshotter); ok {
+					if raw, snapErr := snap.ClientData(); snapErr == nil && len(raw) > 0 {
+						data = raw
+					}
+				}
+				if len(data) == 0 && len(current.resume) > 0 {
+					data = slices.Clone(current.resume)
+				}
+				if len(data) > 0 {
+					snapshots = append(snapshots, sessionSnapshot{
+						id:   id,
+						name: s.config.Profiles[index].Name,
+						data: data,
+					})
+				}
+			}
 			sessions = append(sessions, current.session)
 		}
 	}
@@ -353,6 +427,11 @@ func (s *Service) Close() {
 	clear(s.connections)
 	clear(s.subscribers)
 	s.mu.Unlock()
+	for _, snap := range snapshots {
+		if saveErr := s.secrets.Set(snap.id+".session", snap.data); saveErr != nil {
+			s.logs.Addf(LogWarn, "接入点「%s」关闭时保存会话失败：%v", snap.name, saveErr)
+		}
+	}
 	for _, session := range sessions {
 		_ = session.Close()
 	}

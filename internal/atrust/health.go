@@ -29,6 +29,23 @@ func (s *Session) CheckSession(ctx context.Context) error {
 	return s.health.check(ctx)
 }
 
+// ClientData returns the latest serialized auth.ClientAuthData snapshot for this session.
+func (s *Session) ClientData() ([]byte, error) {
+	if s == nil {
+		return nil, nil
+	}
+	return s.health.clientData()
+}
+
+func (h *sessionHealth) clientData() ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.data.DeviceID == "" && len(h.data.Cookies) == 0 && len(h.data.MACAddresses) == 0 && len(h.data.ServerVersionInfo) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(h.data)
+}
+
 func (h *sessionHealth) check(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

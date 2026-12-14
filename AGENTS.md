@@ -36,7 +36,7 @@
   - `ProxyMode` 与 `TunMode` 通过 `app.LinkModes` 强制互斥；`SOCKSManager` 独立于二者运行。
 - **`internal/store`**：
   - `Save` 必须使用同目录临时文件 + `Sync` + `Rename` 原子写入。
-  - 密码与会话凭据统一存入 `mygo.Secrets`，严禁写入 `config.json`。
+  - 密码与会话凭据统一存入 `mygo.Secrets`，严禁写入 `config.json`；超过 `mygo.MaxSecretSize`（2560B）的值由 `SecretStore` 使用保存在 `mygo.Secrets` 中的主密钥以 AES-256-GCM 加密写入 `<appDir>/secrets`，仍严禁写入 `config.json`。
 
 ## MyGo UI 与资源约束
 
