@@ -70,6 +70,15 @@ func WithLeadingIcon(svg *ui.SVG) InputOption {
 	return inputOption{fn: func(c *inputConfig) { c.leadingIcon = svg }}
 }
 
+// WithInvalid marks TextField as invalid while v is true without rendering inline error text.
+func WithInvalid[V ui.BoolValue](v V) InputOption {
+	return inputOption{fn: func(c *inputConfig) {
+		c.applyInvalid = func(el *ui.TextInputElement) {
+			el.Invalid(v)
+		}
+	}}
+}
+
 // WithError displays a validation message below TextField and highlights its border.
 func WithError[V ui.StringValue](v V) InputOption {
 	return inputOption{fn: func(c *inputConfig) {

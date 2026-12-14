@@ -30,6 +30,13 @@ type overrideCodeLine struct {
 }
 
 var (
+	choicePillTransition = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: kit.DurFast, Ease: kit.EaseOut},
+		Opacity:   true,
+		Pose:      true,
+		Colors:    true,
+	})
+
 	choicePillStyle = style.Of(
 		style.Direction(style.Horizontal),
 		style.Align(style.Center),
@@ -51,7 +58,9 @@ var (
 			style.TextColor(kit.Tokens.Danger),
 		),
 		style.Pressed(style.Scale(0.97)),
-		kit.PressTransition,
+		style.Enter(style.Opacity(0), style.Scale(0.92)),
+		style.Exit(style.Opacity(0), style.Scale(0.92)),
+		choicePillTransition,
 	)
 
 	overrideCheckboxBoxStyle = style.Of(
@@ -191,10 +200,10 @@ func (w *workspace) renderOverridePage() {
 		// Header + Unified Configuration Card.
 		ui.Column().Style(
 			style.Width(style.Fill),
-			style.PaddingTop(16),
+			style.PaddingTop(14),
 			style.PaddingX(24),
-			style.PaddingBottom(10),
-			style.Gap(10),
+			style.PaddingBottom(8),
+			style.Gap(8),
 			style.NoShrink(true),
 		).Children(func() {
 			ui.Row().Style(
@@ -305,6 +314,10 @@ func (w *workspace) renderOverridePage() {
 									style.TextColor(kit.Tokens.TextMuted),
 									style.SingleLine(true),
 									style.NoWrap(true),
+									style.NoShrink(true),
+									kit.CollapseTransition,
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
 								)
 							})
 						})
@@ -339,7 +352,7 @@ func (w *workspace) renderOverridePage() {
 						renderOverrideCheckbox(w.overrideComments, "分组注释", "toggle-override-comments")
 					})
 				})
-			}, style.Padding(12, 14), style.Gap(10)).Key("override-config-card").Label("override-config-card")
+			}, style.Padding(10, 14), style.Gap(8)).Key("override-config-card").Label("override-config-card")
 		})
 
 		// Live code preview card.
@@ -348,7 +361,7 @@ func (w *workspace) renderOverridePage() {
 			style.Grow(1),
 			style.MinHeight(160),
 			style.PaddingX(24),
-			style.PaddingBottom(10),
+			style.PaddingBottom(8),
 		).Children(func() {
 			ui.Column().Style(
 				style.Width(style.Fill),
@@ -363,7 +376,7 @@ func (w *workspace) renderOverridePage() {
 			).Key("override-preview-card").Label("override-preview-card").Children(func() {
 				ui.Row().Style(
 					style.Width(style.Fill),
-					style.Padding(8, 14),
+					style.Padding(6, 14),
 					style.Align(style.Center),
 					style.Justify(style.SpaceBetween),
 					style.Gap(8),
@@ -412,7 +425,7 @@ func (w *workspace) renderOverridePage() {
 				}).
 					RowHeight(20).
 					RowStyle(style.Radius(0)).
-					Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(6, 0)).
+					Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(4, 0)).
 					Key("override-preview-list").Label("覆写代码预览")
 			})
 		})
@@ -421,7 +434,7 @@ func (w *workspace) renderOverridePage() {
 		ui.Box().Style(
 			style.Width(style.Fill),
 			style.PaddingX(24),
-			style.PaddingBottom(16),
+			style.PaddingBottom(12),
 			style.NoShrink(true),
 		).Children(func() {
 			kit.Card(func() {
@@ -446,77 +459,92 @@ func (w *workspace) renderOverridePage() {
 					)
 				})
 
-				ui.Show(func() bool { return w.overrideTestResult.Get() != nil }, func() {
+				ui.Row().Style(style.Width(style.Fill), style.MinHeight(32), style.Align(style.Center), style.Gap(8)).Children(func() {
 					ui.DynamicOn(w.overrideTestResult.Get, func(res *app.RouteTestResult) {
 						if res == nil {
+							ui.Text("输入域名、URL 或 IP:端口，点击「测试路由」查看分流命中结果").Style(
+								kit.TextCaption,
+								style.SingleLine(true),
+								style.NoWrap(true),
+								style.Grow(1),
+								style.MinWidth(0),
+							)
 							return
 						}
 						label, tone := routeVerdictBadge(res.Verdict)
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-							kit.StatusBadge(label, tone)
-							ui.Text(formatRouteVerdictText(res)).Style(
-								style.FontSize(12.5),
-								style.TextColor(kit.Tokens.TextSecondary),
-								style.Grow(1),
-								style.MinWidth(160),
-								style.MaxLines(2),
+						kit.StatusBadge(label, tone)
+						ui.Text(formatRouteVerdictText(res)).Style(
+							style.FontSize(12.5),
+							style.TextColor(kit.Tokens.TextSecondary),
+							style.SingleLine(true),
+							style.NoWrap(true),
+							style.Grow(1),
+							style.MinWidth(0),
+						)
+
+						if res.Verdict == app.RouteDisabled && res.ProfileID != "" && res.AppID != "" {
+							profileID := res.ProfileID
+							appID := res.AppID
+							kit.Button("立即启用",
+								kit.WithVariant(kit.ButtonSoftAccent),
+								kit.WithSize(kit.SizeSM),
+								kit.WithKey("btn-route-enable-app"),
+								kit.WithDisabled(w.busy),
+								kit.WithOnClick(func() {
+									w.run(func() error {
+										return w.service.SetEnabled(profileID, appID, true)
+									}, func() {
+										kit.ToastSuccess(c, "已启用应用")
+										runTest()
+									})
+								}),
 							)
+						}
 
-							if res.Verdict == app.RouteDisabled && res.ProfileID != "" && res.AppID != "" {
-								profileID := res.ProfileID
-								appID := res.AppID
-								kit.Button("立即启用",
-									kit.WithVariant(kit.ButtonSoftAccent),
-									kit.WithSize(kit.SizeSM),
-									kit.WithKey("btn-route-enable-app"),
-									kit.WithDisabled(w.busy),
-									kit.WithOnClick(func() {
-										w.run(func() error {
-											return w.service.SetEnabled(profileID, appID, true)
-										}, func() {
-											kit.ToastSuccess(c, "已启用应用")
-											runTest()
-										})
-									}),
-								)
-							}
-
-							if res.Verdict == app.RouteConflict {
-								target := res.Target
-								ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true), style.NoShrink(true)).Children(func() {
-									for _, cand := range res.Candidates {
-										if !cand.Online || cand.Disabled {
-											continue
-										}
-										candID := cand.ProfileID
-										candName := cand.ProfileName
-										if candName == "" {
-											candName = candID
-										}
-										kit.Button(candName,
-											kit.WithVariant(kit.ButtonSoftAccent),
-											kit.WithSize(kit.SizeSM),
-											kit.WithKey("btn-route-choose-"+candID),
-											kit.WithAriaLabel("固定归属到 "+candName),
-											kit.WithDisabled(w.busy),
-											kit.WithOnClick(func() {
-												w.run(func() error {
-													return w.service.SetChoice(target, candID)
-												}, func() {
-													kit.ToastSuccess(c, "已固定归属「"+candName+"」")
-													runTest()
-												})
-											}),
-										)
+						if res.Verdict == app.RouteConflict {
+							target := res.Target
+							ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+								for _, cand := range res.Candidates {
+									if !cand.Online || cand.Disabled {
+										continue
 									}
-								})
-							}
-						})
+									candID := cand.ProfileID
+									candName := cand.ProfileName
+									if candName == "" {
+										candName = candID
+									}
+									kit.Button(candName,
+										kit.WithVariant(kit.ButtonSoftAccent),
+										kit.WithSize(kit.SizeSM),
+										kit.WithKey("btn-route-choose-"+candID),
+										kit.WithAriaLabel("固定归属到 "+candName),
+										kit.WithDisabled(w.busy),
+										kit.WithOnClick(func() {
+											w.run(func() error {
+												return w.service.SetChoice(target, candID)
+											}, func() {
+												kit.ToastSuccess(c, "已固定归属「"+candName+"」")
+												runTest()
+											})
+										}),
+									)
+								}
+							})
+						}
 					})
 				})
 
 				ui.Show(func() bool { return len(w.state.Get().Choices) > 0 }, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					ui.Row().Style(
+						style.Width(style.Fill),
+						style.Align(style.Center),
+						style.Gap(6),
+						style.Wrap(true),
+						style.NoShrink(true),
+						kit.CollapseTransition,
+						style.Enter(style.Collapse(true), style.Opacity(0)),
+						style.Exit(style.Collapse(true), style.Opacity(0)),
+					).Children(func() {
 						ui.Text("已固定归属：").Style(kit.TextCaption, style.NoShrink(true))
 						ui.For(func() []store.Choice {
 							return w.state.Get().Choices
@@ -549,7 +577,7 @@ func (w *workspace) renderOverridePage() {
 						})
 					})
 				})
-			}, style.Padding(12, 14), style.Gap(8))
+			}, style.Padding(10, 14), style.Gap(6)).Key("override-route-test-card").Label("override-route-test-card")
 		})
 	})
 }

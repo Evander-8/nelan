@@ -259,36 +259,109 @@ func (w *workspace) renderSettingsPage() {
 		}
 	})
 
+	renderSettingRow := func(title, caption string, errSig *ui.Signal[string], control func()) {
+		renderRow := func() {
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Align(style.Center),
+				style.Justify(style.SpaceBetween),
+				style.Gap(16),
+			).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(title).Style(kit.TextBody, style.FontWeight(style.Medium))
+					ui.Text(caption).Style(kit.TextCaption)
+				})
+				if control != nil {
+					control()
+				}
+			})
+		}
+		if errSig == nil {
+			renderRow()
+			return
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			renderRow()
+			ui.Show(func() bool { return errSig.Get() != "" }, func() {
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.Justify(style.End),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				).Children(func() {
+					ui.Text(errSig).Style(
+						style.FontSize(12),
+						style.TextColor(kit.Tokens.Danger),
+						style.TextAlign(style.End),
+					)
+				})
+			})
+		})
+	}
+
 	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.PaddingTop(18), style.PaddingX(24), style.PaddingBottom(20), style.Gap(12)).Children(func() {
 			// Network & Proxy card
 			kit.Card(func() {
 				ui.Text("网络与代理").Style(kit.TextTitle)
 
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(12)).Children(func() {
-					ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-						kit.TextField(listenAddr,
-							kit.WithLabel("监听地址"),
-							kit.WithPlaceholder("127.0.0.1"),
-							kit.WithKey("input-listen-addr"),
-							kit.WithError(listenAddrErr),
-							kit.WithOnSubmit(commitSettings),
-							kit.WithFullWidth(),
+				renderSettingRow(
+					"开启统一入口 SOCKS5 代理",
+					"在本地提供统一 SOCKS5 入口，供系统代理或第三方工具接入",
+					nil,
+					func() {
+						kit.Switch(socksEnabled, "",
+							kit.WithKey("switch-socks-enabled"),
+							kit.WithAriaLabel("开启统一入口 SOCKS5 代理"),
 						)
-					})
-					ui.Box().Style(style.Width(160), style.NoShrink(true)).Children(func() {
-						kit.TextField(socksPort,
-							kit.WithLabel("统一入口端口"),
-							kit.WithPlaceholder("1080"),
-							kit.WithKey("input-socks-port"),
-							kit.WithError(socksPortErr),
-							kit.WithOnSubmit(commitSettings),
-							kit.WithFullWidth(),
-						)
-					})
-				})
+					},
+				)
 
-				kit.Switch(socksEnabled, "开启统一入口 SOCKS5 代理", kit.WithKey("switch-socks-enabled"))
+				ui.Divider()
+
+				renderSettingRow(
+					"监听地址",
+					"仅允许本机回环地址，例如 127.0.0.1 或 localhost",
+					listenAddrErr,
+					func() {
+						ui.Box().Style(style.Width(180), style.NoShrink(true)).Children(func() {
+							kit.TextField(listenAddr,
+								kit.WithPlaceholder("127.0.0.1"),
+								kit.WithKey("input-listen-addr"),
+								kit.WithAriaLabel("监听地址"),
+								kit.WithInputSize(kit.SizeMD),
+								kit.WithInvalid(func() bool { return listenAddrErr.Get() != "" }),
+								kit.WithOnSubmit(commitSettings),
+								kit.WithFullWidth(),
+								kit.WithStyle(style.MinWidth(0)),
+							)
+						})
+					},
+				)
+
+				ui.Divider()
+
+				renderSettingRow(
+					"统一入口端口",
+					"本地 SOCKS5 监听端口，范围 1 至 65535",
+					socksPortErr,
+					func() {
+						ui.Box().Style(style.Width(120), style.NoShrink(true)).Children(func() {
+							kit.TextField(socksPort,
+								kit.WithPlaceholder("1080"),
+								kit.WithKey("input-socks-port"),
+								kit.WithAriaLabel("统一入口端口"),
+								kit.WithInputSize(kit.SizeMD),
+								kit.WithInvalid(func() bool { return socksPortErr.Get() != "" }),
+								kit.WithOnSubmit(commitSettings),
+								kit.WithFullWidth(),
+								kit.WithStyle(style.MinWidth(0)),
+							)
+						})
+					},
+				)
 
 				ui.Show(func() bool { return w.socksErr.Get() != "" }, func() {
 					ui.Row().Style(
@@ -300,6 +373,10 @@ func (w *workspace) renderSettingsPage() {
 						style.Background(kit.Tokens.DangerSoft),
 						style.BorderWidth(1),
 						style.BorderColor(kit.Tokens.Danger.Alpha(0.28)),
+						style.NoShrink(true),
+						kit.CollapseTransition,
+						style.Enter(style.Collapse(true), style.Opacity(0)),
+						style.Exit(style.Collapse(true), style.Opacity(0)),
 					).Children(func() {
 						kit.Icon(kit.IconAlert, 15, kit.Tokens.Danger)
 						ui.Text(func() string {
@@ -326,52 +403,75 @@ func (w *workspace) renderSettingsPage() {
 						)
 					})
 				})
-			}, style.Padding(14), style.Gap(10))
+			}, style.Padding(16), style.Gap(12))
 
 			// Health Check & Auto Reconnect card
 			kit.Card(func() {
 				ui.Text("健康检查与重连").Style(kit.TextTitle)
 
-				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-					kit.TextField(healthInterval,
-						kit.WithLabel("健康检查间隔（秒）"),
-						kit.WithPlaceholder("60"),
-						kit.WithKey("input-health-interval"),
-						kit.WithError(healthIntervalErr),
-						kit.WithOnSubmit(commitSettings),
-						kit.WithFullWidth(),
-					)
-					ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-						ui.Text("快速填入：").Style(kit.TextCaption)
-						for _, preset := range []int{30, 60, 120, 300} {
-							sec := preset
-							isSelected := func() bool {
-								return strings.TrimSpace(healthInterval.Get()) == strconv.Itoa(sec)
-							}
-							kit.Button(fmt.Sprintf("%d秒", sec),
-								kit.WithSize(kit.SizeSM),
-								kit.WithVariant(kit.ButtonSecondary),
-								kit.WithStyle(
-									style.When(isSelected,
-										style.Background(kit.Tokens.AccentSoft),
-										style.BorderColor(kit.Tokens.AccentBorder),
-										style.TextColor(kit.Tokens.AccentFg),
-									),
-								),
-								kit.WithOnClick(func() {
-									healthInterval.Set(strconv.Itoa(sec))
-									commitSettings()
-								}),
-							)
-						}
-					})
-				})
+				renderSettingRow(
+					"连接断开时自动重连",
+					"检测到断开时自动尝试重新登录，需要验证时将发送系统通知提醒",
+					nil,
+					func() {
+						kit.Switch(autoReconnect, "",
+							kit.WithKey("switch-auto-reconnect"),
+							kit.WithAriaLabel("连接断开时自动重连"),
+						)
+					},
+				)
 
-				ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-					kit.Switch(autoReconnect, "连接断开时自动重连", kit.WithKey("switch-auto-reconnect"))
-					ui.Text("检测到断开时自动尝试重新登录，需要验证时将发送系统通知提醒").Style(kit.TextCaption)
-				})
-			}, style.Padding(14), style.Gap(10))
+				ui.Divider()
+
+				renderSettingRow(
+					"健康检查间隔（秒）",
+					"定期检测会话活性，可快捷选择或自定义秒数",
+					healthIntervalErr,
+					func() {
+						ui.Row().Style(
+							style.Align(style.Center),
+							style.Justify(style.End),
+							style.Gap(6),
+							style.Wrap(true),
+							style.NoShrink(true),
+						).Children(func() {
+							for _, preset := range []int{30, 60, 120, 300} {
+								sec := preset
+								isSelected := func() bool {
+									return strings.TrimSpace(healthInterval.Get()) == strconv.Itoa(sec)
+								}
+								kit.Button(fmt.Sprintf("%d秒", sec),
+									kit.WithSize(kit.SizeSM),
+									kit.WithVariant(kit.ButtonSecondary),
+									kit.WithStyle(
+										style.When(isSelected,
+											style.Background(kit.Tokens.AccentSoft),
+											style.BorderColor(kit.Tokens.AccentBorder),
+											style.TextColor(kit.Tokens.AccentFg),
+										),
+									),
+									kit.WithOnClick(func() {
+										healthInterval.Set(strconv.Itoa(sec))
+										commitSettings()
+									}),
+								)
+							}
+							ui.Box().Style(style.Width(88), style.NoShrink(true)).Children(func() {
+								kit.TextField(healthInterval,
+									kit.WithPlaceholder("60"),
+									kit.WithKey("input-health-interval"),
+									kit.WithAriaLabel("健康检查间隔（秒）"),
+									kit.WithInputSize(kit.SizeMD),
+									kit.WithInvalid(func() bool { return healthIntervalErr.Get() != "" }),
+									kit.WithOnSubmit(commitSettings),
+									kit.WithFullWidth(),
+									kit.WithStyle(style.MinWidth(0)),
+								)
+							})
+						})
+					},
+				)
+			}, style.Padding(16), style.Gap(12))
 
 			// About nelan card
 			kit.Card(func() {
@@ -405,9 +505,8 @@ func (w *workspace) renderSettingsPage() {
 								kit.Button("检查中…",
 									kit.WithVariant(kit.ButtonSecondary),
 									kit.WithSize(kit.SizeSM),
-									kit.WithIcon(kit.IconRefresh),
+									kit.WithLoading(true),
 									kit.WithKey("btn-check-update"),
-									kit.WithDisabled(true),
 								)
 							case updatePhaseDownload:
 								kit.Button(func() string {
@@ -427,9 +526,8 @@ func (w *workspace) renderSettingsPage() {
 								},
 									kit.WithVariant(kit.ButtonSoftAccent),
 									kit.WithSize(kit.SizeSM),
-									kit.WithIcon(kit.IconDownload),
+									kit.WithLoading(true),
 									kit.WithKey("btn-check-update"),
-									kit.WithDisabled(true),
 									kit.WithStyle(style.FontFeatures("tnum")),
 								)
 							case updatePhaseReady:
@@ -446,9 +544,8 @@ func (w *workspace) renderSettingsPage() {
 								kit.Button("正在重启…",
 									kit.WithVariant(kit.ButtonPrimary),
 									kit.WithSize(kit.SizeSM),
-									kit.WithIcon(kit.IconRefresh),
+									kit.WithLoading(true),
 									kit.WithKey("btn-check-update"),
-									kit.WithDisabled(true),
 								)
 							default:
 								kit.Button("检查更新",
@@ -509,7 +606,14 @@ func (w *workspace) renderSettingsPage() {
 					})
 
 				ui.Show(thanksExpanded, func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					ui.Column().Style(
+						style.Width(style.Fill),
+						style.Gap(6),
+						style.NoShrink(true),
+						kit.CollapseTransition,
+						style.Enter(style.Collapse(true), style.Opacity(0)),
+						style.Exit(style.Collapse(true), style.Opacity(0)),
+					).Children(func() {
 						for _, proj := range openSourceThanks {
 							p := proj
 							ui.Row().Key("thanks-card-" + p.name).Label("thanks-card-" + p.name).Style(
@@ -537,7 +641,7 @@ func (w *workspace) renderSettingsPage() {
 						}
 					})
 				})
-			}, style.Padding(14), style.Gap(10))
+			}, style.Padding(16), style.Gap(12))
 		})
 	})
 }

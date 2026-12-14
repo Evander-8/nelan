@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"net"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -15,9 +17,11 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/atrust"
+	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
+	"nelan/internal/updater"
 )
 
 // assertCleanUI asserts the reactive graph is clean per the MyGo testing
@@ -723,6 +727,301 @@ func TestProfileCardConnectingSpinnerAndSettlesWhenOnline(t *testing.T) {
 	}
 	if tt.FrameRequested() {
 		t.Fatal("expected Online status badge to stop requesting animation frames")
+	}
+
+	assertCleanUI(t, tt)
+}
+
+type mockRouteSession struct {
+	resources []routing.Resource
+}
+
+func (m *mockRouteSession) Resources() []routing.Resource { return m.resources }
+func (m *mockRouteSession) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, context.Canceled
+}
+func (m *mockRouteSession) Close() error { return nil }
+
+func TestOverrideRouteTestCardNoVerticalJump(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		return &mockRouteSession{
+			resources: []routing.Resource{
+				{
+					AppID:     "app-gitlab",
+					AppName:   "内部 GitLab",
+					Domain:    "gitlab.corp.example.com",
+					FirstPort: 443,
+					LastPort:  443,
+					Protocol:  "tcp",
+				},
+				{
+					AppID:     "app-ssh",
+					AppName:   "跳板机 SSH",
+					First:     netip.MustParseAddr("10.20.0.10"),
+					Last:      netip.MustParseAddr("10.20.0.10"),
+					FirstPort: 22,
+					LastPort:  22,
+					Protocol:  "tcp",
+				},
+			},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if err := svc.SaveProfile(store.Profile{
+		ID:       "p-office",
+		Name:     "办公网",
+		Gateway:  "office.example.com",
+		Method:   "auth/psw",
+		Username: "alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("p-office", "pw1"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := svc.State(); len(st.Profiles) == 1 && st.Profiles[0].Status == app.Online {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := svc.SetEnabled("p-office", "app-ssh", false); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(View(svc, network.DefaultSOCKSAddress, NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+
+	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
+
+	if !tt.HasText("输入域名、URL 或 IP:端口，点击「测试路由」查看分流命中结果") {
+		t.Fatalf("expected calm route-test placeholder before running test, texts=%v", tt.Texts())
+	}
+
+	cardBefore, ok := tt.Find("override-route-test-card")
+	if !ok {
+		t.Fatal("missing override-route-test-card before test")
+	}
+	previewBefore, ok := tt.Find("override-preview-card")
+	if !ok {
+		t.Fatal("missing override-preview-card before test")
+	}
+
+	// Run matching domain route test and verify zero vertical jump.
+	if err := tt.Click("路由测试目标"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("gitlab.corp.example.com")
+	if err := tt.Click("测试路由"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("已命中") {
+		t.Fatalf("expected matched verdict after route test, texts=%v", tt.Texts())
+	}
+	cardMatched, ok := tt.Find("override-route-test-card")
+	if !ok {
+		t.Fatal("missing override-route-test-card after matched test")
+	}
+	previewMatched, ok := tt.Find("override-preview-card")
+	if !ok {
+		t.Fatal("missing override-preview-card after matched test")
+	}
+	if !almostEqual(cardBefore.H, cardMatched.H, 0.5) {
+		t.Fatalf("route-test card jumped vertically on matched test: before=%v after=%v", cardBefore.H, cardMatched.H)
+	}
+	if !almostEqual(previewBefore.H, previewMatched.H, 0.5) {
+		t.Fatalf("override-preview-card height changed on matched test: before=%v after=%v", previewBefore.H, previewMatched.H)
+	}
+
+	// Run disabled app route test (with SizeSM "立即启用" button) and verify still no vertical jump.
+	if err := tt.Click("路由测试目标"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("10.20.0.10:22")
+	if err := tt.Click("测试路由"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("应用已停用") || !tt.HasText("立即启用") {
+		t.Fatalf("expected disabled verdict with 立即启用 button, texts=%v", tt.Texts())
+	}
+	cardDisabled, ok := tt.Find("override-route-test-card")
+	if !ok {
+		t.Fatal("missing override-route-test-card after disabled test")
+	}
+	if !almostEqual(cardBefore.H, cardDisabled.H, 0.5) {
+		t.Fatalf("route-test card jumped vertically on disabled test: before=%v after=%v", cardBefore.H, cardDisabled.H)
+	}
+
+	assertCleanUI(t, tt)
+}
+
+func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	w := newTestWorkspace(svc.State())
+	w.service = svc
+	w.ctx = context.Background()
+	w.updateState = ui.NewSignal(updater.State{CurrentVersion: "0.2.2"})
+	w.socksAddr = ui.NewSignal(network.DefaultSOCKSAddress)
+	w.socksEnabled = ui.NewSignal(true)
+	w.socksErr = ui.NewSignal("")
+
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(kit.LightTheme())
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			w.renderSettingsPage()
+		})
+	}, 960, 760)
+	defer tt.Close()
+
+	// Verify compact fixed-width inputs and right-aligned switches on the same row as their labels.
+	listenInfo, ok := tt.AccessByRole(ui.RoleTextField, "监听地址")
+	if !ok {
+		t.Fatal("missing listen address textfield")
+	}
+	if listenInfo.Bounds.H != 36 || listenInfo.Bounds.W > 185 {
+		t.Fatalf("unexpected listen address bounds: %+v", listenInfo.Bounds)
+	}
+
+	portInfo, ok := tt.AccessByRole(ui.RoleTextField, "统一入口端口")
+	if !ok {
+		t.Fatal("missing socks port textfield")
+	}
+	if portInfo.Bounds.H != 36 || portInfo.Bounds.W > 125 {
+		t.Fatalf("unexpected socks port bounds: %+v", portInfo.Bounds)
+	}
+
+	healthInfo, ok := tt.AccessByRole(ui.RoleTextField, "健康检查间隔（秒）")
+	if !ok {
+		t.Fatal("missing health interval textfield")
+	}
+	if healthInfo.Bounds.H != 36 || healthInfo.Bounds.W > 120 {
+		t.Fatalf("unexpected health interval bounds (want H=36, W<=120): %+v", healthInfo.Bounds)
+	}
+
+	socksLabel, ok := tt.Find("开启统一入口 SOCKS5 代理")
+	if !ok {
+		t.Fatal("missing switch-socks-enabled label")
+	}
+	socksSwitch, ok := tt.AccessByRole(ui.RoleSwitch, "开启统一入口 SOCKS5 代理")
+	if !ok {
+		t.Fatal("missing switch-socks-enabled")
+	}
+	if socksSwitch.Bounds.X <= socksLabel.X+socksLabel.W || !rectsOverlapY(socksLabel, socksSwitch.Bounds) {
+		t.Fatalf("switch-socks-enabled not right-aligned on same row: label=%+v switch=%+v", socksLabel, socksSwitch.Bounds)
+	}
+
+	reconnectLabel, ok := tt.Find("连接断开时自动重连")
+	if !ok {
+		t.Fatal("missing switch-auto-reconnect label")
+	}
+	reconnectSwitch, ok := tt.AccessByRole(ui.RoleSwitch, "连接断开时自动重连")
+	if !ok {
+		t.Fatal("missing switch-auto-reconnect")
+	}
+	if reconnectSwitch.Bounds.X <= reconnectLabel.X+reconnectLabel.W || !rectsOverlapY(reconnectLabel, reconnectSwitch.Bounds) {
+		t.Fatalf("switch-auto-reconnect not right-aligned on same row: label=%+v switch=%+v", reconnectLabel, reconnectSwitch.Bounds)
+	}
+
+	// Verify health interval validation error renders cleanly without expanding the 88px input.
+	if err := tt.Click("健康检查间隔（秒）"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("1")
+	tt.Advance(400 * time.Millisecond)
+	if !tt.HasText("健康检查间隔必须是 15 到 3600 秒之间的整数") {
+		t.Fatalf("missing health interval validation error, texts=%v", tt.Texts())
+	}
+	healthInfoAfterErr, ok := tt.AccessByRole(ui.RoleTextField, "健康检查间隔（秒）")
+	if !ok || healthInfoAfterErr.Bounds.W > 120 || healthInfoAfterErr.Bounds.H != 36 {
+		t.Fatalf("health interval input changed size on validation error: %+v", healthInfoAfterErr)
+	}
+	if err := tt.Click("60秒"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(240 * time.Millisecond)
+
+	// Scroll down to About card and verify loading spinner during active update phases.
+	tt.Scroll(ui.Point{X: 480, Y: 400}, 0, 500)
+	tt.Advance(400 * time.Millisecond)
+
+	if tt.FrameRequested() {
+		t.Fatal("did not expect animation frames when updater is idle")
+	}
+
+	for _, phase := range []struct {
+		state updater.State
+		text  string
+	}{
+		{updater.State{CurrentVersion: "0.2.2", Status: updater.StatusChecking}, "检查中…"},
+		{updater.State{CurrentVersion: "0.2.2", Status: updater.StatusDownloading, Progress: 0.42}, "下载中 42%"},
+		{updater.State{CurrentVersion: "0.2.2", Status: updater.StatusInstalling}, "正在重启…"},
+	} {
+		w.updateState.Set(phase.state)
+		tt.Frame()
+		if !tt.HasText(phase.text) {
+			t.Fatalf("expected %q in phase %+v, texts=%v", phase.text, phase.state, tt.Texts())
+		}
+		if !tt.FrameRequested() {
+			t.Fatalf("expected leading Spinner to request animation frames during %q phase", phase.text)
+		}
+		btn, ok := tt.AccessByRole(ui.RoleButton, phase.text)
+		if !ok || !btn.Disabled {
+			t.Fatalf("expected disabled button %q during loading phase: ok=%v btn=%+v", phase.text, ok, btn)
+		}
+		px0 := cropRGBA(tt, ui.Rect{X: btn.Bounds.X + 4, Y: btn.Bounds.Y + 4, W: 22, H: btn.Bounds.H - 8})
+		tt.Advance(48 * time.Millisecond)
+		px1 := cropRGBA(tt, ui.Rect{X: btn.Bounds.X + 4, Y: btn.Bounds.Y + 4, W: 22, H: btn.Bounds.H - 8})
+		if bytes.Equal(px0, px1) {
+			t.Fatalf("expected leading Spinner inside %q to animate across frames", phase.text)
+		}
+	}
+
+	w.updateState.Set(updater.State{CurrentVersion: "0.2.2", Status: updater.StatusIdle})
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("did not expect animation frames after returning to idle")
+	}
+
+	// Verify collapsible open-source thanks animates smoothly on expand & collapse.
+	if err := tt.Click("致谢开源项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(60 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatal("expected collapsible thanks expand to animate mid-transition")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if !tt.HasText("MyGo") {
+		t.Fatalf("expected MyGo in expanded thanks, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("致谢开源项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(60 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatal("expected collapsible thanks collapse to animate mid-transition")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.HasText("MyGo") {
+		t.Fatalf("expected MyGo hidden after collapse, texts=%v", tt.Texts())
 	}
 
 	assertCleanUI(t, tt)
