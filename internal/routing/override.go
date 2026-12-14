@@ -77,7 +77,7 @@ type overrideGroup struct {
 	rules []overrideRule
 }
 
-// GenerateOverride builds a deterministic Mihomo / Clash Verge Rev override configuration
+// GenerateOverride builds a deterministic Mihomo override configuration
 // from the supplied profiles and options.
 func GenerateOverride(profiles []OverrideProfile, opts OverrideOptions) OverrideResult {
 	opts = normalizeOverrideOptions(opts)
@@ -452,7 +452,7 @@ func renderOverrideRuleSet(groups []overrideGroup, opts OverrideOptions, totalRu
 
 func renderOverrideJS(groups []overrideGroup, opts OverrideOptions, totalRules int) string {
 	var b strings.Builder
-	b.WriteString("// nelan 自动生成的 Clash Verge Rev / Mihomo Party 覆写脚本\n")
+	b.WriteString("// nelan 自动生成的 Mihomo 覆写脚本\n")
 	b.WriteString("function main(config) {\n")
 	b.WriteString("  config = config || {};\n")
 	b.WriteString("  const proxy = {\n")

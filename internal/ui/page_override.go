@@ -640,11 +640,11 @@ func overrideFormatToastLabel(format string) string {
 func overrideFormatSubtitle(format string) string {
 	switch routing.OverrideFormat(format) {
 	case routing.OverrideJS:
-		return "Clash Verge Rev 覆写脚本 · main(config)"
+		return "Mihomo 覆写脚本 · main(config)"
 	case routing.OverrideRuleSet:
 		return "Mihomo Rule-Provider payload"
 	default:
-		return "Mihomo / Clash Verge Rev 合并覆写"
+		return "Mihomo 合并覆写"
 	}
 }
 

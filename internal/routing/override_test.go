@@ -179,6 +179,35 @@ func TestGenerateOverrideRuleSet_NoProxyName(t *testing.T) {
 	}
 }
 
+func TestGenerateOverride_NoClashVergeWording(t *testing.T) {
+	profiles := []OverrideProfile{
+		{
+			ID:     "corp",
+			Name:   "公司内网",
+			Online: true,
+			Resources: []Resource{
+				{AppID: "git", AppName: "GitLab", Domain: "gitlab.corp.example.com", Protocol: "tcp"},
+			},
+		},
+	}
+
+	for _, format := range []OverrideFormat{OverrideYAML, OverrideJS, OverrideRuleSet} {
+		for _, includeComments := range []bool{false, true} {
+			res := GenerateOverride(profiles, OverrideOptions{
+				Format:          format,
+				ProxyName:       "nelan",
+				ListenHost:      "127.0.0.1",
+				ListenPort:      1080,
+				NoResolve:       true,
+				IncludeComments: includeComments,
+			})
+			if strings.Contains(res.Content, "Clash Verge") {
+				t.Fatalf("format %q includeComments=%v output must not contain \"Clash Verge\":\n%s", format, includeComments, res.Content)
+			}
+		}
+	}
+}
+
 func TestGenerateOverride_FilteringAndDeduplication(t *testing.T) {
 	profiles := []OverrideProfile{
 		{

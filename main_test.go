@@ -3198,6 +3198,9 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 				t.Fatalf("%s 模式不应显示已移除的引导注释 %q：%v", mode, g, tt.Texts())
 			}
 		}
+		if tt.HasText("Clash Verge") {
+			t.Fatalf("%s 模式不应显示 \"Clash Verge\" 字样：%v", mode, tt.Texts())
+		}
 	}
 	assertNoGuideText("YAML")
 	for _, wantText := range []string{"接入点范围", "代理节点名称", "规则筛选", "输出格式"} {
