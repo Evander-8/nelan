@@ -319,7 +319,12 @@ func (w *workspace) renderHomePage() {
 									return kit.ToneNeutral
 								}, homeIconTileSize).Key("home-proxy-icon").Label("home-proxy-icon")
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Text("系统代理").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true))
+									ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+										ui.Text("系统代理").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+										ui.Show(w.proxyBusy, func() {
+											kit.Spinner(13, kit.Tokens.AccentFg)
+										})
+									})
 									ui.Text(func() string {
 										if w.options.Proxy == nil {
 											return "不支持"
@@ -336,7 +341,7 @@ func (w *workspace) renderHomePage() {
 								})
 								kit.ControlledSwitch(
 									w.proxyOn.Get,
-									func() bool { return w.options.Proxy == nil || w.busy.Get() },
+									func() bool { return w.options.Proxy == nil || w.proxyBusy.Get() },
 									w.toggleSystemProxy,
 									"",
 									"switch-proxy",
@@ -361,7 +366,12 @@ func (w *workspace) renderHomePage() {
 									return kit.ToneNeutral
 								}, homeIconTileSize).Key("home-tun-icon").Label("home-tun-icon")
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Text("TUN 模式").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true))
+									ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+										ui.Text("TUN 模式").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+										ui.Show(w.tunBusy, func() {
+											kit.Spinner(13, kit.Tokens.AccentFg)
+										})
+									})
 									ui.Text(func() string {
 										if w.options.TUN == nil {
 											return "不支持"
@@ -378,7 +388,7 @@ func (w *workspace) renderHomePage() {
 								})
 								kit.ControlledSwitch(
 									w.tunOn.Get,
-									func() bool { return w.options.TUN == nil || w.busy.Get() },
+									func() bool { return w.options.TUN == nil || w.tunBusy.Get() },
 									w.toggleTUN,
 									"",
 									"switch-tun",
@@ -407,6 +417,10 @@ func (w *workspace) renderHomePage() {
 					style.Background(kit.Tokens.InfoSoft),
 					style.BorderWidth(1),
 					style.BorderColor(kit.Tokens.AccentBorder),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
 				).Children(func() {
 					kit.Icon(kit.IconShield, 14, kit.Tokens.Info)
 					ui.Text("TUN 正在转发 IPv4 TCP 流量，变更应用后请重开 TUN 更新路由。").Style(
@@ -424,7 +438,14 @@ func (w *workspace) renderHomePage() {
 						kit.Icon(kit.IconAlert, 16, kit.Tokens.Warning)
 						ui.Text(w.options.StartupError).Style(kit.TextCaption, style.TextColor(kit.Tokens.Warning), style.Grow(1), style.MinWidth(0))
 					})
-				}, style.Background(kit.Tokens.WarningSoft), style.BorderColor(kit.Tokens.Warning))
+				},
+			style.Background(kit.Tokens.WarningSoft),
+			style.BorderColor(kit.Tokens.Warning),
+			style.NoShrink(true),
+			kit.CollapseTransition,
+			style.Enter(style.Collapse(true), style.Opacity(0)),
+			style.Exit(style.Collapse(true), style.Opacity(0)),
+		)
 			}
 
 			w.renderConflictBanner()
@@ -560,11 +581,23 @@ func (w *workspace) renderConflictBanner() {
 					}
 				})
 			})
-		}, style.Background(kit.Tokens.WarningSoft), style.BorderColor(kit.Tokens.Warning))
+		},
+			style.Background(kit.Tokens.WarningSoft),
+			style.BorderColor(kit.Tokens.Warning),
+			style.NoShrink(true),
+			kit.CollapseTransition,
+			style.Enter(style.Collapse(true), style.Opacity(0)),
+			style.Exit(style.Collapse(true), style.Opacity(0)),
+		)
 	})
 }
 
 func (w *workspace) renderProfileCard(id string) {
+	c := ui.Current()
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+	pendingAction := ui.NewSignal("")
+
 	profile := func() app.ProfileState { return lookup(w.state.Get(), id) }
 	profileTone := func() kit.StatusTone {
 		switch profile().Status {
@@ -576,6 +609,24 @@ func (w *workspace) renderProfileCard(id string) {
 			return kit.ToneNeutral
 		}
 	}
+	runScoped := func(actionName string, fn func() error) {
+		if pendingAction.Peek() != "" {
+			return
+		}
+		pendingAction.Set(actionName)
+		go func() {
+			err := fn()
+			c.Post(func() {
+				if !alive || w.ctx.Err() != nil {
+					return
+				}
+				pendingAction.Set("")
+				if err != nil {
+					kit.ToastError(c, err.Error())
+				}
+			})
+		}()
+	}
 
 	card := kit.Card(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
@@ -584,9 +635,11 @@ func (w *workspace) renderProfileCard(id string) {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 					ui.Text(func() string { return profile().Name }).Style(kit.TextTitle, style.MaxWidth(style.Fill))
 
-					kit.StatusBadgeDynamic(func() string {
+					kit.StatusBadgeLoading(func() string {
 						return string(profile().Status)
-					}, profileTone)
+					}, profileTone, func() bool {
+						return profile().Status == app.Connecting
+					})
 
 					// App-count pill sits right after the connection status badge and
 					// before the autostart badge, under the same online condition.
@@ -641,13 +694,13 @@ func (w *workspace) renderProfileCard(id string) {
 			})
 
 			// Right actions (wrapped in NoShrink(true) so buttons never squish).
-			c := ui.Current()
 			ui.Box().Style(style.NoShrink(true)).Children(func() {
 				ui.DynamicOn(func() string {
 					p := profile()
 					return fmt.Sprintf("%s:%t", p.Status, p.Pending != nil)
 				}, func(_ string) {
 					p := lookup(w.state.Peek(), id)
+					cardBusy := func() bool { return pendingAction.Get() != "" }
 					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
 						switch p.Status {
 						case app.Offline:
@@ -655,10 +708,21 @@ func (w *workspace) renderProfileCard(id string) {
 								kit.WithVariant(kit.ButtonPrimary),
 								kit.WithSize(kit.SizeSM),
 								kit.WithIcon(kit.IconPower),
+								kit.WithLoading(func() bool { return pendingAction.Get() == "login" }),
 								kit.WithKey("btn-login-"+id),
 								kit.WithAriaLabel(func() string { return "登录 " + profile().Name }),
-								kit.WithDisabled(w.busy),
-								kit.WithOnClick(func() { w.startConnect(id) }),
+								kit.WithDisabled(cardBusy),
+								kit.WithOnClick(func() {
+									cur := lookup(w.state.Peek(), id)
+									if cur.ID == "" {
+										return
+									}
+									if (cur.Method == "" || cur.Method == "auth/psw") && !w.service.HasSavedPassword(id) {
+										w.loginPasswordTarget.Set(id)
+										return
+									}
+									runScoped("login", func() error { return w.service.Connect(id, "") })
+								}),
 							)
 							kit.Button("编辑",
 								kit.WithVariant(kit.ButtonSecondary),
@@ -666,7 +730,7 @@ func (w *workspace) renderProfileCard(id string) {
 								kit.WithIcon(kit.IconEdit),
 								kit.WithKey("btn-edit-"+id),
 								kit.WithAriaLabel(func() string { return "编辑 " + profile().Name }),
-								kit.WithDisabled(w.busy),
+								kit.WithDisabled(cardBusy),
 								kit.WithOnClick(func() {
 									cur := lookup(w.state.Peek(), id).Profile
 									w.form.Set(&profileModalState{Profile: cur, IsNew: false})
@@ -699,23 +763,25 @@ func (w *workspace) renderProfileCard(id string) {
 							kit.Button("断开",
 								kit.WithVariant(kit.ButtonSecondary),
 								kit.WithSize(kit.SizeSM),
+								kit.WithLoading(func() bool { return pendingAction.Get() == "disconnect" }),
 								kit.WithKey("btn-disconnect-"+id),
 								kit.WithAriaLabel(func() string { return "断开 " + profile().Name }),
-								kit.WithDisabled(w.busy),
+								kit.WithDisabled(cardBusy),
 								kit.WithOnClick(func() {
-									w.run(func() error { return w.service.Disconnect(id, false) }, nil)
+									runScoped("disconnect", func() error { return w.service.Disconnect(id, false) })
 								}),
 							)
 							kit.Button("退出登录",
 								kit.WithVariant(kit.ButtonGhost),
 								kit.WithSize(kit.SizeSM),
 								kit.WithIcon(kit.IconLogOut),
+								kit.WithLoading(func() bool { return pendingAction.Get() == "logout" }),
 								kit.WithKey("btn-logout-"+id),
 								kit.WithAriaLabel(func() string { return "退出登录 " + profile().Name }),
 								kit.WithStyle(style.BorderColor(kit.Tokens.Border)),
-								kit.WithDisabled(w.busy),
+								kit.WithDisabled(cardBusy),
 								kit.WithOnClick(func() {
-									w.run(func() error { return w.service.Disconnect(id, true) }, nil)
+									runScoped("logout", func() error { return w.service.Disconnect(id, true) })
 								}),
 							)
 						}
@@ -725,7 +791,14 @@ func (w *workspace) renderProfileCard(id string) {
 		})
 
 		ui.Show(func() bool { return profile().Problem != "" }, func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Row().Style(
+				style.Align(style.Center),
+				style.Gap(6),
+				style.NoShrink(true),
+				kit.CollapseTransition,
+				style.Enter(style.Collapse(true), style.Opacity(0)),
+				style.Exit(style.Collapse(true), style.Opacity(0)),
+			).Children(func() {
 				kit.Icon(kit.IconAlert, 14, kit.Tokens.Danger)
 				ui.Text(func() string { return profile().Problem }).Style(
 					kit.TextCaption,

@@ -2589,7 +2589,7 @@ func TestHomeHeroCardOnlinePortalGlow(t *testing.T) {
 	if fullLuma <= midOnlineLuma+2 || fullLuma <= restLuma+80 {
 		t.Fatalf("在线状态点亮完成时门洞应呈现明亮白蓝辉光：rest=%+v(%.1f) mid=%.1f full=%+v(%.1f)", restRGBA, restLuma, midOnlineLuma, fullRGBA, fullLuma)
 	}
-	// Advance further and confirm the portal glow has settled (LiveDot continues pulsing separately).
+	// Advance further and confirm the portal glow has settled cleanly.
 	tt.Advance(64 * time.Millisecond)
 	if settledLuma := lumaAt(tt.Image(), portalPt); math.Abs(settledLuma-fullLuma) > 0.5 {
 		t.Fatalf("在线点亮动画完成后门洞亮度应保持稳定：full=%.2f settled=%.2f", fullLuma, settledLuma)

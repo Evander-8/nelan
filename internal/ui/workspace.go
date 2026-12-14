@@ -96,6 +96,13 @@ var (
 		return out
 	}()
 
+	updateBadgeTransition = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: kit.DurFast, Ease: kit.EaseOut},
+		Opacity:   true,
+		Pose:      true,
+		Colors:    true,
+	})
+
 	updateBadgeBaseStyle = style.Of(
 		style.Direction(style.Horizontal),
 		style.Align(style.Center),
@@ -111,7 +118,9 @@ var (
 		style.Overflow(style.Clip),
 		style.Cursor(style.CursorPointer),
 		style.Disabled(style.Cursor(style.CursorDefault)),
-		kit.PressTransition,
+		style.Enter(style.Opacity(0), style.Scale(0.95)),
+		style.Exit(style.Opacity(0), style.Scale(0.95)),
+		updateBadgeTransition,
 	)
 
 	updateBadgeAccentStyle = style.Of(
@@ -240,9 +249,11 @@ type workspace struct {
 	logs        *ui.Signal[[]app.LogEntry]
 	updateState *ui.Signal[updater.State]
 
-	busy    *ui.Signal[bool]
-	proxyOn *ui.Signal[bool]
-	tunOn   *ui.Signal[bool]
+	busy      *ui.Signal[bool]
+	proxyBusy *ui.Signal[bool]
+	tunBusy   *ui.Signal[bool]
+	proxyOn   *ui.Signal[bool]
+	tunOn     *ui.Signal[bool]
 
 	socksAddr    *ui.Signal[string]
 	socksEnabled *ui.Signal[bool]
@@ -275,6 +286,9 @@ type workspace struct {
 	overrideTestInput   *ui.Signal[string]
 	overrideTestResult  *ui.Signal[*app.RouteTestResult]
 	overrideSearchEl    ui.Element
+
+	// Optional test hook to intercept per-app toggle calls in unit tests.
+	setAppEnabled func(profileID, appID string, enable bool) error
 }
 
 // View returns the root MyGo UI view function for nelan.
@@ -333,9 +347,11 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			logs:        ui.NewSignalFunc(logEntries, nil),
 			updateState: ui.NewSignal(initialUpdate),
 
-			busy:    ui.NewSignal(false),
-			proxyOn: ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
-			tunOn:   ui.NewSignal(options.TUN != nil && options.TUN.Active()),
+			busy:      ui.NewSignal(false),
+			proxyBusy: ui.NewSignal(false),
+			tunBusy:   ui.NewSignal(false),
+			proxyOn:   ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
+			tunOn:     ui.NewSignal(options.TUN != nil && options.TUN.Active()),
 
 			socksAddr:    ui.NewSignal(socksAddr),
 			socksEnabled: ui.NewSignal(socksEnabled),
@@ -683,18 +699,25 @@ func (w *workspace) render() {
 			).Children(func() {
 				kit.FloatingMainCard(func() {
 					ui.DynamicOn(w.activePage.Get, func(page PageID) {
-						switch page {
-						case PageApps:
-							w.renderAppsPage()
-						case PageOverride:
-							w.renderOverridePage()
-						case PageLogs:
-							w.renderLogsPage()
-						case PageSettings:
-							w.renderSettingsPage()
-						default:
-							w.renderHomePage()
-						}
+						ui.Column().Style(
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							kit.PageTransition,
+							style.Enter(style.Opacity(0)),
+						).Children(func() {
+							switch page {
+							case PageApps:
+								w.renderAppsPage()
+							case PageOverride:
+								w.renderOverridePage()
+							case PageLogs:
+								w.renderLogsPage()
+							case PageSettings:
+								w.renderSettingsPage()
+							default:
+								w.renderHomePage()
+							}
+						})
 					})
 				},
 					style.Width(style.Fill),
@@ -836,67 +859,97 @@ func (w *workspace) cancelLogin(id string, c *ui.Context) {
 }
 
 func (w *workspace) toggleSystemProxy() {
-	if w.options.Proxy == nil {
+	if w.options.Proxy == nil || w.proxyBusy.Peek() || w.tunBusy.Peek() {
 		return
 	}
 	enabled := !w.proxyOn.Peek()
+	w.proxyBusy.Set(true)
 	c := ui.Current()
-	w.run(func() error {
+	go func() {
 		ctx, cancel := context.WithTimeout(w.ctx, 20*time.Second)
 		defer cancel()
-		defer w.postNetworkState(c)
 		wasTUNActive := enabled && w.options.TUN != nil && w.options.TUN.Active()
+		var err error
 		if wasTUNActive {
-			if err := w.options.TUN.Set(ctx, false); err != nil {
-				return fmt.Errorf("关闭 TUN 失败，未启用系统代理：%w", err)
+			if tunErr := w.options.TUN.Set(ctx, false); tunErr != nil {
+				err = fmt.Errorf("关闭 TUN 失败，未启用系统代理：%w", tunErr)
 			}
 		}
-		err := w.options.Proxy.Set(ctx, enabled)
-		if err != nil && wasTUNActive && !w.options.Proxy.Active() {
-			restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-			defer stop()
-			err = errors.Join(err, w.options.TUN.Set(restore, true))
+		if err == nil {
+			err = w.options.Proxy.Set(ctx, enabled)
+			if err != nil && wasTUNActive && !w.options.Proxy.Active() {
+				restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				defer stop()
+				err = errors.Join(err, w.options.TUN.Set(restore, true))
+			}
 		}
-		return err
-	}, func() {
-		if enabled {
-			kit.ToastSuccess(c, "系统代理已启用")
-		} else {
-			kit.ToastInfo(c, "系统代理已关闭")
-		}
-	})
+		proxyActive := w.options.Proxy != nil && w.options.Proxy.Active()
+		tunActive := w.options.TUN != nil && w.options.TUN.Active()
+		c.Post(func() {
+			if w.ctx.Err() != nil {
+				return
+			}
+			w.proxyOn.Set(proxyActive)
+			w.tunOn.Set(tunActive)
+			w.proxyBusy.Set(false)
+			if err != nil {
+				kit.ToastError(c, err.Error())
+				return
+			}
+			if enabled {
+				kit.ToastSuccess(c, "系统代理已启用")
+			} else {
+				kit.ToastInfo(c, "系统代理已关闭")
+			}
+		})
+	}()
 }
 
 func (w *workspace) toggleTUN() {
-	if w.options.TUN == nil {
+	if w.options.TUN == nil || w.tunBusy.Peek() || w.proxyBusy.Peek() {
 		return
 	}
 	enabled := !w.tunOn.Peek()
+	w.tunBusy.Set(true)
 	c := ui.Current()
-	w.run(func() error {
+	go func() {
 		ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
 		defer cancel()
-		defer w.postNetworkState(c)
 		wasProxyActive := enabled && w.options.Proxy != nil && w.options.Proxy.Active()
+		var err error
 		if wasProxyActive {
-			if err := w.options.Proxy.Set(ctx, false); err != nil {
-				return fmt.Errorf("关闭系统代理失败，未启用 TUN：%w", err)
+			if proxyErr := w.options.Proxy.Set(ctx, false); proxyErr != nil {
+				err = fmt.Errorf("关闭系统代理失败，未启用 TUN：%w", proxyErr)
 			}
 		}
-		err := w.options.TUN.Set(ctx, enabled)
-		if err != nil && wasProxyActive && !w.options.TUN.Active() {
-			restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-			defer stop()
-			err = errors.Join(err, w.options.Proxy.Set(restore, true))
+		if err == nil {
+			err = w.options.TUN.Set(ctx, enabled)
+			if err != nil && wasProxyActive && !w.options.TUN.Active() {
+				restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				defer stop()
+				err = errors.Join(err, w.options.Proxy.Set(restore, true))
+			}
 		}
-		return err
-	}, func() {
-		if enabled {
-			kit.ToastSuccess(c, "TUN 模式已启用")
-		} else {
-			kit.ToastInfo(c, "TUN 模式已关闭")
-		}
-	})
+		proxyActive := w.options.Proxy != nil && w.options.Proxy.Active()
+		tunActive := w.options.TUN != nil && w.options.TUN.Active()
+		c.Post(func() {
+			if w.ctx.Err() != nil {
+				return
+			}
+			w.proxyOn.Set(proxyActive)
+			w.tunOn.Set(tunActive)
+			w.tunBusy.Set(false)
+			if err != nil {
+				kit.ToastError(c, err.Error())
+				return
+			}
+			if enabled {
+				kit.ToastSuccess(c, "TUN 模式已启用")
+			} else {
+				kit.ToastInfo(c, "TUN 模式已关闭")
+			}
+		})
+	}()
 }
 
 func (w *workspace) postNetworkState(c *ui.Context) {
@@ -1117,13 +1170,28 @@ func (w *workspace) renderTitlebarUpdateBadge(c *ui.Context) {
 		})
 	})
 
+	isSpinning := func() bool {
+		st := w.updateState.Get().Status
+		return st == updater.StatusDownloading || st == updater.StatusInstalling
+	}
+
 	badge.Children(func() {
-		ui.Icon(func() *ui.SVG {
-			if isReadyLook() {
-				return kit.IconRefresh
-			}
-			return kit.IconDownload
-		}).Style(style.Size(12), style.NoShrink(true))
+		ui.Show(isSpinning, func() {
+			ui.DynamicOn(isReadyLook, func(ready bool) {
+				if ready {
+					kit.Spinner(12, kit.Tokens.Success)
+					return
+				}
+				kit.Spinner(12, kit.Tokens.AccentFg)
+			})
+		}, func() {
+			ui.Icon(func() *ui.SVG {
+				if isReadyLook() {
+					return kit.IconRefresh
+				}
+				return kit.IconDownload
+			}).Style(style.Size(12), style.NoShrink(true))
+		})
 		ui.Text(badgeLabel).Style(
 			style.FontFeatures("tnum"),
 			style.SingleLine(true),

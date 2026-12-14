@@ -1,9 +1,12 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
+	"math"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +41,8 @@ func newTestWorkspace(st app.State) *workspace {
 		state:      ui.NewSignalFunc(st, nil),
 		stats:      ui.NewSignal(st.Stats),
 		busy:       ui.NewSignal(false),
+		proxyBusy:  ui.NewSignal(false),
+		tunBusy:    ui.NewSignal(false),
 		appsTabID:  ui.NewSignal(""),
 		appsSearch: ui.NewSignal(""),
 		appsFilter: ui.NewSignal("all"),
@@ -444,6 +449,280 @@ func TestChallengeModalSkipSecondaryAuthCheckbox(t *testing.T) {
 	}
 	if len(answered) != 3 {
 		t.Fatalf("unexpected answered count: %d", len(answered))
+	}
+
+	assertCleanUI(t, tt)
+}
+
+func cropRGBA(tt *ui.Tester, r ui.Rect) []byte {
+	img := tt.Image()
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(r.X)))-2)
+	y0 := max(b.Min.Y, int(math.Floor(float64(r.Y)))-2)
+	x1 := min(b.Max.X, int(math.Ceil(float64(r.X+r.W)))+2)
+	y1 := min(b.Max.Y, int(math.Ceil(float64(r.Y+r.H)))+2)
+	var out []byte
+	for y := y0; y < y1; y++ {
+		off := (y-b.Min.Y)*img.Stride + (x0-b.Min.X)*4
+		out = append(out, img.Pix[off:off+(x1-x0)*4]...)
+	}
+	return out
+}
+
+func TestAppsPageToggleDoesNotFlickerSiblings(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if err := svc.SaveProfile(store.Profile{
+		ID: "p1", Name: "校园网", Gateway: "https://vpn.example.edu", Method: "auth/psw", Username: "alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resources := []routing.Resource{
+		{AppID: "app-a", AppName: "应用 A", Domain: "a.example.edu", FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+		{AppID: "app-b", AppName: "应用 B", Domain: "b.example.edu", FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+		{AppID: "app-c", AppName: "应用 C", Domain: "c.example.edu", FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+	}
+	st := svc.State()
+	st.Profiles[0].Status = app.Online
+	st.Profiles[0].Resources = resources
+
+	w := newTestWorkspace(st)
+	w.service = svc
+	w.ctx = context.Background()
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	w.setAppEnabled = func(profileID, appID string, enable bool) error {
+		calls.Add(1)
+		entered <- struct{}{}
+		<-release
+		if err := svc.SetEnabled(profileID, appID, enable); err != nil {
+			return err
+		}
+		next := svc.State()
+		next.Profiles[0].Status = app.Online
+		next.Profiles[0].Resources = resources
+		return nil
+	}
+
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		c.SetTheme(kit.LightTheme())
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			w.renderAppsPage()
+		})
+	}, 720, 480)
+	defer tt.Close()
+
+	swBBefore, ok := tt.AccessByRole(ui.RoleSwitch, "应用 B")
+	if !ok || swBBefore.Disabled {
+		t.Fatalf("expected 应用 B switch enabled initially, ok=%v info=%+v", ok, swBBefore)
+	}
+	swCBefore, ok := tt.AccessByRole(ui.RoleSwitch, "应用 C")
+	if !ok || swCBefore.Disabled {
+		t.Fatalf("expected 应用 C switch enabled initially, ok=%v info=%+v", ok, swCBefore)
+	}
+	bBeforePixels := cropRGBA(tt, swBBefore.Bounds)
+	cBeforePixels := cropRGBA(tt, swCBefore.Bounds)
+
+	// Trigger toggle on 应用 A and wait until the SetEnabled call is paused in flight.
+	if err := tt.Click("应用 A"); err != nil {
+		t.Fatalf("click 应用 A: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SetEnabled to start")
+	}
+
+	tt.Frame()
+	if w.busy.Peek() {
+		t.Fatal("toggling an app switch must not set global w.busy")
+	}
+	// Duplicate click on 应用 A while in flight is ignored without disabling any switch.
+	if err := tt.Click("应用 A"); err != nil {
+		t.Fatalf("second click 应用 A: %v", err)
+	}
+	tt.Frame()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("in-flight duplicate click reached backend: calls=%d, want 1", got)
+	}
+
+	// Sibling switches (and even 应用 A itself) remain enabled and visually unchanged while in flight.
+	for _, name := range []string{"应用 A", "应用 B", "应用 C"} {
+		sw, ok := tt.AccessByRole(ui.RoleSwitch, name)
+		if !ok || sw.Disabled {
+			t.Fatalf("switch %q became disabled while 应用 A toggle was in flight: ok=%v info=%+v", name, ok, sw)
+		}
+	}
+	bDuringPixels := cropRGBA(tt, swBBefore.Bounds)
+	cDuringPixels := cropRGBA(tt, swCBefore.Bounds)
+	if !bytes.Equal(bBeforePixels, bDuringPixels) {
+		t.Fatal("应用 B switch pixels changed (flickered) while 应用 A toggle was in flight")
+	}
+	if !bytes.Equal(cBeforePixels, cDuringPixels) {
+		t.Fatal("应用 C switch pixels changed (flickered) while 应用 A toggle was in flight")
+	}
+
+	// Complete the in-flight toggle and push updated state.
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for !svc.State().Profiles[0].Disabled["app-a"] {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for svc.SetEnabled to commit")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	next := svc.State()
+	next.Profiles[0].Status = app.Online
+	next.Profiles[0].Resources = resources
+	c.Post(func() {
+		w.state.Set(next)
+	})
+	tt.Advance(240 * time.Millisecond)
+
+	swA, ok := tt.AccessByRole(ui.RoleSwitch, "应用 A")
+	if !ok || swA.Checked {
+		t.Fatalf("expected 应用 A switch unchecked after completion, ok=%v info=%+v", ok, swA)
+	}
+
+	assertCleanUI(t, tt)
+}
+
+func TestAppsPageExpandCollapseAnimation(t *testing.T) {
+	resources := []routing.Resource{
+		{AppID: "netdisk", AppName: "网盘", Domain: "pan.example.edu", FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+		{AppID: "netdisk", AppName: "网盘", Domain: "pan.example.edu", FirstPort: 8443, LastPort: 8443, Protocol: "tcp"},
+		{AppID: "netdisk", AppName: "网盘", Domain: "pan.example.edu", FirstPort: 9443, LastPort: 9443, Protocol: "tcp"},
+		{AppID: "netdisk", AppName: "网盘", Domain: "pan.example.edu", FirstPort: 10443, LastPort: 10443, Protocol: "tcp"},
+	}
+	st := app.State{Profiles: []app.ProfileState{{
+		Profile: store.Profile{
+			ID: "p1", Name: "公司内网", Gateway: "https://gw.example.edu:4430", Method: "auth/psw",
+		},
+		Status:    app.Online,
+		Resources: resources,
+	}}}
+	w := newTestWorkspace(st)
+
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(kit.LightTheme())
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			w.renderAppsPage()
+		})
+	}, 720, 480)
+	defer tt.Close()
+
+	collapsedCard, ok := tt.Find("app-card-netdisk")
+	if !ok {
+		t.Fatal("missing app-card-netdisk")
+	}
+	swCollapsed, ok := tt.AccessByRole(ui.RoleSwitch, "网盘")
+	if !ok {
+		t.Fatal("missing switch 网盘")
+	}
+
+	// Expand and check mid-animation height (~60ms) is strictly between collapsed and settled expanded heights.
+	if err := tt.Click("展开 网盘"); err != nil {
+		t.Fatalf("click expand: %v", err)
+	}
+	tt.Advance(60 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatal("expected expand transition to be animating at 60ms")
+	}
+	midExpandCard, ok := tt.Find("app-card-netdisk")
+	if !ok {
+		t.Fatal("missing app-card-netdisk mid-expand")
+	}
+	swMidExpand, ok := tt.AccessByRole(ui.RoleSwitch, "网盘")
+	if !ok || swMidExpand.Bounds != swCollapsed.Bounds {
+		t.Fatalf("switch moved mid-expand: collapsed=%+v mid=%+v", swCollapsed.Bounds, swMidExpand.Bounds)
+	}
+
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected expand transition to settle by 300ms")
+	}
+	expandedCard, ok := tt.Find("app-card-netdisk")
+	if !ok {
+		t.Fatal("missing app-card-netdisk after expand")
+	}
+	if !(collapsedCard.H < midExpandCard.H && midExpandCard.H < expandedCard.H) {
+		t.Fatalf("expected strict intermediate expand height: collapsed=%v mid=%v expanded=%v",
+			collapsedCard.H, midExpandCard.H, expandedCard.H)
+	}
+	swExpanded, ok := tt.AccessByRole(ui.RoleSwitch, "网盘")
+	if !ok || swExpanded.Bounds != swCollapsed.Bounds {
+		t.Fatalf("switch moved after expand: collapsed=%+v expanded=%+v", swCollapsed.Bounds, swExpanded.Bounds)
+	}
+
+	// Collapse and check mid-animation height is strictly between expanded and collapsed heights.
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("click collapse: %v", err)
+	}
+	tt.Advance(60 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatal("expected collapse transition to be animating at 60ms")
+	}
+	midCollapseCard, ok := tt.Find("app-card-netdisk")
+	if !ok {
+		t.Fatal("missing app-card-netdisk mid-collapse")
+	}
+	if !(collapsedCard.H < midCollapseCard.H && midCollapseCard.H < expandedCard.H) {
+		t.Fatalf("expected strict intermediate collapse height: collapsed=%v mid=%v expanded=%v",
+			collapsedCard.H, midCollapseCard.H, expandedCard.H)
+	}
+
+	tt.Advance(240 * time.Millisecond)
+	restoredCard, ok := tt.Find("app-card-netdisk")
+	if !ok || !almostEqual(restoredCard.H, collapsedCard.H, 0.5) {
+		t.Fatalf("expected collapsed height restored to %v, got %+v", collapsedCard.H, restoredCard)
+	}
+
+	assertCleanUI(t, tt)
+}
+
+func TestProfileCardConnectingSpinnerAndSettlesWhenOnline(t *testing.T) {
+	st := app.State{Profiles: []app.ProfileState{{
+		Profile: store.Profile{
+			ID: "p1", Name: "公司内网", Gateway: "https://gw.example.edu:4430", Method: "auth/psw",
+		},
+		Status: app.Connecting,
+	}}}
+	w := newTestWorkspace(st)
+
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(kit.LightTheme())
+		ui.Column().Style(style.Width(style.Fill), style.Padding(16)).Children(func() {
+			w.renderProfileCard("p1")
+		})
+	}, 720, 160)
+	defer tt.Close()
+
+	if _, ok := tt.AccessByRole(ui.RoleProgress, ""); !ok {
+		t.Fatalf("expected RoleProgress spinner in status badge while Connecting, access=%+v", tt.AccessAll())
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("expected Connecting status spinner to request animation frames")
+	}
+
+	online := cloneState(st)
+	online.Profiles[0].Status = app.Online
+	w.state.Set(online)
+	tt.Frame()
+
+	if _, ok := tt.AccessByRole(ui.RoleProgress, ""); ok {
+		t.Fatal("did not expect RoleProgress spinner when profile is Online")
+	}
+	if tt.FrameRequested() {
+		t.Fatal("expected Online status badge to stop requesting animation frames")
 	}
 
 	assertCleanUI(t, tt)

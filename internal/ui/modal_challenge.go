@@ -104,6 +104,7 @@ func (w *workspace) renderChallengeModal() {
 					kit.Button("提交验证",
 						kit.WithVariant(kit.ButtonPrimary),
 						kit.WithSize(kit.SizeMD),
+						kit.WithLoading(waitingNext),
 						kit.WithKey("btn-submit-challenge"),
 						kit.WithDisabled(submitDisabled),
 						kit.WithOnClick(onSubmit),
@@ -137,17 +138,20 @@ func (w *workspace) renderChallengeModal() {
 						}).Style(kit.TextCaption)
 					})
 				})
-				kit.StatusBadgeDynamic(func() string {
-					if waitingNext.Get() || currentPromptID() == 0 {
+				isWaiting := func() bool {
+					return waitingNext.Get() || currentPromptID() == 0
+				}
+				kit.StatusBadgeLoading(func() string {
+					if isWaiting() {
 						return "验证中"
 					}
 					return "待验证"
 				}, func() kit.StatusTone {
-					if waitingNext.Get() || currentPromptID() == 0 {
+					if isWaiting() {
 						return kit.ToneWarning
 					}
 					return kit.ToneAccent
-				})
+				}, isWaiting)
 			})
 
 			// Body dynamically swaps between challenge steps inside the same modal.
@@ -163,7 +167,10 @@ func (w *workspace) renderChallengeModal() {
 						style.Align(style.Center),
 						style.Justify(style.Center),
 					).Children(func() {
-						ui.Text("正在验证，等待下一步…").Style(kit.TextMuted)
+						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+							kit.Spinner(14, kit.Tokens.TextMuted)
+							ui.Text("正在验证，等待下一步…").Style(kit.TextMuted)
+						})
 					})
 					renderFooter(nil, nil)
 					return
@@ -318,7 +325,17 @@ func (w *workspace) renderClickCaptchaStep(
 	})
 
 	ui.Show(waitingNext, func() {
-		ui.Text("正在验证，等待下一步…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+		ui.Row().Style(
+			style.Align(style.Center),
+			style.Gap(6),
+			style.NoShrink(true),
+			kit.CollapseTransition,
+			style.Enter(style.Collapse(true), style.Opacity(0)),
+			style.Exit(style.Collapse(true), style.Opacity(0)),
+		).Children(func() {
+			kit.Spinner(12, kit.Tokens.AccentFg)
+			ui.Text("正在验证，等待下一步…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+		})
 	})
 
 	renderFooter(
@@ -430,7 +447,17 @@ func (w *workspace) renderCodeChallengeStep(
 	})
 
 	ui.Show(waitingNext, func() {
-		ui.Text("正在验证，等待下一步…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+		ui.Row().Style(
+			style.Align(style.Center),
+			style.Gap(6),
+			style.NoShrink(true),
+			kit.CollapseTransition,
+			style.Enter(style.Collapse(true), style.Opacity(0)),
+			style.Exit(style.Collapse(true), style.Opacity(0)),
+		).Children(func() {
+			kit.Spinner(12, kit.Tokens.AccentFg)
+			ui.Text("正在验证，等待下一步…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+		})
 	})
 
 	renderFooter(waitingNext.Get, submitCode)

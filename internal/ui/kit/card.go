@@ -130,50 +130,16 @@ func Card(children func(), extra ...style.Attr) ui.Element {
 	return el
 }
 
-// LiveDot renders a crisp 7px status dot that emits a soft breathing pulse
-// halo while pulse() is true and ReduceMotion is off.
-func LiveDot(tone func() StatusTone, pulse func() bool) ui.Element {
-	var c *ui.Context
-	if pulse != nil {
-		c = ui.Current()
-	}
-	return ui.Box().BaseStyle(
+func statusDot(tone func() StatusTone) ui.Element {
+	return ui.Box().Style(
 		style.Size(7, 7),
+		style.Radius(999),
 		style.NoShrink(true),
-	).Children(func() {
-		if pulse != nil {
-			ui.Show(func() bool { return pulse() && !c.Preferences().ReduceMotion }, func() {
-				loop := newPulseLoop()
-				_, _, ringColor, _, _ := toneLook(ToneNeutral)
-				ring := ui.Box().Style(
-					style.Position(style.Absolute),
-					style.Left(0),
-					style.Top(0),
-					style.Size(7, 7),
-					style.Dynamic(func() style.Attr {
-						_, _, c, _, _ := toneLook(resolveTone(tone))
-						ringColor = c
-						return style.TextColor(c)
-					}),
-				).IgnoreInput(true)
-				ui.Watch(loop.Get, func(_, _ float32) {
-					ring.Repaint()
-				})
-				ring.Draw(func(p *ui.Painter, r ui.Rect) {
-					paintBreathingRing(p, r, ringColor, loop.Peek())
-				})
-			})
-		}
-		ui.Box().Style(
-			style.Size(7, 7),
-			style.Radius(999),
-			style.NoShrink(true),
-			style.Dynamic(func() style.Attr {
-				_, _, dot, _, _ := toneLook(resolveTone(tone))
-				return style.Background(dot)
-			}),
-		)
-	})
+		style.Dynamic(func() style.Attr {
+			_, _, dot, _, _ := toneLook(resolveTone(tone))
+			return style.Background(dot)
+		}),
+	)
 }
 
 // Badge renders a compact dot-free 22px pill badge matching StatusBadge height.
@@ -219,16 +185,14 @@ func StatusBadge[V ui.StringValue](text V, tone StatusTone, extra ...style.Attr)
 }
 
 // StatusBadgeDynamic renders a 22px pill badge whose tone updates reactively
-// and gently pulses its dot during active states (Success / Warning).
+// with a clean static 7×7 dot.
 func StatusBadgeDynamic[V ui.StringValue](text V, tone func() StatusTone, extra ...style.Attr) ui.Element {
-	return StatusBadgeLive(text, tone, func() bool {
-		t := resolveTone(tone)
-		return t == ToneSuccess || t == ToneWarning
-	}, extra...)
+	return StatusBadgeLoading(text, tone, nil, extra...)
 }
 
-// StatusBadgeLive renders a 22px pill badge with reactive tone and explicit pulse control.
-func StatusBadgeLive[V ui.StringValue](text V, tone func() StatusTone, pulse func() bool, extra ...style.Attr) ui.Element {
+// StatusBadgeLoading renders a 22px pill badge with reactive tone that shows a
+// 10px Spinner while loading() is true and a 7×7 dot otherwise.
+func StatusBadgeLoading[V ui.StringValue](text V, tone func() StatusTone, loading func() bool, extra ...style.Attr) ui.Element {
 	el := ui.Row().BaseStyle(badgeBaseStyle).Style(
 		style.Dynamic(func() style.Attr {
 			bg, fg, _, border, _ := toneLook(resolveTone(tone))
@@ -239,7 +203,15 @@ func StatusBadgeLive[V ui.StringValue](text V, tone func() StatusTone, pulse fun
 		el.Style(extra...)
 	}
 	el.Children(func() {
-		LiveDot(tone, pulse)
+		if loading != nil {
+			ui.Show(loading, func() {
+				newSpinner(10, Tokens.TextMuted, tone)
+			}, func() {
+				statusDot(tone)
+			})
+		} else {
+			statusDot(tone)
+		}
 		ui.Text(text).Style(badgeTextStyle)
 	})
 	return el

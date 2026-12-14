@@ -208,6 +208,7 @@ func (w *workspace) renderProfileModal() {
 							kit.WithVariant(kit.ButtonSecondary),
 							kit.WithSize(kit.SizeMD),
 							kit.WithIcon(kit.IconSearch),
+							kit.WithLoading(detecting),
 							kit.WithKey("btn-detect-gateway"),
 							kit.WithDisabled(detecting),
 							kit.WithOnClick(runDetect),
@@ -216,13 +217,35 @@ func (w *workspace) renderProfileModal() {
 
 					// Detected options quick-fill pills
 					ui.Show(func() bool { return detectFeedback.Get() != "" }, func() {
-						ui.Text(detectFeedback).Style(kit.TextCaption, style.TextColor(kit.Tokens.Success))
+						ui.Text(detectFeedback).Style(
+							kit.TextCaption,
+							style.TextColor(kit.Tokens.Success),
+							style.NoShrink(true),
+							kit.CollapseTransition,
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							style.Exit(style.Collapse(true), style.Opacity(0)),
+						)
 					})
 					ui.Show(func() bool { return detectErr.Get() != "" }, func() {
-						ui.Text(detectErr).Style(kit.TextCaption, style.TextColor(kit.Tokens.Danger))
+						ui.Text(detectErr).Style(
+							kit.TextCaption,
+							style.TextColor(kit.Tokens.Danger),
+							style.NoShrink(true),
+							kit.CollapseTransition,
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							style.Exit(style.Collapse(true), style.Opacity(0)),
+						)
 					})
 					ui.Show(func() bool { return len(detectedOpts.Get()) > 0 }, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
+						ui.Row().Style(
+							style.Width(style.Fill),
+							style.Wrap(true),
+							style.Gap(6),
+							style.NoShrink(true),
+							kit.CollapseTransition,
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							style.Exit(style.Collapse(true), style.Opacity(0)),
+						).Children(func() {
 							ui.For(detectedOpts.Get, func(opt atrust.AuthOption) string {
 								return opt.AuthType + "|" + opt.LoginDomain + "|" + opt.AuthName
 							}, func(opt atrust.AuthOption) {
@@ -263,7 +286,14 @@ func (w *workspace) renderProfileModal() {
 
 					// Method-specific credentials
 					ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[0] }, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						ui.Row().Style(
+							style.Width(style.Fill),
+							style.Gap(10),
+							style.NoShrink(true),
+							kit.CollapseTransition,
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							style.Exit(style.Collapse(true), style.Opacity(0)),
+						).Children(func() {
 							ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 								kit.TextField(username,
 									kit.WithLabel("账号"),
@@ -290,6 +320,11 @@ func (w *workspace) renderProfileModal() {
 							kit.WithPlaceholder("输入接收短信的手机号"),
 							kit.WithKey("field-profile-phone"),
 							kit.WithFullWidth(),
+						).Style(
+							style.NoShrink(true),
+							kit.CollapseTransition,
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							style.Exit(style.Collapse(true), style.Opacity(0)),
 						)
 					})
 
@@ -308,7 +343,14 @@ func (w *workspace) renderProfileModal() {
 			})
 
 			ui.Show(func() bool { return errMsg.Get() != "" }, func() {
-				ui.Text(errMsg).Style(kit.TextCaption, style.TextColor(kit.Tokens.Danger), style.NoShrink(true))
+				ui.Text(errMsg).Style(
+					kit.TextCaption,
+					style.TextColor(kit.Tokens.Danger),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				)
 			})
 
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.NoShrink(true)).Children(func() {
@@ -358,6 +400,7 @@ func (w *workspace) renderProfileModal() {
 					kit.Button("保存接入点",
 						kit.WithVariant(kit.ButtonPrimary),
 						kit.WithSize(kit.SizeMD),
+						kit.WithLoading(saving),
 						kit.WithKey("btn-save-profile"),
 						kit.WithDisabled(saving),
 						kit.WithOnClick(submitSave),
@@ -462,7 +505,14 @@ func (w *workspace) renderLoginPasswordModal() {
 			kit.Checkbox(remember, "保存密码以便下次自动登录", "field-login-remember")
 
 			ui.Show(func() bool { return errMsg.Get() != "" }, func() {
-				ui.Text(errMsg).Style(kit.TextCaption, style.TextColor(kit.Tokens.Danger))
+				ui.Text(errMsg).Style(
+					kit.TextCaption,
+					style.TextColor(kit.Tokens.Danger),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				)
 			})
 
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {

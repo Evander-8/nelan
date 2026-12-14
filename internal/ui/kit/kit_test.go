@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -982,7 +983,7 @@ func TestUniformButtonAndBadgeHeights(t *testing.T) {
 			badges = append(badges,
 				StatusBadge("已连接", ToneSuccess),
 				StatusBadgeDynamic("连接中", func() StatusTone { return ToneWarning }),
-				StatusBadgeLive("待机", func() StatusTone { return ToneNeutral }, func() bool { return false }),
+				StatusBadgeLoading("待机", func() StatusTone { return ToneNeutral }, func() bool { return false }),
 				Badge("开机自启", ToneAccent),
 				Badge("4 个应用", ToneNeutral),
 			)
@@ -998,59 +999,224 @@ func TestUniformButtonAndBadgeHeights(t *testing.T) {
 	assertCleanReactiveGraph(t, tt)
 }
 
-func TestLiveDotPulseAndReduceMotion(t *testing.T) {
-	tone := ui.NewSignal(ToneSuccess)
-	pulse := ui.NewSignal(true)
+func TestStatusBadgeDynamicNoContinuousFrames(t *testing.T) {
+	tone := ui.NewSignal(ToneNeutral)
 
 	tt := ui.NewTester(func() {
 		ui.Row().Style(style.Padding(16), style.Gap(12), style.Align(style.Center)).Children(func() {
-			LiveDot(tone.Get, pulse.Get)
-			// Static closures and nil closures must also keep StaticEffects empty.
-			LiveDot(func() StatusTone { return ToneAccent }, func() bool { return false })
-			LiveDot(nil, nil)
-			StatusBadgeDynamic("已连接", tone.Get)
+			StatusBadgeDynamic("动态状态", tone.Get)
+			StatusBadgeDynamic("静态成功", func() StatusTone { return ToneSuccess })
+			StatusBadgeDynamic("静态告警", func() StatusTone { return ToneWarning })
+		})
+	}, 420, 120)
+
+	for _, next := range []StatusTone{ToneNeutral, ToneSuccess, ToneWarning, ToneDanger, ToneAccent} {
+		tone.Set(next)
+		tt.Frame()
+		tt.Advance(64 * time.Millisecond)
+		if tt.FrameRequested() {
+			t.Fatalf("StatusBadgeDynamic in tone %v must not request continuous frames", next)
+		}
+		if img := tt.Image(); img == nil || img.Bounds().Dx() == 0 {
+			t.Fatalf("StatusBadgeDynamic in tone %v produced empty image", next)
+		}
+	}
+
+	assertCleanReactiveGraph(t, tt)
+}
+
+func TestSpinnerAnimationAndReduceMotion(t *testing.T) {
+	var sp ui.Element
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(16), style.Align(style.Center)).Children(func() {
+			sp = Spinner(16, Tokens.Accent)
+		})
+	}, 120, 120)
+
+	info, ok := tt.AccessByRole(ui.RoleProgress, "")
+	if !ok {
+		t.Fatal("missing RoleProgress for Spinner")
+	}
+	if b := sp.LayoutBounds(); b.W != 16 || b.H != 16 || info.Bounds != b {
+		t.Fatalf("spinner bounds = %+v (access=%+v), want 16x16", b, info.Bounds)
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("expected active Spinner to request animation frames when ReduceMotion=false")
+	}
+
+	snap := func() []byte {
+		img := tt.Image()
+		b := sp.Bounds()
+		x0, y0 := int(b.X), int(b.Y)
+		x1, y1 := int(b.X+b.W), int(b.Y+b.H)
+		var out []byte
+		for y := y0; y < y1; y++ {
+			off := y*img.Stride + x0*4
+			out = append(out, img.Pix[off:off+(x1-x0)*4]...)
+		}
+		return out
+	}
+
+	px0 := snap()
+	tt.Advance(48 * time.Millisecond)
+	if !tt.FrameRequested() {
+		t.Fatal("expected Spinner to continue requesting animation frames")
+	}
+	px1 := snap()
+	if bytes.Equal(px0, px1) {
+		t.Fatal("expected Spinner rotation to change rendered pixels across frames")
+	}
+
+	tt.SetReduceMotion(true)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("expected Spinner to stop requesting animation frames under ReduceMotion=true")
+	}
+	reduced0 := snap()
+	tt.Advance(64 * time.Millisecond)
+	if tt.FrameRequested() {
+		t.Fatal("expected Spinner to remain static under ReduceMotion=true")
+	}
+	reduced1 := snap()
+	if !bytes.Equal(reduced0, reduced1) {
+		t.Fatal("expected Spinner pixels to stay fixed under ReduceMotion=true")
+	}
+
+	tt.SetReduceMotion(false)
+	tt.Frame()
+	if !tt.FrameRequested() {
+		t.Fatal("expected Spinner to resume requesting animation frames when ReduceMotion=false")
+	}
+
+	assertCleanReactiveGraph(t, tt)
+}
+
+func TestButtonWithLoading(t *testing.T) {
+	loading := ui.NewSignal(false)
+	clicks := 0
+	var saveBtn, runBtn ui.Element
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(16), style.Gap(12), style.Align(style.Center)).Children(func() {
+			saveBtn = Button("Save", WithVariant(ButtonPrimary), WithIcon(IconCheck), WithLoading(loading), WithOnClick(func() { clicks++ }))
+			runBtn = Button("Run", WithVariant(ButtonSecondary), WithLoading(loading), WithOnClick(func() { clicks++ }))
 		})
 	}, 360, 120)
 
-	// Active pulse requests animation frames and renders cleanly.
-	tt.Advance(200 * time.Millisecond)
-	if !tt.FrameRequested() {
-		t.Fatal("expected pulsing LiveDot to request animation frames")
-	}
-	if img := tt.Image(); img == nil || img.Bounds().Dx() == 0 {
-		t.Fatal("LiveDot pulse render produced empty image")
+	snapLeading := func(el ui.Element) []byte {
+		img := tt.Image()
+		b := el.Bounds()
+		x0 := int(b.X) + 6
+		x1 := min(int(b.X+b.W), x0+24)
+		y0 := int(b.Y) + 4
+		y1 := int(b.Y+b.H) - 4
+		var out []byte
+		for y := y0; y < y1; y++ {
+			off := y*img.Stride + x0*4
+			out = append(out, img.Pix[off:off+(x1-x0)*4]...)
+		}
+		return out
 	}
 
-	// Switching tone while pulsing keeps clean reactive graph.
-	tone.Set(ToneWarning)
-	tt.Advance(200 * time.Millisecond)
-	if !tt.FrameRequested() {
-		t.Fatal("expected LiveDot to continue pulsing on ToneWarning")
-	}
-
-	// Disabling pulse stops animation frames.
-	pulse.Set(false)
-	tone.Set(ToneNeutral)
-	tt.Frame()
+	runIdleW := runBtn.Bounds().W
+	saveIdleW := saveBtn.Bounds().W
 	if tt.FrameRequested() {
-		t.Fatal("expected LiveDot to stop requesting frames when pulse is false")
+		t.Fatal("expected no frames requested when loading=false")
+	}
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Save: %v", err)
+	}
+	if clicks != 1 {
+		t.Fatalf("clicks = %d, want 1", clicks)
 	}
 
-	// Re-enabling pulse and enabling ReduceMotion stops animation frames.
-	pulse.Set(true)
+	loading.Set(true)
+	tt.Frame()
+	if !tt.FrameRequested() {
+		t.Fatal("expected animation frames requested while button loading=true")
+	}
+	if runBtn.Bounds().W <= runIdleW {
+		t.Fatalf("expected Run button without icon to widen for leading spinner: idle=%v loading=%v", runIdleW, runBtn.Bounds().W)
+	}
+	if saveBtn.Bounds().W != saveIdleW {
+		t.Fatalf("expected Save button width to stay stable when icon is replaced by spinner: idle=%v loading=%v", saveIdleW, saveBtn.Bounds().W)
+	}
+	px0 := snapLeading(saveBtn)
+	tt.Advance(48 * time.Millisecond)
+	px1 := snapLeading(saveBtn)
+	if bytes.Equal(px0, px1) {
+		t.Fatal("expected Save button leading spinner to animate across frames")
+	}
+	_ = tt.Click("Save")
+	_ = tt.Click("Run")
+	if clicks != 1 {
+		t.Fatalf("loading button fired click: clicks = %d, want 1", clicks)
+	}
+
+	loading.Set(false)
+	tt.Advance(200 * time.Millisecond)
+	if tt.FrameRequested() {
+		t.Fatal("expected no frames requested after loading=false settles")
+	}
+	if runBtn.Bounds().W != runIdleW {
+		t.Fatalf("expected Run button width restored after loading=false: got=%v want=%v", runBtn.Bounds().W, runIdleW)
+	}
+	if err := tt.Click("Run"); err != nil {
+		t.Fatalf("click Run: %v", err)
+	}
+	if clicks != 2 {
+		t.Fatalf("clicks = %d, want 2", clicks)
+	}
+
+	assertCleanReactiveGraph(t, tt)
+}
+
+func TestStatusBadgeLoading(t *testing.T) {
+	tone := ui.NewSignal(ToneWarning)
+	loading := ui.NewSignal(false)
+	var badge ui.Element
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(16), style.Align(style.Center)).Children(func() {
+			badge = StatusBadgeLoading(func() string {
+				if loading.Get() {
+					return "正在登录"
+				}
+				return "已连接"
+			}, tone.Get, loading.Get)
+		})
+	}, 240, 100)
+
+	if badge.LayoutBounds().H != 22 {
+		t.Fatalf("badge height = %v, want 22", badge.LayoutBounds().H)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleProgress, ""); ok {
+		t.Fatal("did not expect RoleProgress when loading=false")
+	}
+	if tt.FrameRequested() {
+		t.Fatal("did not expect frames requested when loading=false")
+	}
+
+	loading.Set(true)
+	tt.Frame()
+	if badge.LayoutBounds().H != 22 {
+		t.Fatalf("loading badge height = %v, want 22", badge.LayoutBounds().H)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleProgress, ""); !ok {
+		t.Fatal("expected RoleProgress inside StatusBadgeLoading when loading=true")
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("expected frames requested inside StatusBadgeLoading when loading=true")
+	}
+
 	tone.Set(ToneSuccess)
+	loading.Set(false)
 	tt.Frame()
-	tt.SetReduceMotion(true)
-	tt.Advance(32 * time.Millisecond)
-	if tt.FrameRequested() {
-		t.Fatal("expected LiveDot to stop requesting frames under ReduceMotion")
+	if _, ok := tt.AccessByRole(ui.RoleProgress, ""); ok {
+		t.Fatal("expected RoleProgress removed when loading=false")
 	}
-
-	// Disabling ReduceMotion resumes pulsing cleanly.
-	tt.SetReduceMotion(false)
-	tt.Advance(32 * time.Millisecond)
-	if !tt.FrameRequested() {
-		t.Fatal("expected LiveDot to resume pulsing when ReduceMotion is turned off")
+	if tt.FrameRequested() {
+		t.Fatal("expected no frames requested after StatusBadgeLoading stops loading")
 	}
 
 	assertCleanReactiveGraph(t, tt)

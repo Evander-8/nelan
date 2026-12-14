@@ -144,7 +144,39 @@ func formatResourceEndpoint(r routing.Resource) string {
 
 func (w *workspace) renderAppsPage() {
 	c := ui.Current()
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+	pendingApps := make(map[string]bool)
+	bulkPending := ui.NewSignal(false)
+	bulkEnable := ui.NewSignal(false)
 	expandedApps := ui.NewSignalFunc(map[string]bool{}, maps.Equal)
+
+	runBulk := func(enable bool, successToast string, isInfo bool) {
+		if bulkPending.Peek() {
+			return
+		}
+		tabID := w.appsTabID.Peek()
+		bulkEnable.Set(enable)
+		bulkPending.Set(true)
+		go func() {
+			err := w.service.SetAllEnabled(tabID, enable)
+			c.Post(func() {
+				if !alive || w.ctx.Err() != nil {
+					return
+				}
+				bulkPending.Set(false)
+				if err != nil {
+					kit.ToastError(c, err.Error())
+					return
+				}
+				if isInfo {
+					kit.ToastInfo(c, successToast)
+				} else {
+					kit.ToastSuccess(c, successToast)
+				}
+			})
+		}()
+	}
 
 	allApps := ui.NewMemoFunc(func() []appSummary {
 		st := w.state.Get()
@@ -253,31 +285,27 @@ func (w *workspace) renderAppsPage() {
 							kit.Button("全部启用",
 								kit.WithVariant(kit.ButtonSoftAccent),
 								kit.WithSize(kit.SizeSM),
+								kit.WithLoading(func() bool { return bulkPending.Get() && bulkEnable.Get() }),
 								kit.WithKey("btn-apps-enable-all"),
 								kit.WithDisabled(func() bool {
 									s := appStats.Get()
-									return w.busy.Get() || s.enabled == s.total
+									return bulkPending.Get() || s.enabled == s.total
 								}),
 								kit.WithOnClick(func() {
-									tabID := w.appsTabID.Peek()
-									w.run(func() error { return w.service.SetAllEnabled(tabID, true) }, func() {
-										kit.ToastSuccess(c, "已全部启用应用")
-									})
+									runBulk(true, "已全部启用应用", false)
 								}),
 							)
 							kit.Button("全部停用",
 								kit.WithVariant(kit.ButtonSecondary),
 								kit.WithSize(kit.SizeSM),
+								kit.WithLoading(func() bool { return bulkPending.Get() && !bulkEnable.Get() }),
 								kit.WithKey("btn-apps-disable-all"),
 								kit.WithDisabled(func() bool {
 									s := appStats.Get()
-									return w.busy.Get() || s.enabled == 0
+									return bulkPending.Get() || s.enabled == 0
 								}),
 								kit.WithOnClick(func() {
-									tabID := w.appsTabID.Peek()
-									w.run(func() error { return w.service.SetAllEnabled(tabID, false) }, func() {
-										kit.ToastInfo(c, "已全部停用应用")
-									})
+									runBulk(false, "已全部停用应用", true)
 								}),
 							)
 						})
@@ -471,12 +499,22 @@ func (w *workspace) renderAppsPage() {
 
 											if len(endpoints) > 1 {
 												ui.Show(isExpanded, func() {
-													for _, ep := range endpoints[1:] {
-														endpoint := ep
-														ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(20), style.Align(style.Center)).Children(func() {
-															ui.Text(endpoint).Style(kit.TextMuted, style.SingleLine(true), style.MaxWidth(style.Fill))
-														})
-													}
+													ui.Column().Style(
+														style.Width(style.Fill),
+														style.MinWidth(0),
+														style.Gap(4),
+														style.NoShrink(true),
+														kit.CollapseTransition,
+														style.Enter(style.Collapse(true), style.Opacity(0)),
+														style.Exit(style.Collapse(true), style.Opacity(0)),
+													).Children(func() {
+														for _, ep := range endpoints[1:] {
+															endpoint := ep
+															ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(20), style.Align(style.Center)).Children(func() {
+																ui.Text(endpoint).Style(kit.TextMuted, style.SingleLine(true), style.MaxWidth(style.Fill))
+															})
+														}
+													})
 												})
 											}
 										})
@@ -494,10 +532,30 @@ func (w *workspace) renderAppsPage() {
 									).Children(func() {
 										kit.ControlledSwitch(
 											checked,
-											w.busy.Get,
+											nil,
 											func() {
+												pendingKey := tabID + ":" + appID
+												if pendingApps[pendingKey] {
+													return
+												}
+												pendingApps[pendingKey] = true
 												enable := lookup(w.state.Peek(), tabID).Disabled[appID]
-												w.run(func() error { return w.service.SetEnabled(tabID, appID, enable) }, nil)
+												go func() {
+													toggleFn := w.service.SetEnabled
+													if w.setAppEnabled != nil {
+														toggleFn = w.setAppEnabled
+													}
+													err := toggleFn(tabID, appID, enable)
+													c.Post(func() {
+														delete(pendingApps, pendingKey)
+														if !alive || w.ctx.Err() != nil {
+															return
+														}
+														if err != nil {
+															kit.ToastError(c, err.Error())
+														}
+													})
+												}()
 											},
 											"",
 											"app-switch-"+appID,
@@ -512,6 +570,7 @@ func (w *workspace) renderAppsPage() {
 						})
 					}).
 						EstimatedRowHeight(84).
+						MoveAnimation(ui.Animation{Duration: kit.DurSelect, Ease: kit.EaseOut}).
 						Style(
 							style.Width(style.Fill),
 							style.Grow(1),

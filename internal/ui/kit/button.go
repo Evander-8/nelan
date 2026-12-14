@@ -1,6 +1,8 @@
 package kit
 
 import (
+	"reflect"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -168,12 +170,45 @@ type buttonOption struct {
 func (buttonOption) isButtonOption() {}
 
 type buttonConfig struct {
-	common  commonConfig
-	variant ButtonVariant
-	size    ControlSize
-	icon    *ui.SVG
-	iconFn  func() *ui.SVG
-	onClick func()
+	common               commonConfig
+	variant              ButtonVariant
+	size                 ControlSize
+	icon                 *ui.SVG
+	iconFn               func() *ui.SVG
+	onClick              func()
+	showLoading          func(then, otherwise func())
+	loadingPeek          func() bool
+	applyLoadingDisabled func(ui.Element)
+}
+
+func boolReaderPeek[V ui.BoolValue](v V) func() bool {
+	switch x := any(v).(type) {
+	case bool:
+		return func() bool { return x }
+	case func() bool:
+		return func() bool { return ui.Untrack(x) }
+	case *ui.Signal[bool]:
+		return x.Peek
+	case *ui.Memo[bool]:
+		return func() bool { return ui.Untrack(x.Get) }
+	case *ui.Async[bool]:
+		return func() bool { return ui.Untrack(x.Get) }
+	default:
+		b := reflect.ValueOf(v).Bool()
+		return func() bool { return b }
+	}
+}
+
+// WithLoading shows a leading Spinner in place of the button's icon while v is
+// true and guards clicks from firing while loading.
+func WithLoading[V ui.BoolValue](v V) ButtonOption {
+	return buttonOption{fn: func(c *buttonConfig) {
+		c.showLoading = func(then, otherwise func()) {
+			ui.Show(v, then, otherwise)
+		}
+		c.loadingPeek = boolReaderPeek(v)
+		c.applyLoadingDisabled = func(el ui.Element) { el.Disabled(v) }
+	}}
 }
 
 // WithVariant sets the ButtonVariant of a Button or IconButton.
@@ -293,6 +328,23 @@ func variantStyle(v ButtonVariant) style.Attr {
 	}
 }
 
+func variantTextColor(v ButtonVariant) style.Color {
+	switch v {
+	case ButtonPrimary:
+		return Tokens.AccentText
+	case ButtonDanger:
+		return Tokens.DangerText
+	case ButtonDangerOutline:
+		return Tokens.Danger
+	case ButtonGhost:
+		return Tokens.TextSecondary
+	case ButtonSoftAccent:
+		return Tokens.AccentFg
+	default:
+		return Tokens.TextPrimary
+	}
+}
+
 func buttonSizeMetrics(sz ControlSize) (attr style.Attr, iconSize float32) {
 	sc := controlScaleOf(sz)
 	var padX, gap float32 = 16, 7
@@ -356,17 +408,41 @@ func Button[V ui.StringValue](label V, opts ...ButtonOption) ui.Element {
 		el.Label(label)
 	}
 	if cfg.onClick != nil {
-		el.OnClick(cfg.onClick)
+		onClick := cfg.onClick
+		if cfg.loadingPeek != nil {
+			isLoading := cfg.loadingPeek
+			el.OnClick(func() {
+				if isLoading() {
+					return
+				}
+				onClick()
+			})
+		} else {
+			el.OnClick(onClick)
+		}
+	}
+	if cfg.common.applyDisabled == nil && cfg.applyLoadingDisabled != nil {
+		cfg.applyLoadingDisabled(el)
 	}
 	cfg.common.applyTo(el, false)
 
-	el.Children(func() {
+	renderLeadingIcon := func() {
 		if cfg.iconFn != nil {
 			ui.Icon(cfg.iconFn).Style(style.Size(iconSize), style.NoShrink(true)).ContentTransition(ui.ContentTransition{
 				Animation: ui.Animation{Duration: DurFast, Ease: EaseOut},
 			})
 		} else if cfg.icon != nil {
 			Icon(cfg.icon, iconSize, style.Color{})
+		}
+	}
+
+	el.Children(func() {
+		if cfg.showLoading != nil {
+			cfg.showLoading(func() {
+				Spinner(iconSize, variantTextColor(cfg.variant))
+			}, renderLeadingIcon)
+		} else {
+			renderLeadingIcon()
 		}
 		if s, ok := any(label).(string); !ok || s != "" {
 			t := ui.Text(label).Style(style.NoWrap(true), style.MaxLines(1), style.SingleLine(true))
