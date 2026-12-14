@@ -135,6 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65 }}
         run: go tool mygo build -platform "${{ matrix.platform }}" -upload
 
   publish:

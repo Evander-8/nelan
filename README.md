@@ -17,7 +17,7 @@ nelan 将多接入点连接、分流控制、覆写导出和运行观测集中�
 - **IPv4 TCP TUN 模式**。基于 `sing-tun` 与 gVisor 用户态协议栈为已启用应用安装 IPv4 路由并转发 TCP 流量，默认 `MTU=1400`，虚拟接口前缀为 `198.18.0.1/30`。
 - **Clash 与 Mihomo 覆写生成**。在 **覆写** 页生成 YAML 覆写片段、JS 覆写脚本与 Mihomo Rule-Provider 规则集，并内置 **路由诊断** 测试任意域名、IP 或端口的命中结果。
 - **分流日志与托盘驻留**。在 **日志** 页记录系统代理、SOCKS5 与 TUN 的 `[分流]` 转发、直连与拦截结果，支持按级别和关键字筛选。关闭主窗口后，应用可驻留系统托盘运行。
-- **签名自动更新**。使用 MyGo 官方 `mygo.Updater` 执行 Ed25519 签名校验与 bsdiff 增量更新，在标题栏与 **设置** 页展示进度并在重启后生效。
+- **签名自动更新**。使用 MyGo 官方 `mygo.Updater` 执行 Ed25519 + ML-DSA-65（FIPS 204）混合后量子签名校验与 bsdiff 增量更新（混合后量子签名校验适用于通过 `mygo.Updater` 触发的应用内更新），在标题栏与 **设置** 页展示进度并在重启后生效。
 
 ## 安装
 
@@ -116,6 +116,7 @@ go test -tags e2e -v .
 | `NELAN_DISABLE_AUTO_UPDATE` | 设为 `1` 时跳过启动静默更新检查 |
 | `NELAN_SCREENSHOT_DIR` | 运行 `-tags e2e` 测试时导出窗口截图的目标目录 |
 | `MYGO_UPDATER_PRIVATE_KEY` | 发布构建时用于签名更新归档与生成增量补丁的 Ed25519 私钥 |
+| `MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65` | 发布构建时用于附加 FIPS 204 混合后量子签名的 ML-DSA-65 私钥 |
 
 ## 项目结构
 

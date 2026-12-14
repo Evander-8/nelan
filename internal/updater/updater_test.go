@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -399,4 +400,108 @@ func TestManagerConcurrentSubscribeFanOut(t *testing.T) {
 		t.Fatalf("Check failed: %v", err)
 	}
 	wg.Wait()
+}
+
+func TestManagerCheckFailsOnMissingMLDSA65Signature(t *testing.T) {
+	missingPQSigErr := errors.New("the update has no ml-dsa-65 signature as the archive of 0.2.0 for windows-amd64")
+
+	for _, tc := range []struct {
+		name   string
+		silent bool
+	}{
+		{name: "manual Check", silent: false},
+		{name: "silent CheckSilent", silent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged []string
+			mgr := NewManager(Options{
+				CurrentVersion: "0.1.0",
+				Backend: &fakeBackend{
+					enabled: true,
+					checkFn: func(context.Context) (*Release, error) {
+						return nil, missingPQSigErr
+					},
+				},
+				Logger: func(lvl, msg string) {
+					logged = append(logged, lvl+":"+msg)
+				},
+			})
+
+			var err error
+			if tc.silent {
+				err = mgr.CheckSilent(context.Background())
+			} else {
+				err = mgr.Check(context.Background())
+			}
+			if !errors.Is(err, missingPQSigErr) {
+				t.Fatalf("err=%v, want %v", err, missingPQSigErr)
+			}
+
+			st := mgr.State()
+			if st.Status != StatusError || st.LatestVersion != "" || st.Installed || st.LastCheckSilent != tc.silent {
+				t.Fatalf("unexpected state after missing ml-dsa-65 signature: %+v", st)
+			}
+			if !strings.Contains(st.Error, "ml-dsa-65") {
+				t.Fatalf("expected error message to mention ml-dsa-65, got %q", st.Error)
+			}
+			if tc.silent && len(logged) != 0 {
+				t.Fatalf("expected silent check failure not to emit WARN log, got %v", logged)
+			}
+			if !tc.silent && len(logged) == 0 {
+				t.Fatal("expected manual check failure to emit WARN log")
+			}
+		})
+	}
+}
+
+func TestManagerDownloadFailsOnInvalidMLDSA65SignatureAndPreservesRetry(t *testing.T) {
+	invalidPQSigErr := errors.New("the update is not signed with the app's ml-dsa-65 key as the archive of 0.2.0 for windows-amd64")
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+
+	mgr := NewManager(Options{
+		CurrentVersion: "0.1.0",
+		Backend: &fakeBackend{
+			enabled: true,
+			checkFn: func(context.Context) (*Release, error) {
+				return &Release{
+					Version: "0.2.0",
+					Install: func(_ context.Context, progress func(downloaded, total int64)) error {
+						progress(100, 200)
+						if failFirst.Swap(false) {
+							return invalidPQSigErr
+						}
+						progress(200, 200)
+						return nil
+					},
+				}, nil
+			},
+		},
+	})
+
+	if err := mgr.Check(context.Background()); err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+
+	err := mgr.Download(context.Background())
+	if !errors.Is(err, invalidPQSigErr) {
+		t.Fatalf("first Download err=%v, want %v", err, invalidPQSigErr)
+	}
+
+	stErr := mgr.State()
+	if stErr.Status != StatusError || stErr.LatestVersion != "0.2.0" || stErr.Installed || stErr.Progress != 0 || stErr.DownloadedBytes != 0 {
+		t.Fatalf("unexpected state after invalid ml-dsa-65 signature: %+v", stErr)
+	}
+	if !strings.Contains(stErr.Error, "ml-dsa-65") {
+		t.Fatalf("expected download error to mention ml-dsa-65, got %q", stErr.Error)
+	}
+
+	// Retry Download succeeds once a validly signed release archive is served.
+	if err := mgr.Download(context.Background()); err != nil {
+		t.Fatalf("retry Download failed: %v", err)
+	}
+	stReady := mgr.State()
+	if stReady.Status != StatusReady || stReady.LatestVersion != "0.2.0" || !stReady.Installed || stReady.Progress != 1 || stReady.Error != "" {
+		t.Fatalf("unexpected state after retry Download: %+v", stReady)
+	}
 }
