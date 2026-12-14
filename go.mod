@@ -5,13 +5,13 @@ go 1.27.4
 tool github.com/egoist/mygo/cmd/mygo
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.10
+	github.com/egoist/mygo v1.0.0-beta.13
 	github.com/metacubex/gvisor v0.0.0-20251227095601-261ec1326fe8
 	github.com/mythologyli/sing-tun v0.0.0-20260201144630-c04d9db95dc7
 	github.com/mythologyli/zju-connect v1.3.2-0.20261101145054-8576e7a16076
 	github.com/sagernet/sing v0.7.18
 	golang.org/x/net v0.59.0
-	golang.org/x/sys v0.48.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
