@@ -71,11 +71,6 @@ var (
 	})
 )
 
-// MotionReduced reports whether the window currently prefers reduced motion.
-func MotionReduced() bool {
-	return ui.Current().Preferences().ReduceMotion
-}
-
 // rectTween smoothly interpolates a ui.Rect inside a Draw callback without
 // allocating or writing reactive signals during paint.
 type rectTween struct {
@@ -167,10 +162,4 @@ func paintBreathingRing(p *ui.Painter, r ui.Rect, c style.Color, progress float3
 		H: dia,
 	}
 	p.Fill(halo, c.Alpha(alpha), dia/2)
-}
-
-// helper kept for callers wanting a quick enter/exit bundle without scale(0).
-func modalEnterExit() (style.Attr, style.Attr) {
-	return style.Enter(style.Opacity(0), style.Scale(0.96)),
-		style.Exit(style.Opacity(0), style.Scale(0.96))
 }

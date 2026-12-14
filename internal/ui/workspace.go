@@ -723,22 +723,18 @@ type filterOption struct {
 }
 
 func renderFilterPills(selected *ui.Signal[string], options []filterOption) {
-	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+	ui.RadioGroup(func() {
 		for _, opt := range options {
 			o := opt
-			isActive := func() bool { return selected.Get() == o.id }
-			ui.ButtonBase().
-				Role(ui.RoleRadio).
+			ui.RadioBase(selected, o.id).
 				Label(o.label).
 				Key(o.key).
-				Checked(isActive).
 				BaseStyle(filterPillBaseStyle).
-				OnClick(func() { selected.Set(o.id) }).
 				Children(func() {
 					ui.Text(o.label).Style(style.SingleLine(true), style.NoWrap(true))
 				})
 		}
-	})
+	}).Style(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(6), style.NoShrink(true))
 }
 
 func renderCopyButton(key, initialLabel string, disabled func() bool, getText func() (string, string)) ui.Element {
@@ -1081,7 +1077,6 @@ func (w *workspace) renderTitlebarUpdateBadge(c *ui.Context) {
 
 	badge := ui.ButtonBase().
 		Key("titlebar-update-badge").
-		Role(ui.RoleButton).
 		Label(badgeLabel).
 		Disabled(func() bool {
 			st := w.updateState.Get().Status

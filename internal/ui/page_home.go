@@ -26,62 +26,6 @@ var (
 
 const heroPortalGlowDuration = 260 * time.Millisecond
 
-// scalarTween smoothly interpolates a float32 inside a Draw callback without
-// allocating or writing reactive signals during paint.
-type scalarTween struct {
-	init     bool
-	from, to float32
-	shown    float32
-	start    time.Time
-	duration time.Duration
-	ease     ui.Easing
-}
-
-func newScalarTween(d time.Duration, ease ui.Easing) *scalarTween {
-	if ease == nil {
-		ease = kit.EaseOut
-	}
-	return &scalarTween{duration: d, ease: ease}
-}
-
-func (st *scalarTween) Step(p *ui.Painter, target float32) float32 {
-	if !st.init {
-		st.init = true
-		st.from, st.to, st.shown = target, target, target
-		return target
-	}
-	if p.ReduceMotion() || st.duration <= 0 {
-		st.from, st.to, st.shown = target, target, target
-		return target
-	}
-	now := p.Now()
-	if target != st.to {
-		// Retarget cleanly from the current interpolated intensity.
-		st.from = st.shown
-		st.to = target
-		st.start = now
-	}
-	if st.from == st.to {
-		st.shown = st.to
-		return st.shown
-	}
-	elapsed := now.Sub(st.start)
-	if elapsed >= st.duration {
-		st.from = st.to
-		st.shown = st.to
-		return st.shown
-	}
-	if elapsed <= 0 {
-		p.AnimationFrame()
-		st.shown = st.from
-		return st.shown
-	}
-	t := st.ease(float32(elapsed) / float32(st.duration))
-	st.shown = st.from + (st.to-st.from)*t
-	p.AnimationFrame()
-	return st.shown
-}
-
 // paintHeroPortalMark renders the double-archway watermark in the hero card and,
 // as glow rises from 0 to 1 when a profile is online, illuminates the mid-plane
 // portal doorway and frosted glass arch edges like resources/icon.png.
@@ -189,10 +133,12 @@ func (w *workspace) renderHomePage() {
 		).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Stretch)).Children(func() {
 				// Left Hero Status Card (Roxy Migurdia Blue gradient + translucent double-archway portal watermark).
-				heroOnline := func() bool {
-					return countOnline(w.state.Get()) > 0
-				}
-				glowTween := newScalarTween(heroPortalGlowDuration, kit.EaseOut)
+				glow := ui.AnimateTo(func() float32 {
+					if countOnline(w.state.Get()) > 0 {
+						return 1
+					}
+					return 0
+				}, ui.Animation{Duration: heroPortalGlowDuration, Ease: kit.EaseOut})
 
 				heroCard := ui.Column().Style(
 					style.Grow(1),
@@ -208,15 +154,11 @@ func (w *workspace) renderHomePage() {
 					style.Shadow(kit.CardShadow),
 					style.Overflow(style.Clip),
 				).Key("home-hero-card").Label("home-hero-card")
-				ui.Watch(heroOnline, func(_, _ bool) {
+				ui.Watch(glow.Get, func(_, _ float32) {
 					heroCard.Repaint()
 				})
 				heroCard.Draw(func(p *ui.Painter, r ui.Rect) {
-					target := float32(0)
-					if countOnline(w.state.Peek()) > 0 {
-						target = 1
-					}
-					paintHeroPortalMark(p, r, glowTween.Step(p, target))
+					paintHeroPortalMark(p, r, glow.Peek())
 				})
 				heroCard.Children(func() {
 					hasTraffic := func() bool {

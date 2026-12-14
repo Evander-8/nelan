@@ -480,7 +480,6 @@ func (w *workspace) renderSettingsPage() {
 				thanksExpanded := ui.NewSignal(false)
 
 				ui.ButtonBase().
-					Role(ui.RoleButton).
 					Key("btn-toggle-thanks").
 					Label("致谢开源项目").
 					Expanded(thanksExpanded).

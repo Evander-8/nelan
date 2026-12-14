@@ -431,7 +431,6 @@ func (w *workspace) renderAppsPage() {
 												ui.Text(firstEndpoint).Style(kit.TextMuted, style.SingleLine(true), style.MinWidth(0))
 												if len(endpoints) > 1 {
 													ui.ButtonBase().
-														Role(ui.RoleButton).
 														Key("app-expand-"+appID).
 														Label("展开 "+appName).
 														Expanded(isExpanded).

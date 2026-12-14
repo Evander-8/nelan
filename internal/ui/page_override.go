@@ -530,7 +530,6 @@ func (w *workspace) renderOverridePage() {
 							}
 							pillText := fmt.Sprintf("%s → %s ×", choice.Target.Address(), profileName)
 							ui.ButtonBase().
-								Role(ui.RoleButton).
 								Label("移除路由归属 "+choice.Target.Address()).
 								Key("choice-pill-"+choice.Target.Address()).
 								BaseStyle(choicePillStyle).
