@@ -107,6 +107,28 @@ func TestAutoReconnectDisabledMarksOfflineAndNotifies(t *testing.T) {
 	}
 }
 
+func TestRejectedRenewRequiringReloginStaysConnecting(t *testing.T) {
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+		return nil, errors.New("resume rejected")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test"}
+	if err := service.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	current := &connection{status: Connecting, cancel: cancel, resume: []byte("old-resume")}
+	service.connections[profile.ID] = current
+	service.attemptLogin(ctx, profile, current, false, true, true)
+	if status := service.State().Profiles[0].Status; status != Connecting {
+		t.Fatalf("status before fallback login = %s, want %s", status, Connecting)
+	}
+}
+
 func TestRotatedSessionFallbackToFullReloginWithSavedPassword(t *testing.T) {
 	old, relogged := &healthTestSession{}, &healthTestSession{}
 	var calls atomic.Int32

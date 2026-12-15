@@ -212,7 +212,6 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	current.prompt, current.answer = nil, nil
 	if err != nil {
 		problem := formatLoginProblem(err, renewing, autoReconnect, asked.Load())
-		current.status, current.problem = Offline, problem
 		current.passphrase = ""
 		if errors.Is(err, context.Canceled) {
 			current.resume = slices.Clone(resume)
@@ -224,9 +223,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 				}
 			}
 		}
-		if !(renewing && autoReconnect) {
-			current.cancel()
+		if renewing && autoReconnect {
+			return false, asked.Load()
 		}
+		current.status, current.problem = Offline, problem
+		current.cancel()
 		s.rebuildLocked()
 		if !renewing {
 			s.logs.Addf(LogError, "接入点「%s」登录失败：%s", profile.Name, problem)
