@@ -53,6 +53,24 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 4. 切换到 **应用** 页，核对已下发的应用列表，按需开关单个应用的分流状态。
 5. 返回 **首页** 选择流量接入方式。若使用第三方代理客户端（如 Mihomo），保持 **统一入口 (SOCKS5)** 开启，并前往 **覆写** 页复制对应配置。若需要直接接管本机流量，打开 **系统代理** 或 **TUN 模式**。
 
+## 命令行模式
+
+在桌面端保存接入点并开启 **统一入口 (SOCKS5)**。连接前从托盘退出桌面端。命令行与桌面端共用配置、系统凭据库和单实例锁，`list` 可以在任一实例运行时使用。
+
+```sh
+nelan --cli list                    # 查看接入点 ID、名称和自动登录设置
+nelan --cli connect "总部" "分部"   # 按名称或 ID 连接一个或多个接入点
+nelan --cli connect --all           # 连接全部接入点
+nelan --cli                         # 仅连接开启自动登录的接入点
+nelan --cli --help                  # 查看用法
+```
+
+从源码运行时，将 `nelan` 替换为 `go run .`。macOS 安装版可直接运行 `/Applications/nelan.app/Contents/MacOS/nelan --cli list`。Windows 安装版使用图形子系统，在 PowerShell 中用 `Start-Process -NoNewWindow -Wait -FilePath "$env:LOCALAPPDATA\Programs\nelan\nelan.exe" -ArgumentList '--cli','list'` 等待命令执行完毕。
+
+终端会显示 SOCKS5 监听地址、各接入点的登录状态和资源规则数。遇到重名时用 ID 指定接入点。需要输入密码、短信验证码、动态口令或浏览器认证回调地址时，请在交互式终端按提示输入，输入内容会隐藏。图形验证码、点选验证、系统代理和 TUN 模式请使用桌面端。
+
+按 `Ctrl+C` 断开连接并释放端口。部分接入点登录失败时，其余接入点继续运行。正常退出返回 `0`，启动失败或所有接入点离线返回 `1`，命令用法错误返回 `2`。
+
 ## 网络模式与安全约束
 
 使用网络接管功能前，需要了解以下运行约束。

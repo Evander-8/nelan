@@ -12,6 +12,7 @@ require (
 	github.com/sagernet/sing v0.7.18
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.46.0
 )
 
 require (

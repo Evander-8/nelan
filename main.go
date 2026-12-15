@@ -25,37 +25,39 @@ import (
 )
 
 func main() {
+	// zju-connect writes raw gateway errors to the standard logger.
+	log.SetOutput(io.Discard)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--cli", "cli", "-h", "--help":
+			platform.ExitClean(cliMain(os.Args[1:]))
+			return
+		}
+	}
 	if runMain() {
 		platform.ExitClean(0)
 	}
 }
 
-func runMain() bool {
-	logger := log.New(os.Stderr, "nelan: ", log.LstdFlags)
-	// zju-connect writes raw gateway errors to the standard logger.
-	log.SetOutput(io.Discard)
-	// Wait for an exiting non-elevated instance if relaunched via UAC.
-	platform.WaitForParentExit(os.Args[1:], 15*time.Second)
-
-	if !mygo.App.RequestSingleInstanceLock() {
-		return false
+func configDir() (string, error) {
+	if dir := strings.TrimSpace(os.Getenv("NELAN_CONFIG_DIR")); dir != "" {
+		return dir, nil
 	}
-
-	appDir := strings.TrimSpace(os.Getenv("NELAN_CONFIG_DIR"))
-	if appDir == "" {
-		configDir, err := os.UserConfigDir()
-		if err != nil {
-			logger.Fatal(err)
-		}
-		appDir = filepath.Join(configDir, "nelan")
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
 	}
-	mygo.App.SetPath(mygo.PathUserData, appDir)
+	return filepath.Join(dir, "nelan"), nil
+}
 
-	mygo.Theme.SetSource(mygo.ThemeSystem)
+func openService(appDir string) (*app.Service, error) {
+	secrets := store.NewSecretStore(mygo.Secrets, filepath.Join(appDir, "secrets"))
+	return app.Open(filepath.Join(appDir, "config.json"), secrets, nil)
+}
 
+func restoreNetwork(appDir string) (*platform.Proxy, *platform.Routes, []string) {
 	var settings *platform.Proxy
 	var routes *platform.Routes
-	var options workspace.NetworkOptions
 	var startupErrors []string
 
 	if platform.ProxySupported() {
@@ -72,13 +74,31 @@ func runMain() bool {
 			startupErrors = append(startupErrors, "TUN 路由恢复失败："+err.Error())
 		}
 	}
-	options.StartupError = strings.Join(startupErrors, "\n")
+	return settings, routes, startupErrors
+}
+
+func runMain() bool {
+	logger := log.New(os.Stderr, "nelan: ", log.LstdFlags)
+	// Wait for an exiting non-elevated instance if relaunched via UAC.
+	platform.WaitForParentExit(os.Args[1:], 15*time.Second)
+
+	if !mygo.App.RequestSingleInstanceLock() {
+		return false
+	}
+	appDir, err := configDir()
+	if err != nil {
+		logger.Fatal(err)
+	}
+	mygo.App.SetPath(mygo.PathUserData, appDir)
+	mygo.Theme.SetSource(mygo.ThemeSystem)
+
+	settings, routes, startupErrors := restoreNetwork(appDir)
+	options := workspace.NetworkOptions{StartupError: strings.Join(startupErrors, "\n")}
 	for _, problem := range startupErrors {
 		logger.Print(problem)
 	}
 
-	secrets := store.NewSecretStore(mygo.Secrets, filepath.Join(appDir, "secrets"))
-	service, err := app.Open(filepath.Join(appDir, "config.json"), secrets, nil)
+	service, err := openService(appDir)
 	if err != nil {
 		logger.Fatal(err)
 	}
