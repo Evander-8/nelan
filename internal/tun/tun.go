@@ -136,6 +136,9 @@ func wrapCreateError(name string, err error) error {
 		}
 		return fmt.Errorf("%w（root/sudo）才能创建 TUN 网卡 %s：%w", ErrPermission, name, err)
 	}
+	if isAddressConflictError(err) {
+		return fmt.Errorf("TUN 虚拟网卡地址 %s 已被占用（可能与其他代理/VPN 的 TUN 模式冲突），请先关闭冲突的 TUN 后重试：%w", interfacePrefix, err)
+	}
 	return fmt.Errorf("tun: create interface %s: %w", name, err)
 }
 
@@ -143,6 +146,20 @@ func isPermissionError(err error) bool {
 	return errors.Is(err, os.ErrPermission) ||
 		errors.Is(err, syscall.EPERM) ||
 		errors.Is(err, syscall.EACCES)
+}
+
+func isAddressConflictError(err error) bool {
+	if errors.Is(err, os.ErrExist) || errors.Is(err, syscall.EEXIST) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		const (
+			winErrAlreadyExists       = syscall.Errno(183)
+			winErrObjectAlreadyExists = syscall.Errno(5010)
+		)
+		return errors.Is(err, winErrObjectAlreadyExists) || errors.Is(err, winErrAlreadyExists)
+	}
+	return false
 }
 
 func checkRoutes(routes []netip.Prefix) error {

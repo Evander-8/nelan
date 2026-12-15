@@ -106,6 +106,42 @@ func TestWrapCreateErrorTranslatesPermissionErrors(t *testing.T) {
 	}
 }
 
+func TestWrapCreateErrorTranslatesAddressConflict(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "os.ErrExist", err: os.ErrExist},
+		{name: "EEXIST", err: syscall.EEXIST},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases,
+			struct {
+				name string
+				err  error
+			}{name: "Win32 ERROR_OBJECT_ALREADY_EXISTS", err: syscall.Errno(5010)},
+			struct {
+				name string
+				err  error
+			}{name: "Win32 ERROR_ALREADY_EXISTS", err: syscall.Errno(183)},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := wrapCreateError("nelan0", tc.err)
+			if errors.Is(wrapped, ErrPermission) {
+				t.Fatalf("unexpected ErrPermission for %v", wrapped)
+			}
+			if !errors.Is(wrapped, tc.err) {
+				t.Fatalf("expected wrapped error to preserve %v", tc.err)
+			}
+			if !strings.Contains(wrapped.Error(), "198.18.0.1/30") || !strings.Contains(wrapped.Error(), "已被占用") {
+				t.Fatalf("expected Chinese conflict guidance in %q", wrapped.Error())
+			}
+		})
+	}
+}
+
 // echoPipe returns a conn that echoes everything written to it.
 func echoPipe(t *testing.T) net.Conn {
 	t.Helper()
