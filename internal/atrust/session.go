@@ -57,6 +57,24 @@ type Session struct {
 	health    sessionHealth
 }
 
+type contextMessageError struct {
+	msg string
+	err error
+}
+
+func (e contextMessageError) Error() string { return e.msg }
+func (e contextMessageError) Unwrap() error { return e.err }
+
+func localizeContextError(err error, timeoutMsg, canceledMsg string) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return contextMessageError{msg: timeoutMsg, err: err}
+	}
+	if errors.Is(err, context.Canceled) {
+		return contextMessageError{msg: canceledMsg, err: err}
+	}
+	return err
+}
+
 func Connect(ctx context.Context, settings Settings, ask func(context.Context, Challenge) (Answer, error)) (*Session, error) {
 	gateway, err := url.Parse(settings.Gateway)
 	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
@@ -101,7 +119,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if err != nil {
 		_ = s.Close()
 		if loginCtx.Err() != nil {
-			return nil, loginCtx.Err()
+			return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
 		}
 		if strings.Contains(err.Error(), "auth type/login domain combination not found") {
 			return nil, errors.New("网关未提供此认证方式和认证域的组合")

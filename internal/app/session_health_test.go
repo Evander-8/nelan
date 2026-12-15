@@ -291,3 +291,114 @@ func TestMonitorSessionRespondsToSettingsIntervalWake(t *testing.T) {
 		t.Fatal("monitorSession did not exit on cancel")
 	}
 }
+
+func TestFormatLoginProblemLocalizesContextErrors(t *testing.T) {
+	tests := []struct {
+		name          string
+		err           error
+		renewing      bool
+		autoReconnect bool
+		asked         bool
+		want          string
+	}{
+		{
+			name:          "auto reconnect waiting challenge timeout",
+			err:           context.DeadlineExceeded,
+			autoReconnect: true,
+			asked:         true,
+			want:          "自动重连等待验证超时，请手动重新登录",
+		},
+		{
+			name:  "manual login waiting challenge timeout",
+			err:   context.DeadlineExceeded,
+			asked: true,
+			want:  "等待验证超时，请重新登录",
+		},
+		{
+			name:          "auto reconnect timeout without challenge",
+			err:           context.DeadlineExceeded,
+			autoReconnect: true,
+			want:          "自动重连超时，请检查网络后重新登录",
+		},
+		{
+			name: "manual login timeout",
+			err:  context.DeadlineExceeded,
+			want: "登录超时，请检查网络后重试",
+		},
+		{
+			name: "canceled",
+			err:  context.Canceled,
+			want: "登录已取消",
+		},
+		{
+			name:     "renewing overrides error",
+			err:      context.DeadlineExceeded,
+			renewing: true,
+			want:     "会话续期失败，请重新登录",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatLoginProblem(tc.err, tc.renewing, tc.autoReconnect, tc.asked)
+			if got != tc.want {
+				t.Fatalf("formatLoginProblem() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAutoReconnectChallengeTimeoutShowsChineseProblem(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := Open(filepath.Join(dir, "config.json"), nil, func(ctx context.Context, _ atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+		_, _ = ask(ctx, atrust.Challenge{Kind: "code", CodeKind: "sms"})
+		return nil, context.DeadlineExceeded
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	profile := store.Profile{
+		ID: "p1", Name: "Campus", Gateway: "https://vpn.example.org", Method: "auth/psw", Username: "alice",
+	}
+	if err := svc.SaveProfileWithPassword(profile, "pw"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, cancel := context.WithCancel(context.Background())
+	current := &connection{status: Online, session: &healthTestSession{}, cancel: cancel, passphrase: "pw"}
+	svc.connections["p1"] = current
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.replaceSession(profile, current, false)
+	}()
+
+	// Wait until the challenge prompt is active, then unblock it with a cancel-free
+	// timeout simulation by answering so connect returns context.DeadlineExceeded.
+	deadline := time.After(2 * time.Second)
+	for {
+		st := svc.State()
+		if len(st.Profiles) > 0 && st.Profiles[0].Pending != nil {
+			svc.Answer("p1", st.Profiles[0].Pending.ID, atrust.Answer{Text: ""})
+			break
+		}
+		select {
+		case <-svc.Changes():
+		case <-deadline:
+			t.Fatal("timed out waiting for auto-reconnect challenge prompt")
+		}
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceSession did not finish")
+	}
+
+	got := svc.State().Profiles[0].Problem
+	if got != "自动重连等待验证超时，请手动重新登录" {
+		t.Fatalf("problem = %q, want 中文等待验证超时提示", got)
+	}
+}

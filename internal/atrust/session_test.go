@@ -2,6 +2,7 @@ package atrust
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -253,6 +254,12 @@ func TestConnectCanceledAndNilSessionClose(t *testing.T) {
 			if res.err == nil {
 				t.Fatal("expected cancellation error")
 			}
+			if !errors.Is(res.err, context.Canceled) {
+				t.Fatalf("err = %v, want errors.Is(_, context.Canceled)", res.err)
+			}
+			if res.err.Error() != "登录已取消" {
+				t.Fatalf("err.Error() = %q, want 中文提示", res.err.Error())
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for Connect to abort")
 		}
@@ -315,6 +322,12 @@ func TestConnectCanceledAndNilSessionClose(t *testing.T) {
 			}
 			if res.err == nil {
 				t.Fatal("expected cancellation error")
+			}
+			if !errors.Is(res.err, context.Canceled) {
+				t.Fatalf("err = %v, want errors.Is(_, context.Canceled)", res.err)
+			}
+			if res.err.Error() != "登录已取消" {
+				t.Fatalf("err.Error() = %q, want 中文提示", res.err.Error())
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for Connect to abort")

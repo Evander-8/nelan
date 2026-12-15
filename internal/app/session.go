@@ -20,6 +20,32 @@ type sessionSnapshotter interface {
 	ClientData() ([]byte, error)
 }
 
+func formatLoginProblem(err error, renewing, autoReconnect, asked bool) string {
+	if renewing {
+		return "会话续期失败，请重新登录"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		switch {
+		case autoReconnect && asked:
+			return "自动重连等待验证超时，请手动重新登录"
+		case asked:
+			return "等待验证超时，请重新登录"
+		case autoReconnect:
+			return "自动重连超时，请检查网络后重新登录"
+		default:
+			return "登录超时，请检查网络后重试"
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return "登录已取消"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "连接网关超时，请检查网络后重试"
+	}
+	return err.Error()
+}
+
 func stripSessionBytes(raw []byte) []byte {
 	if len(raw) == 0 {
 		return nil
@@ -184,10 +210,8 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	defer s.mu.Unlock()
 	current.prompt, current.answer = nil, nil
 	if err != nil {
-		current.status, current.problem = Offline, err.Error()
-		if renewing {
-			current.problem = "会话续期失败，请重新登录"
-		}
+		problem := formatLoginProblem(err, renewing, autoReconnect, asked.Load())
+		current.status, current.problem = Offline, problem
 		current.passphrase = ""
 		if errors.Is(err, context.Canceled) {
 			current.resume = slices.Clone(resume)
@@ -204,7 +228,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		}
 		s.rebuildLocked()
 		if !renewing {
-			s.logs.Addf(LogError, "接入点「%s」登录失败：%v", profile.Name, err)
+			s.logs.Addf(LogError, "接入点「%s」登录失败：%s", profile.Name, problem)
 		}
 		return false, asked.Load()
 	}

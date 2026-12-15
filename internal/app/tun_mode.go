@@ -11,6 +11,14 @@ import (
 	"nelan/internal/tun"
 )
 
+type tunContextError struct {
+	msg string
+	err error
+}
+
+func (e tunContextError) Error() string { return e.msg }
+func (e tunContextError) Unwrap() error { return e.err }
+
 // Mode is the toggle surface shared by nelan's mutually exclusive network
 // modes: the system proxy and the TUN plane. Each mode refuses to start while
 // its peer is active; the loopback SOCKS5 entry point runs independently.
@@ -108,6 +116,12 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return tunContextError{msg: "启用 TUN 超时，请重试", err: err}
+		}
+		if errors.Is(err, context.Canceled) {
+			return tunContextError{msg: "已取消启用 TUN", err: err}
+		}
 		return err
 	}
 	if m.peer != nil && m.peer.Active() {

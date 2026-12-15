@@ -77,7 +77,7 @@ func DetectGateway(ctx context.Context, gateway string) ([]AuthOption, error) {
 	list, err := sess.GetAuthInfoList()
 	if err != nil {
 		if detectCtx.Err() != nil {
-			return nil, detectCtx.Err()
+			return nil, localizeContextError(detectCtx.Err(), "探测网关认证方式超时，请检查网关地址和网络连接", "已取消探测网关认证方式")
 		}
 		return nil, errors.New("无法获取网关认证方式，请检查网关地址和网络连接")
 	}
