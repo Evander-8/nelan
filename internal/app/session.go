@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"nelan/internal/atrust"
 	"nelan/internal/routing"
@@ -459,7 +460,15 @@ func (s *Service) Close() {
 	for _, session := range sessions {
 		_ = session.Close()
 	}
-	s.workers.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 func (s *Service) DialContext(ctx context.Context, network, address string) (net.Conn, error) {

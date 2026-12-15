@@ -1342,3 +1342,134 @@ func TestE2ECancelAutoLoginLiveWindow(t *testing.T) {
 		runCase(t, srv.URL, "btn-cancel-challenge")
 	})
 }
+
+func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("real window quit E2E runs on desktop platforms")
+	}
+
+	tmpDir := t.TempDir()
+	binName := "nelan-e2e-quit"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(tmpDir, binName)
+	buildCmd := exec.Command("go", "build", "-tags", "e2e", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build e2e binary: %v\n%s", err, out)
+	}
+
+	cfgDir := filepath.Join(tmpDir, "cfg")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockDir, err := os.MkdirTemp("", "mg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "a.sock")
+
+	cmd := exec.Command(binPath)
+	cmd.Env = append(os.Environ(),
+		"NELAN_CONFIG_DIR="+cfgDir,
+		"NELAN_DISABLE_AUTO_UPDATE=1",
+		"NELAN_E2E_REQUEST_QUIT=1",
+		"MYGO_AUTOMATION="+sockPath,
+	)
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start e2e binary: %v", err)
+	}
+	procDone := make(chan error, 1)
+	go func() { procDone <- cmd.Wait() }()
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+
+	client := dialAutomationSocket(t, sockPath, procDone)
+	defer client.Close()
+
+	var winID int
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		wins := client.windows(t)
+		if len(wins) > 0 {
+			winID = wins[0].ID
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for window; out=%s", outBuf.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		tr := client.tree(t, winID)
+		if treeHasKey(tr, "btn-quit-confirm") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for btn-quit-confirm; out=%s", outBuf.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Start a second instance with --wait-pid <parentPID> before confirming quit,
+	// mirroring the UAC relaunch handoff so it waits for process 1 to exit and
+	// release the single-instance lock before opening its own window.
+	sockPath2 := filepath.Join(sockDir, "b.sock")
+	cmd2 := exec.Command(binPath, "--wait-pid", strconv.Itoa(cmd.Process.Pid))
+	cmd2.Env = append(os.Environ(),
+		"NELAN_CONFIG_DIR="+cfgDir,
+		"NELAN_DISABLE_AUTO_UPDATE=1",
+		"MYGO_AUTOMATION="+sockPath2,
+	)
+	var outBuf2 bytes.Buffer
+	cmd2.Stdout = &outBuf2
+	cmd2.Stderr = &outBuf2
+	if err := cmd2.Start(); err != nil {
+		t.Fatalf("start second e2e binary: %v", err)
+	}
+	procDone2 := make(chan error, 1)
+	go func() { procDone2 <- cmd2.Wait() }()
+	defer func() {
+		if cmd2.Process != nil {
+			_ = cmd2.Process.Kill()
+		}
+	}()
+
+	client.pressKey(t, winID, "btn-quit-confirm")
+
+	select {
+	case err := <-procDone:
+		if err != nil {
+			t.Fatalf("process exited with error after clean quit: %v\nout=%s", err, outBuf.String())
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatalf("process hung for 8s after clean quit (ExitProcess deadlock); out=%s", outBuf.String())
+	}
+
+	crashLog := filepath.Join(cfgDir, "logs", "crash.log")
+	if data, err := os.ReadFile(crashLog); err == nil && len(bytes.TrimSpace(data)) > 0 {
+		t.Fatalf("clean quit produced non-empty crash.log (%d bytes):\n%s", len(data), string(data[:min(len(data), 1200)]))
+	}
+
+	client2 := dialAutomationSocket(t, sockPath2, procDone2)
+	defer client2.Close()
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if len(client2.windows(t)) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second instance did not open a window after first instance quit; out=%s", outBuf2.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

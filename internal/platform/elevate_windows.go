@@ -14,6 +14,11 @@ import (
 
 const waitPIDFlag = "--wait-pid"
 
+var (
+	user32DLL                  = windows.NewLazySystemDLL("user32.dll")
+	procAllowSetForegroundWin  = user32DLL.NewProc("AllowSetForegroundWindow")
+)
+
 // ErrElevationCanceled is returned when the user declines the Windows UAC prompt.
 var ErrElevationCanceled = errors.New("已取消管理员授权")
 
@@ -97,6 +102,9 @@ func RelaunchElevated(parentPID int) error {
 	if err != nil {
 		return err
 	}
+	// Pass foreground activation right to the elevated process before ShellExecute.
+	const asfwAny = ^uintptr(0)
+	_, _, _ = procAllowSetForegroundWin.Call(asfwAny)
 	if err := windows.ShellExecute(0, verbPtr, exePtr, paramsPtr, cwdPtr, windows.SW_SHOWNORMAL); err != nil {
 		if errors.Is(err, windows.ERROR_CANCELLED) {
 			return ErrElevationCanceled

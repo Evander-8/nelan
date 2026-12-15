@@ -25,6 +25,12 @@ import (
 )
 
 func main() {
+	if runMain() {
+		platform.ExitClean(0)
+	}
+}
+
+func runMain() bool {
 	logger := log.New(os.Stderr, "nelan: ", log.LstdFlags)
 	// zju-connect writes raw gateway errors to the standard logger.
 	log.SetOutput(io.Discard)
@@ -32,7 +38,7 @@ func main() {
 	platform.WaitForParentExit(os.Args[1:], 15*time.Second)
 
 	if !mygo.App.RequestSingleInstanceLock() {
-		return
+		return false
 	}
 
 	appDir := strings.TrimSpace(os.Getenv("NELAN_CONFIG_DIR"))
@@ -355,6 +361,7 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		logger.Print(err)
 	}
+	return true
 }
 
 func countOnlineProfiles(st app.State) int {
