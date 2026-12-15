@@ -8,9 +8,11 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
+	"syscall"
 
 	"github.com/mythologyli/sing-tun"
 	"github.com/sagernet/sing/common/logger"
@@ -28,6 +30,10 @@ const (
 	interfaceName = "nelan"
 	mtu           = 1400
 )
+
+// ErrPermission reports that the current process lacks OS privileges required
+// to create or configure the TUN interface (Administrator on Windows, root on macOS).
+var ErrPermission = errors.New("需要管理员权限")
 
 // interfacePrefix reserves addresses for the virtual interface itself.
 var interfacePrefix = netip.MustParsePrefix("198.18.0.1/30")
@@ -75,7 +81,7 @@ func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, erro
 		Logger:       logger.NOP(),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("tun: create interface %s: %w", name, err)
+		return nil, wrapCreateError(name, err)
 	}
 	if err := clearInterfaceDNS(ctx, name); err != nil {
 		return nil, errors.Join(err, rawTun.Close())
@@ -121,6 +127,22 @@ func (t *Tunnel) Close() error {
 // forwarding and IPv6 are not part of the data plane yet.
 func Supported() bool {
 	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+}
+
+func wrapCreateError(name string, err error) error {
+	if isPermissionError(err) {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("%w才能创建 TUN 网卡 %s，请以管理员身份运行 nelan：%w", ErrPermission, name, err)
+		}
+		return fmt.Errorf("%w（root/sudo）才能创建 TUN 网卡 %s：%w", ErrPermission, name, err)
+	}
+	return fmt.Errorf("tun: create interface %s: %w", name, err)
+}
+
+func isPermissionError(err error) bool {
+	return errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EACCES)
 }
 
 func checkRoutes(routes []netip.Prefix) error {

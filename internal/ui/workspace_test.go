@@ -3,9 +3,11 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/tun"
 	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
 )
@@ -44,9 +47,11 @@ func newTestWorkspace(st app.State) *workspace {
 		activePage: ui.NewSignal(PageHome),
 		state:      ui.NewSignalFunc(st, nil),
 		stats:      ui.NewSignal(st.Stats),
-		busy:       ui.NewSignal(false),
-		proxyBusy:  ui.NewSignal(false),
-		tunBusy:    ui.NewSignal(false),
+		busy:           ui.NewSignal(false),
+		proxyBusy:      ui.NewSignal(false),
+		tunBusy:        ui.NewSignal(false),
+		tunNeedElevate: ui.NewSignal(false),
+		tunElevating:   ui.NewSignal(false),
 		appsTabID:  ui.NewSignal(""),
 		appsSearch: ui.NewSignal(""),
 		appsFilter: ui.NewSignal("all"),
@@ -1022,6 +1027,70 @@ func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
 	tt.Advance(240 * time.Millisecond)
 	if tt.HasText("MyGo") {
 		t.Fatalf("expected MyGo hidden after collapse, texts=%v", tt.Texts())
+	}
+
+	assertCleanUI(t, tt)
+}
+
+func TestHomeTUNPermissionShowsElevateBannerAndRelaunches(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	tunMode := app.NewTunMode(
+		func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")} },
+		func(context.Context, string, string) (net.Conn, error) { return nil, os.ErrInvalid },
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
+			return nil, fmt.Errorf("%w才能创建 TUN 网卡 nelan0：%w", tun.ErrPermission, os.ErrPermission)
+		},
+	)
+
+	var relaunched atomic.Int32
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{
+		TUN: tunMode,
+		RelaunchAsAdmin: func() error {
+			relaunched.Add(1)
+			return nil
+		},
+	}), 1080, 700)
+
+	if tt.HasText("以管理员身份重启") {
+		t.Fatalf("did not expect elevation banner before toggling TUN, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("TUN 模式"); err != nil {
+		t.Fatalf("click TUN switch: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !tt.HasText("以管理员身份重启") {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for elevation banner, texts=%v", tt.Texts())
+		}
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Advance(240 * time.Millisecond)
+
+	if err := tt.Click("以管理员身份重启"); err != nil {
+		t.Fatalf("click relaunch as admin: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for relaunched.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for RelaunchAsAdmin callback")
+		}
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := tt.Click("关闭权限提示"); err != nil {
+		t.Fatalf("click dismiss banner: %v", err)
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.HasText("以管理员身份重启") {
+		t.Fatalf("expected elevation banner hidden after dismiss, texts=%v", tt.Texts())
 	}
 
 	assertCleanUI(t, tt)

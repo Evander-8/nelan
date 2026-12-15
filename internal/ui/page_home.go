@@ -432,6 +432,50 @@ func (w *workspace) renderHomePage() {
 				})
 			})
 
+			ui.Show(w.tunNeedElevate, func() {
+				ui.Row().Style(
+					style.Width(style.Fill),
+					style.Align(style.Center),
+					style.Gap(10),
+					style.Padding(10, 12),
+					style.Radius(10),
+					style.Background(kit.Tokens.WarningSoft),
+					style.BorderWidth(1),
+					style.BorderColor(kit.Tokens.Warning),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				).Key("home-tun-elevate-banner").Children(func() {
+					kit.Icon(kit.IconAlert, 16, kit.Tokens.Warning)
+					msg := "启用 TUN 模式需要管理员权限，请先完全退出托盘后以管理员身份运行 nelan。"
+					if w.options.RelaunchAsAdmin != nil {
+						msg = "启用 TUN 模式需要管理员权限，可一键以管理员身份重新启动 nelan。"
+					}
+					ui.Text(msg).Style(
+						style.FontSize(12),
+						style.TextColor(kit.Tokens.Warning),
+						style.Grow(1),
+						style.MinWidth(0),
+					)
+					if w.options.RelaunchAsAdmin != nil {
+						kit.Button("以管理员身份重启",
+							kit.WithVariant(kit.ButtonSoftAccent),
+							kit.WithSize(kit.SizeSM),
+							kit.WithKey("btn-tun-relaunch-admin"),
+							kit.WithLoading(w.tunElevating),
+							kit.WithOnClick(w.relaunchAsAdmin),
+						)
+					}
+					kit.IconButton(kit.IconClose, "关闭权限提示",
+						kit.WithVariant(kit.ButtonGhost),
+						kit.WithSize(kit.SizeSM),
+						kit.WithKey("btn-tun-elevate-dismiss"),
+						kit.WithOnClick(func() { w.tunNeedElevate.Set(false) }),
+					)
+				})
+			})
+
 			if w.options.StartupError != "" {
 				kit.Card(func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {

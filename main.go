@@ -28,6 +28,9 @@ func main() {
 	logger := log.New(os.Stderr, "nelan: ", log.LstdFlags)
 	// zju-connect writes raw gateway errors to the standard logger.
 	log.SetOutput(io.Discard)
+	// Wait for an exiting non-elevated instance if relaunched via UAC.
+	platform.WaitForParentExit(os.Args[1:], 15*time.Second)
+
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
@@ -115,6 +118,16 @@ func main() {
 	options.OnConfirmQuit = func() {
 		quitting.Store(true)
 		mygo.App.Quit()
+	}
+	if platform.CanElevate() && !platform.IsElevated() {
+		options.RelaunchAsAdmin = func() error {
+			if err := platform.RelaunchElevated(os.Getpid()); err != nil {
+				return err
+			}
+			quitting.Store(true)
+			mygo.App.Quit()
+			return nil
+		}
 	}
 
 	appVersion := strings.TrimSpace(mygo.App.Version())

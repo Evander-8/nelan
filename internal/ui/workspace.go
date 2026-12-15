@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,8 +17,10 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/assets"
+	"nelan/internal/platform"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/tun"
 	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
 )
@@ -226,13 +229,14 @@ func (ctrl *Controller) unbind() {
 
 // NetworkOptions configures platform/network dependencies and lifecycle callbacks.
 type NetworkOptions struct {
-	Proxy         *app.ProxyMode
-	TUN           *app.TunMode
-	SOCKS         *app.SOCKSManager
-	Updater       *updater.Manager
-	StartupError  string
-	Controller    *Controller
-	OnConfirmQuit func()
+	Proxy           *app.ProxyMode
+	TUN             *app.TunMode
+	SOCKS           *app.SOCKSManager
+	Updater         *updater.Manager
+	StartupError    string
+	Controller      *Controller
+	OnConfirmQuit   func()
+	RelaunchAsAdmin func() error
 }
 
 type workspace struct {
@@ -249,11 +253,13 @@ type workspace struct {
 	logs        *ui.Signal[[]app.LogEntry]
 	updateState *ui.Signal[updater.State]
 
-	busy      *ui.Signal[bool]
-	proxyBusy *ui.Signal[bool]
-	tunBusy   *ui.Signal[bool]
-	proxyOn   *ui.Signal[bool]
-	tunOn     *ui.Signal[bool]
+	busy           *ui.Signal[bool]
+	proxyBusy      *ui.Signal[bool]
+	tunBusy        *ui.Signal[bool]
+	proxyOn        *ui.Signal[bool]
+	tunOn          *ui.Signal[bool]
+	tunNeedElevate *ui.Signal[bool]
+	tunElevating   *ui.Signal[bool]
 
 	socksAddr    *ui.Signal[string]
 	socksEnabled *ui.Signal[bool]
@@ -347,11 +353,13 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			logs:        ui.NewSignalFunc(logEntries, nil),
 			updateState: ui.NewSignal(initialUpdate),
 
-			busy:      ui.NewSignal(false),
-			proxyBusy: ui.NewSignal(false),
-			tunBusy:   ui.NewSignal(false),
-			proxyOn:   ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
-			tunOn:     ui.NewSignal(options.TUN != nil && options.TUN.Active()),
+			busy:           ui.NewSignal(false),
+			proxyBusy:      ui.NewSignal(false),
+			tunBusy:        ui.NewSignal(false),
+			proxyOn:        ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
+			tunOn:          ui.NewSignal(options.TUN != nil && options.TUN.Active()),
+			tunNeedElevate: ui.NewSignal(false),
+			tunElevating:   ui.NewSignal(false),
 
 			socksAddr:    ui.NewSignal(socksAddr),
 			socksEnabled: ui.NewSignal(socksEnabled),
@@ -940,13 +948,42 @@ func (w *workspace) toggleTUN() {
 			w.tunOn.Set(tunActive)
 			w.tunBusy.Set(false)
 			if err != nil {
+				if enabled && (errors.Is(err, tun.ErrPermission) || errors.Is(err, os.ErrPermission)) {
+					w.tunNeedElevate.Set(true)
+				}
 				kit.ToastError(c, err.Error())
 				return
 			}
 			if enabled {
+				w.tunNeedElevate.Set(false)
 				kit.ToastSuccess(c, "TUN 模式已启用")
 			} else {
 				kit.ToastInfo(c, "TUN 模式已关闭")
+			}
+		})
+	}()
+}
+
+func (w *workspace) relaunchAsAdmin() {
+	if w.options.RelaunchAsAdmin == nil || w.tunElevating.Peek() {
+		return
+	}
+	w.tunElevating.Set(true)
+	c := ui.Current()
+	relaunch := w.options.RelaunchAsAdmin
+	go func() {
+		err := relaunch()
+		c.Post(func() {
+			if w.ctx.Err() != nil {
+				return
+			}
+			w.tunElevating.Set(false)
+			if err != nil {
+				if errors.Is(err, platform.ErrElevationCanceled) {
+					kit.ToastInfo(c, err.Error())
+					return
+				}
+				kit.ToastError(c, err.Error())
 			}
 		})
 	}()

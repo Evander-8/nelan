@@ -5,7 +5,11 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,6 +66,43 @@ func TestStartRejectsNilDial(t *testing.T) {
 	_, err := Start(context.Background(), []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}, nil)
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestWrapCreateErrorTranslatesPermissionErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "os.ErrPermission", err: os.ErrPermission},
+		{name: "EACCES", err: syscall.EACCES},
+		{name: "EPERM", err: syscall.EPERM},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, struct {
+			name string
+			err  error
+		}{name: "Win32 ERROR_ACCESS_DENIED", err: syscall.Errno(5)})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := wrapCreateError("nelan0", tc.err)
+			if !errors.Is(wrapped, ErrPermission) {
+				t.Fatalf("wrapCreateError(%v) = %v, want errors.Is(_, ErrPermission)", tc.err, wrapped)
+			}
+			if !strings.Contains(wrapped.Error(), "管理员权限") {
+				t.Fatalf("expected Chinese admin guidance in %q", wrapped.Error())
+			}
+		})
+	}
+
+	other := errors.New("adapter busy")
+	wrapped := wrapCreateError("nelan0", other)
+	if errors.Is(wrapped, ErrPermission) {
+		t.Fatalf("unexpected ErrPermission for %v", wrapped)
+	}
+	if !errors.Is(wrapped, other) || !strings.Contains(wrapped.Error(), "tun: create interface nelan0") {
+		t.Fatalf("unexpected non-permission error: %v", wrapped)
 	}
 }
 
