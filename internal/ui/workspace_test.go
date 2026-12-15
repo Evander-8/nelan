@@ -1095,3 +1095,125 @@ func TestHomeTUNPermissionShowsElevateBannerAndRelaunches(t *testing.T) {
 
 	assertCleanUI(t, tt)
 }
+
+type blockingSystemProxy struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingSystemProxy) Enable(ctx context.Context, _ string) error {
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *blockingSystemProxy) Disable(context.Context) error { return nil }
+
+type noopTestTunDevice struct{}
+
+func (noopTestTunDevice) InterfaceName() string { return "nelan0" }
+func (noopTestTunDevice) Close() error          { return nil }
+
+func TestHomeModeSwitchSpinnerAligned(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	tunStarted := make(chan struct{}, 1)
+	tunRelease := make(chan struct{})
+	tunMode := app.NewTunMode(
+		func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")} },
+		func(context.Context, string, string) (net.Conn, error) { return nil, os.ErrInvalid },
+		func(ctx context.Context, _ []netip.Prefix, _ tun.Dial) (app.TunDevice, error) {
+			select {
+			case tunStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-tunRelease:
+				return noopTestTunDevice{}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	)
+	defer tunMode.Close(context.Background())
+
+	proxySys := &blockingSystemProxy{started: make(chan struct{}, 1), release: make(chan struct{})}
+	proxyMode := app.NewProxyMode(proxySys, svc.DialHTTPContext)
+	defer proxyMode.Close(context.Background())
+
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{
+		Proxy: proxyMode,
+		TUN:   tunMode,
+	}), 1080, 700)
+	defer tt.Close()
+
+	checkCard := func(switchLabel, iconLabel string, started <-chan struct{}, release chan struct{}) {
+		t.Helper()
+		if err := tt.Click(switchLabel); err != nil {
+			t.Fatalf("click %s: %v", switchLabel, err)
+		}
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for %s Set to start", switchLabel)
+		}
+		tt.Frame()
+
+		sp, ok := tt.AccessByRole(ui.RoleProgress, "")
+		if !ok {
+			t.Fatalf("expected RoleProgress spinner while %s is busy", switchLabel)
+		}
+		sw, ok := tt.AccessByRole(ui.RoleSwitch, switchLabel)
+		if !ok {
+			t.Fatalf("missing RoleSwitch %q", switchLabel)
+		}
+		iconRect, ok := tt.Find(iconLabel)
+		if !ok {
+			t.Fatalf("missing icon tile %q", iconLabel)
+		}
+		spCenterY := sp.Bounds.Y + sp.Bounds.H/2
+		swCenterY := sw.Bounds.Y + sw.Bounds.H/2
+		iconCenterY := iconRect.Y + iconRect.H/2
+		if math.Abs(float64(spCenterY-swCenterY)) > 0.5 {
+			t.Fatalf("%s spinner centerY=%.2f not aligned with switch centerY=%.2f (spinner=%+v switch=%+v)",
+				switchLabel, spCenterY, swCenterY, sp.Bounds, sw.Bounds)
+		}
+		if math.Abs(float64(spCenterY-iconCenterY)) > 0.5 {
+			t.Fatalf("%s spinner centerY=%.2f not aligned with icon tile centerY=%.2f (spinner=%+v icon=%+v)",
+				switchLabel, spCenterY, iconCenterY, sp.Bounds, iconRect)
+		}
+		gap := sw.Bounds.X - (sp.Bounds.X + sp.Bounds.W)
+		if gap < 6 || gap > 12 {
+			t.Fatalf("%s spinner-to-switch gap=%.2f, want ~8 (spinner=%+v switch=%+v)",
+				switchLabel, gap, sp.Bounds, sw.Bounds)
+		}
+
+		close(release)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			tt.Advance(20 * time.Millisecond)
+			if _, stillBusy := tt.AccessByRole(ui.RoleProgress, ""); !stillBusy {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s spinner to clear", switchLabel)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	checkCard("TUN 模式", "home-tun-icon", tunStarted, tunRelease)
+	checkCard("系统代理", "home-proxy-icon", proxySys.started, proxySys.release)
+	assertCleanUI(t, tt)
+}

@@ -319,12 +319,7 @@ func (w *workspace) renderHomePage() {
 									return kit.ToneNeutral
 								}, homeIconTileSize).Key("home-proxy-icon").Label("home-proxy-icon")
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-										ui.Text("系统代理").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-										ui.Show(w.proxyBusy, func() {
-											kit.Spinner(13, kit.Tokens.AccentFg)
-										})
-									})
+									ui.Text("系统代理").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true))
 									ui.Text(func() string {
 										if w.options.Proxy == nil {
 											return "不支持"
@@ -339,14 +334,19 @@ func (w *workspace) renderHomePage() {
 										style.When(w.proxyOn.Get, style.TextColor(kit.Tokens.AccentFg)),
 									)
 								})
-								kit.ControlledSwitch(
-									w.proxyOn.Get,
-									func() bool { return w.options.Proxy == nil || w.proxyBusy.Get() },
-									w.toggleSystemProxy,
-									"",
-									"switch-proxy",
-									kit.WithAriaLabel("系统代理"),
-								)
+								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+									ui.Show(w.proxyBusy, func() {
+										kit.Spinner(14, kit.Tokens.AccentFg).Key("home-proxy-spinner")
+									})
+									kit.ControlledSwitch(
+										w.proxyOn.Get,
+										func() bool { return w.options.Proxy == nil || w.proxyBusy.Get() },
+										w.toggleSystemProxy,
+										"",
+										"switch-proxy",
+										kit.WithAriaLabel("系统代理"),
+									)
+								})
 							})
 						},
 							style.Grow(1),
@@ -366,12 +366,7 @@ func (w *workspace) renderHomePage() {
 									return kit.ToneNeutral
 								}, homeIconTileSize).Key("home-tun-icon").Label("home-tun-icon")
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-										ui.Text("TUN 模式").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-										ui.Show(w.tunBusy, func() {
-											kit.Spinner(13, kit.Tokens.AccentFg)
-										})
-									})
+									ui.Text("TUN 模式").Style(style.FontSize(13), style.FontWeight(style.Semibold), style.TextColor(kit.Tokens.TextPrimary), style.SingleLine(true))
 									ui.Text(func() string {
 										if w.options.TUN == nil {
 											return "不支持"
@@ -386,14 +381,19 @@ func (w *workspace) renderHomePage() {
 										style.When(w.tunOn.Get, style.TextColor(kit.Tokens.AccentFg)),
 									)
 								})
-								kit.ControlledSwitch(
-									w.tunOn.Get,
-									func() bool { return w.options.TUN == nil || w.tunBusy.Get() },
-									w.toggleTUN,
-									"",
-									"switch-tun",
-									kit.WithAriaLabel("TUN 模式"),
-								)
+								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+									ui.Show(w.tunBusy, func() {
+										kit.Spinner(14, kit.Tokens.AccentFg).Key("home-tun-spinner")
+									})
+									kit.ControlledSwitch(
+										w.tunOn.Get,
+										func() bool { return w.options.TUN == nil || w.tunBusy.Get() },
+										w.toggleTUN,
+										"",
+										"switch-tun",
+										kit.WithAriaLabel("TUN 模式"),
+									)
+								})
 							})
 						},
 							style.Grow(1),
