@@ -780,15 +780,11 @@ func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
 	waitUntil(t, tt, "backend disabled app-alpha", func() bool {
 		return service.State().Profiles[0].Disabled["app-alpha"]
 	})
-	for range 5 {
-		if !switchChecked(tt, "多端点门户") {
-			break
-		}
-		tt.Frame()
-	}
-	if switchChecked(tt, "多端点门户") {
-		t.Fatal("点击后多端点门户开关状态未变为关闭")
-	}
+	// 开关状态经 service 变更通道异步传回 UI 线程，慢速 runner 上 5 帧预算不够，
+	// 改为轮询等待翻转；行重建丢失动画仍由后续 Animating 断言把关。
+	waitUntil(t, tt, "点击后多端点门户开关状态变为关闭", func() bool {
+		return !switchChecked(tt, "多端点门户")
+	})
 
 	tt.Advance(60 * time.Millisecond)
 	if !tt.Animating() {
@@ -2038,6 +2034,11 @@ func TestOverridePageAndRouteTester(t *testing.T) {
 	waitUntil(t, tt, "choice pinned and route matched", func() bool {
 		return tt.HasText("已命中") && tt.HasText("shared.corp.example.com:443 → 研发网 ×")
 	})
+
+	// 成功提示 toast 自动消失需 4 秒且可能遮挡胶囊，胶囊入场折叠过渡也未完成；
+	// 先按虚拟时钟推过 toast 生命周期并等过渡动画结束，再点击。
+	tt.Advance(4200 * time.Millisecond)
+	waitUntil(t, tt, "过渡动画结束", func() bool { return !tt.Animating() })
 
 	// Delete saved choice via pill
 	if err := tt.Click("移除路由归属 shared.corp.example.com:443"); err != nil {
