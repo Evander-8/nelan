@@ -170,31 +170,6 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 	if method == "" {
 		method = "auth/psw"
 	}
-	// 仅通知模式下，短信验证码登录的重连会主动触发网关 sendSms 发送短信，
-	// 因此跳过自动重新登录，仅通知用户手动重连（会话续期不发送短信，仍会尝试）。
-	if method == "auth/smsCheckCode" && s.config.Settings.IsAutoReconnectSmsNotifyOnly() {
-		next := &connection{
-			status:    Offline,
-			problem:   "连接已断开，重连需要短信验证码，请手动重新登录",
-			resources: current.resources,
-			resume:    preservedResume,
-		}
-		s.connections[profile.ID] = next
-		s.rebuildLocked()
-		s.mu.Unlock()
-		if oldSession != nil {
-			_ = oldSession.Close()
-		}
-		s.logs.Addf(LogWarn, "接入点「%s」已跳过自动重连：仅通知模式不自动发送短信验证码", profile.Name)
-		s.notify(NotifyEvent{
-			ProfileID:   profile.ID,
-			ProfileName: profile.Name,
-			Title:       "nelan 需要重新登录",
-			Body:        fmt.Sprintf("接入点「%s」连接已断开，重连需要短信验证码，请手动重新登录。", profile.Name),
-			NeedsAuth:   true,
-		})
-		return
-	}
 	if method == "auth/psw" && savedPassphrase == "" {
 		next := &connection{
 			status:    Offline,

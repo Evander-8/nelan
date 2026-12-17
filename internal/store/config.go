@@ -25,9 +25,7 @@ type Settings struct {
 	SOCKSEnabled               *bool  `json:"socks_enabled,omitempty"`
 	HealthCheckIntervalSeconds int    `json:"health_check_interval_seconds,omitempty"`
 	AutoReconnect              *bool  `json:"auto_reconnect,omitempty"`
-	// AutoReconnectSmsNotifyOnly 开启后，短信验证码登录的接入点在自动重连时不再主动
-	// 触发网关发送短信验证码，仅发送系统通知提醒手动重新登录。
-	AutoReconnectSmsNotifyOnly *bool `json:"auto_reconnect_sms_notify_only,omitempty"`
+	NotifyOnDisconnect         *bool  `json:"notify_on_disconnect,omitempty"`
 }
 
 func BoolPtr(v bool) *bool { return &v }
@@ -39,7 +37,7 @@ func DefaultSettings() Settings {
 		SOCKSEnabled:               BoolPtr(true),
 		HealthCheckIntervalSeconds: DefaultHealthCheckIntervalSeconds,
 		AutoReconnect:              BoolPtr(true),
-		AutoReconnectSmsNotifyOnly: BoolPtr(false),
+		NotifyOnDisconnect:         BoolPtr(true),
 	}
 }
 
@@ -56,7 +54,7 @@ func NormalizeSettings(s Settings) Settings {
 		s.HealthCheckIntervalSeconds = DefaultHealthCheckIntervalSeconds
 	}
 	s.AutoReconnect = BoolPtr(s.IsAutoReconnect())
-	s.AutoReconnectSmsNotifyOnly = BoolPtr(s.IsAutoReconnectSmsNotifyOnly())
+	s.NotifyOnDisconnect = BoolPtr(s.IsNotifyOnDisconnect())
 	return s
 }
 
@@ -68,8 +66,8 @@ func (s Settings) IsAutoReconnect() bool {
 	return s.AutoReconnect == nil || *s.AutoReconnect
 }
 
-func (s Settings) IsAutoReconnectSmsNotifyOnly() bool {
-	return s.AutoReconnectSmsNotifyOnly != nil && *s.AutoReconnectSmsNotifyOnly
+func (s Settings) IsNotifyOnDisconnect() bool {
+	return s.NotifyOnDisconnect == nil || *s.NotifyOnDisconnect
 }
 
 type Profile struct {

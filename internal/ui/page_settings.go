@@ -108,7 +108,7 @@ func settingsEqual(a, b store.Settings) bool {
 		a.IsSOCKSEnabled() == b.IsSOCKSEnabled() &&
 		a.HealthCheckIntervalSeconds == b.HealthCheckIntervalSeconds &&
 		a.IsAutoReconnect() == b.IsAutoReconnect() &&
-		a.IsAutoReconnectSmsNotifyOnly() == b.IsAutoReconnectSmsNotifyOnly()
+		a.IsNotifyOnDisconnect() == b.IsNotifyOnDisconnect()
 }
 
 func socksSettingsChanged(a, b store.Settings) bool {
@@ -126,7 +126,7 @@ func (w *workspace) renderSettingsPage() {
 	socksEnabled := ui.NewSignal(committed.IsSOCKSEnabled())
 	healthInterval := ui.NewSignal(strconv.Itoa(committed.HealthCheckIntervalSeconds))
 	autoReconnect := ui.NewSignal(committed.IsAutoReconnect())
-	autoReconnectSmsNotifyOnly := ui.NewSignal(committed.IsAutoReconnectSmsNotifyOnly())
+	notifyOnDisconnect := ui.NewSignal(committed.IsNotifyOnDisconnect())
 
 	listenAddrErr := ui.NewSignal("")
 	socksPortErr := ui.NewSignal("")
@@ -167,7 +167,7 @@ func (w *workspace) renderSettingsPage() {
 
 		next.SOCKSEnabled = store.BoolPtr(socksEnabled.Peek())
 		next.AutoReconnect = store.BoolPtr(autoReconnect.Peek())
-		next.AutoReconnectSmsNotifyOnly = store.BoolPtr(autoReconnectSmsNotifyOnly.Peek())
+		next.NotifyOnDisconnect = store.BoolPtr(notifyOnDisconnect.Peek())
 
 		if settingsEqual(next, committed) {
 			return
@@ -234,17 +234,17 @@ func (w *workspace) renderSettingsPage() {
 	})
 
 	type discreteSettings struct {
-		socksEnabled               bool
-		autoReconnect              bool
-		autoReconnectSmsNotifyOnly bool
+		socksEnabled       bool
+		autoReconnect      bool
+		notifyOnDisconnect bool
 	}
 
 	discreteMounted := false
 	ui.Watch(func() discreteSettings {
 		return discreteSettings{
-			socksEnabled:               socksEnabled.Get(),
-			autoReconnect:              autoReconnect.Get(),
-			autoReconnectSmsNotifyOnly: autoReconnectSmsNotifyOnly.Get(),
+			socksEnabled:       socksEnabled.Get(),
+			autoReconnect:      autoReconnect.Get(),
+			notifyOnDisconnect: notifyOnDisconnect.Get(),
 		}
 	}, func(_, _ discreteSettings) {
 		if !discreteMounted {
@@ -416,7 +416,7 @@ func (w *workspace) renderSettingsPage() {
 
 				renderSettingRow(
 					"连接断开时自动重连",
-					"检测到断开时自动尝试重新登录，需要验证时将发送系统通知提醒",
+					"检测到断开时自动尝试重新登录",
 					nil,
 					func() {
 						kit.Switch(autoReconnect, "",
@@ -429,13 +429,13 @@ func (w *workspace) renderSettingsPage() {
 				ui.Divider()
 
 				renderSettingRow(
-					"短信验证接入点重连时仅通知",
-					"短信验证码登录的接入点断开后，不自动触发发送短信验证码，仅发送系统通知提醒手动重连",
+					"连接断开时发送通知",
+					"检测到连接断开或需要重新验证时发送系统通知",
 					nil,
 					func() {
-						kit.Switch(autoReconnectSmsNotifyOnly, "",
-							kit.WithKey("switch-auto-reconnect-sms-notify-only"),
-							kit.WithAriaLabel("短信验证接入点重连时仅通知"),
+						kit.Switch(notifyOnDisconnect, "",
+							kit.WithKey("switch-notify-on-disconnect"),
+							kit.WithAriaLabel("连接断开时发送通知"),
 						)
 					},
 				)

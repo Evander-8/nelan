@@ -1129,20 +1129,20 @@ func TestSettingsPageSOCKSManagerAndAbout(t *testing.T) {
 		t.Fatalf("关闭自动重连后应立即持久化：%+v", saved)
 	}
 
-	// Toggle SMS notify-only switch -> persists immediately
-	if err := tt.Click("短信验证接入点重连时仅通知"); err != nil {
+	// Toggle disconnect notification OFF -> persists immediately and independently
+	if err := tt.Click("连接断开时发送通知"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if saved := service.Settings(); !saved.IsAutoReconnectSmsNotifyOnly() {
-		t.Fatalf("开启短信重连仅通知后应立即持久化：%+v", saved)
+	if saved := service.Settings(); saved.IsNotifyOnDisconnect() {
+		t.Fatalf("关闭断开通知后应立即持久化：%+v", saved)
 	}
-	if err := tt.Click("短信验证接入点重连时仅通知"); err != nil {
+	if err := tt.Click("连接断开时发送通知"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if saved := service.Settings(); saved.IsAutoReconnectSmsNotifyOnly() {
-		t.Fatalf("关闭短信重连仅通知后应立即持久化：%+v", saved)
+	if saved := service.Settings(); !saved.IsNotifyOnDisconnect() || saved.IsAutoReconnect() {
+		t.Fatalf("重新开启断开通知后应立即持久化且不影响自动重连开关：%+v", saved)
 	}
 
 	// Invalid port shows inline error without clobbering previously saved valid port

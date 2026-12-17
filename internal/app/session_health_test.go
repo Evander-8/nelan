@@ -246,21 +246,17 @@ func TestAutoReconnectMissingPasswordNotifiesNeedsAuth(t *testing.T) {
 	}
 }
 
-func TestAutoReconnectSmsNotifyOnlySkipsSmsLogin(t *testing.T) {
+func TestDisconnectNotifyDisabledStaysSilent(t *testing.T) {
 	old := &healthTestSession{}
-	var loginCalls atomic.Int32
-	connector := func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
-		loginCalls.Add(1)
-		return nil, errors.New("仅通知模式不应触发重新登录")
-	}
-	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, connector)
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer service.Close()
 
 	settings := service.Settings()
-	settings.AutoReconnectSmsNotifyOnly = store.BoolPtr(true)
+	settings.AutoReconnect = store.BoolPtr(false)
+	settings.NotifyOnDisconnect = store.BoolPtr(false)
 	if err := service.UpdateSettings(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +264,7 @@ func TestAutoReconnectSmsNotifyOnlySkipsSmsLogin(t *testing.T) {
 	events := make(chan NotifyEvent, 2)
 	service.SetNotifier(func(ev NotifyEvent) { events <- ev })
 
-	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test", Method: "auth/smsCheckCode", Phone: "13800000000"}
+	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test"}
 	if err := service.SaveProfile(profile); err != nil {
 		t.Fatal(err)
 	}
@@ -278,57 +274,13 @@ func TestAutoReconnectSmsNotifyOnlySkipsSmsLogin(t *testing.T) {
 
 	service.replaceSession(profile, current, false)
 
-	if loginCalls.Load() != 0 {
-		t.Fatalf("仅通知模式不应主动重新登录（会触发短信发送），calls=%d", loginCalls.Load())
-	}
-	state := service.State()
-	if state.Profiles[0].Status != Offline || !strings.Contains(state.Profiles[0].Problem, "手动重新登录") || !old.closed {
-		t.Fatalf("unexpected state: %+v", state.Profiles[0])
+	if service.State().Profiles[0].Status != Offline {
+		t.Fatalf("expected Offline, got %+v", service.State().Profiles[0])
 	}
 	select {
 	case ev := <-events:
-		if ev.ProfileID != "a" || !ev.NeedsAuth {
-			t.Fatalf("unexpected notify event: %+v", ev)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected NeedsAuth notification")
-	}
-}
-
-func TestAutoReconnectSmsNotifyOnlyStillRenewsRotatedSession(t *testing.T) {
-	old, refreshed := &healthTestSession{}, &healthTestSession{}
-	var calls atomic.Int32
-	connector := func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
-		if calls.Add(1) != 1 || !settings.ResumeOnly {
-			return nil, errors.New("仅通知模式下续期仍应尝试且不发送短信")
-		}
-		return refreshed, nil
-	}
-	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, connector)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer service.Close()
-
-	settings := service.Settings()
-	settings.AutoReconnectSmsNotifyOnly = store.BoolPtr(true)
-	if err := service.UpdateSettings(settings); err != nil {
-		t.Fatal(err)
-	}
-
-	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test", Method: "auth/smsCheckCode", Phone: "13800000000"}
-	if err := service.SaveProfile(profile); err != nil {
-		t.Fatal(err)
-	}
-	_, cancel := context.WithCancel(context.Background())
-	current := &connection{status: Online, session: old, cancel: cancel, resume: []byte("rotated")}
-	service.connections["a"] = current
-
-	service.replaceSession(profile, current, true)
-
-	state := service.State()
-	if state.Profiles[0].Status != Online || service.connections["a"].session != refreshed {
-		t.Fatalf("expected renewed session, state=%+v", state.Profiles[0])
+		t.Fatalf("关闭断开通知后不应发送通知：%+v", ev)
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 
