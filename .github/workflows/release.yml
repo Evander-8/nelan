@@ -69,8 +69,17 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then
               EXTRA_ARGS+=(--prerelease)
             fi
+            VERSION="${TAG#v}"
+            NOTES_FILE=$(mktemp)
+            python3 -c 'import pathlib, re, sys; ver, out = sys.argv[1], sys.argv[2]; text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8"); m = re.search(rf"^##\s+{re.escape(ver)}\s*$\n(.*?)(?=^##\s+|\Z)", text, re.M | re.S); m and m.group(1).strip() and pathlib.Path(out).write_text(m.group(1).strip() + "\n", encoding="utf-8")' "$VERSION" "$NOTES_FILE"
+            if [ -s "$NOTES_FILE" ]; then
+              EXTRA_ARGS+=(--notes-file "$NOTES_FILE")
+            else
+              EXTRA_ARGS+=(--generate-notes)
+            fi
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --draft --verify-tag --title "$TAG" --generate-notes "${EXTRA_ARGS[@]}"
+              --draft --verify-tag --title "$TAG" "${EXTRA_ARGS[@]}"
+            rm -f "$NOTES_FILE"
           fi
 
   test:

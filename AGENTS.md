@@ -5,6 +5,7 @@
 - **MyGo 开发与原生适配**：涉及到 MyGo 框架的开发、维护或原生能力适配时，必须使用 `$mygo-maintenance` 和 `$mygo-native-modules` 技能。
 - **E2E 与截图验证**：可以使用 MyGo `plugins/automation`（`-tags e2e`）实现自动化测试与真实窗口截图验证。
 - **及时提交**：每次完成改动并通过验证后，立即创建清晰的 git commit。
+- **发版与 Release 更新日志**：发版时除更新 `mygo.json` 与 `CHANGELOG.md` 并推送 `v*` 标签外，必须在对应的 GitHub Release 正文中写入当前版本的更新日志（优先由 `.github/workflows/release.yml` 从 `CHANGELOG.md` 自动提取，必要时通过 `gh release edit <tag>` 补充或同步）。
 
 ## 构建、检查与 E2E 自动化
 
