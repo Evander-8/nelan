@@ -1129,6 +1129,22 @@ func TestSettingsPageSOCKSManagerAndAbout(t *testing.T) {
 		t.Fatalf("关闭自动重连后应立即持久化：%+v", saved)
 	}
 
+	// Toggle SMS notify-only switch -> persists immediately
+	if err := tt.Click("短信验证接入点重连时仅通知"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if saved := service.Settings(); !saved.IsAutoReconnectSmsNotifyOnly() {
+		t.Fatalf("开启短信重连仅通知后应立即持久化：%+v", saved)
+	}
+	if err := tt.Click("短信验证接入点重连时仅通知"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if saved := service.Settings(); saved.IsAutoReconnectSmsNotifyOnly() {
+		t.Fatalf("关闭短信重连仅通知后应立即持久化：%+v", saved)
+	}
+
 	// Invalid port shows inline error without clobbering previously saved valid port
 	if err := tt.Click("统一入口端口"); err != nil {
 		t.Fatal(err)

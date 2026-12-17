@@ -223,9 +223,10 @@ func (s *Service) UpdateSettings(next store.Settings) error {
 	}
 	close(s.settingsWake)
 	s.settingsWake = make(chan struct{})
-	s.logs.Addf(LogInfo, "已更新设置：SOCKS5=%t (%s:%d)，健康检查=%ds，自动重连=%t",
+	s.logs.Addf(LogInfo, "已更新设置：SOCKS5=%t (%s:%d)，健康检查=%ds，自动重连=%t，短信重连仅通知=%t",
 		validated.IsSOCKSEnabled(), validated.ListenAddress, validated.SOCKSPort,
-		validated.HealthCheckIntervalSeconds, validated.IsAutoReconnect())
+		validated.HealthCheckIntervalSeconds, validated.IsAutoReconnect(),
+		validated.IsAutoReconnectSmsNotifyOnly())
 	return nil
 }
 
@@ -254,6 +255,7 @@ func validateAndNormalizeSettings(next store.Settings) (store.Settings, error) {
 		SOCKSEnabled:               store.BoolPtr(next.IsSOCKSEnabled()),
 		HealthCheckIntervalSeconds: next.HealthCheckIntervalSeconds,
 		AutoReconnect:              store.BoolPtr(next.IsAutoReconnect()),
+		AutoReconnectSmsNotifyOnly: store.BoolPtr(next.IsAutoReconnectSmsNotifyOnly()),
 	}, nil
 }
 

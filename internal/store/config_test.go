@@ -18,7 +18,7 @@ func TestLoadMissingConfigReturnsDefaults(t *testing.T) {
 	}
 	s := cfg.Settings
 	if s.ListenAddress != "127.0.0.1" || s.SOCKSPort != 1080 || !s.IsSOCKSEnabled() ||
-		s.HealthCheckIntervalSeconds != 60 || !s.IsAutoReconnect() {
+		s.HealthCheckIntervalSeconds != 60 || !s.IsAutoReconnect() || s.IsAutoReconnectSmsNotifyOnly() {
 		t.Fatalf("unexpected default settings: %+v", s)
 	}
 }
@@ -94,6 +94,7 @@ func TestSaveAndLoadPreservesSettingsAndAutoLogin(t *testing.T) {
 			SOCKSEnabled:               store.BoolPtr(false),
 			HealthCheckIntervalSeconds: 120,
 			AutoReconnect:              store.BoolPtr(false),
+			AutoReconnectSmsNotifyOnly: store.BoolPtr(true),
 		},
 	}
 	if err := store.Save(path, want); err != nil {
@@ -108,7 +109,7 @@ func TestSaveAndLoadPreservesSettingsAndAutoLogin(t *testing.T) {
 	}
 	if got.Settings.ListenAddress != "::1" || got.Settings.SOCKSPort != 2080 ||
 		got.Settings.IsSOCKSEnabled() || got.Settings.HealthCheckIntervalSeconds != 120 ||
-		got.Settings.IsAutoReconnect() {
+		got.Settings.IsAutoReconnect() || !got.Settings.IsAutoReconnectSmsNotifyOnly() {
 		t.Fatalf("settings mismatch: %+v", got.Settings)
 	}
 }
