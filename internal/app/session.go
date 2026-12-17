@@ -551,6 +551,9 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network
 	conn, err := current.session.DialContext(atrust.WithDisabledApps(ctx, disabled), target.Network, target.Address())
 	if err != nil {
 		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, err)
+		if errors.Is(err, atrust.ErrSessionExpired) {
+			s.handleSessionExpired(id, current)
+		}
 		return nil, err
 	}
 

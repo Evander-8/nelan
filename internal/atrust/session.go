@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mythologyli/zju-connect/client"
@@ -49,12 +50,14 @@ type resource struct {
 }
 
 type Session struct {
-	client    *atrust.Client
-	underlay  *underlay.Dialer
-	resources []resource
-	hosts     map[string][]net.IP
-	resolver  *net.Resolver
-	health    sessionHealth
+	client       *atrust.Client
+	underlay     *underlay.Dialer
+	dialUnderlay func(context.Context, string, string) (net.Conn, error)
+	zeroRTT      bool
+	resources    []resource
+	hosts        map[string][]net.IP
+	resolver     *net.Resolver
+	health       sessionHealth
 }
 
 type contextMessageError struct {
@@ -108,7 +111,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
 	}
 	c := atrust.NewClient(atrust.ClientOptions{UnderlayDialer: transport})
-	s := &Session{client: c, underlay: transport}
+	s := &Session{client: c, underlay: transport, dialUnderlay: transport.DialContext}
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
@@ -139,9 +142,18 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 				if ip == nil {
 					continue
 				}
-				conn, err := c.DialTCP(resolve.WithIgnoreTCPPrefL3(ctx), &net.TCPAddr{IP: ip, Port: 53})
+				addr := &net.TCPAddr{IP: ip, Port: 53}
+				sel, ok := s.matchTCPIPResource(addr, true)
+				if !ok {
+					continue
+				}
+				conn, err := s.dialTCPTunnel(resolve.WithIgnoreTCPPrefL3(ctx), sel, "", addr)
 				if err == nil {
 					return conn, nil
+				}
+				if errors.Is(err, ErrSessionExpired) {
+					markDNSExpired(ctx)
+					return nil, err
 				}
 			}
 			return nil, errors.New("接入点的 DNS 服务器无法通过 TCP 隧道访问")
@@ -154,6 +166,9 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if err := json.Unmarshal(data, &s.health.data); err != nil {
 		_ = s.Close()
 		return nil, errors.New("无法读取网关会话数据")
+	}
+	if info, parseErr := auth.ParseServerVersionInfo(s.health.data.ServerVersionInfo); parseErr == nil {
+		s.zeroRTT = info.TCPTunnelZeroRTT()
 	}
 	if names := fetchAppNames(ctx, gateway.Host, transport.DialContext, c.SID, s.health.data); len(names) > 0 {
 		applyAppNames(s.resources, names)
@@ -419,14 +434,28 @@ func WithDisabledApps(ctx context.Context, disabled map[string]bool) context.Con
 	return context.WithValue(ctx, disabledAppsKey{}, disabled)
 }
 
+type dnsExpiredKey struct{}
+
+func markDNSExpired(ctx context.Context) {
+	if flag, ok := ctx.Value(dnsExpiredKey{}).(*atomic.Bool); ok && flag != nil {
+		flag.Store(true)
+	}
+}
+
 func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (net.Conn, error) {
 	ip := net.ParseIP(target.Host)
+	domain := ""
 	if r.Domain != "" {
-		ctx = context.WithValue(ctx, resolve.ContextKeyResolveHost, target.Host)
+		domain = target.Host
 		if addresses := s.hosts[target.Host]; len(addresses) != 0 {
 			ip = addresses[0]
 		} else if !r.selector.AddrPretend && s.resolver != nil {
-			addresses, _ := s.resolver.LookupIP(ctx, "ip", target.Host+".")
+			var dnsExpired atomic.Bool
+			lookupCtx := context.WithValue(ctx, dnsExpiredKey{}, &dnsExpired)
+			addresses, _ := s.resolver.LookupIP(lookupCtx, "ip", target.Host+".")
+			if dnsExpired.Load() {
+				return nil, ErrSessionExpired
+			}
 			if len(addresses) != 0 {
 				ip = addresses[0]
 			}
@@ -435,9 +464,11 @@ func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (
 			return nil, errors.New("接入点无法解析目标域名")
 		}
 	}
-	ctx = context.WithValue(ctx, resolve.ContextKeyDomainResource, r.selector)
-	conn, err := s.client.DialTCP(ctx, &net.TCPAddr{IP: ip, Port: int(target.Port)})
+	conn, err := s.dialTCPTunnel(ctx, r.selector, domain, &net.TCPAddr{IP: ip, Port: int(target.Port)})
 	if err != nil {
+		if errors.Is(err, ErrSessionExpired) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("接入点无法连接目标 %s", target.Address())
 	}
 	return conn, nil

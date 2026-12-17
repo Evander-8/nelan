@@ -46,6 +46,12 @@ func (h *sessionHealth) clientData() ([]byte, error) {
 	return json.Marshal(h.data)
 }
 
+func (h *sessionHealth) currentSID() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sid
+}
+
 func (h *sessionHealth) check(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

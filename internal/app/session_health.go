@@ -215,7 +215,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 		return
 	}
 	s.mu.Lock()
-	active := !s.closed && s.connections[profile.ID] == reloginConn && reloginCtx.Err() == nil
+	active := !s.closed && s.connections[profile.ID] == reloginConn
 	if active && reloginConn.problem == "" {
 		reloginConn.problem = "连接已断开，需要手动重新登录"
 		s.signalLocked()
@@ -231,4 +231,23 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 			NeedsAuth:   true,
 		})
 	}
+}
+
+func (s *Service) handleSessionExpired(id string, current *connection) {
+	s.mu.Lock()
+	if s.closed || s.connections[id] != current || current.expiring {
+		s.mu.Unlock()
+		return
+	}
+	index := s.profileIndex(id)
+	if index < 0 {
+		s.mu.Unlock()
+		return
+	}
+	current.expiring = true
+	profile := s.config.Profiles[index]
+	s.workers.Go(func() {
+		s.replaceSession(profile, current, false)
+	})
+	s.mu.Unlock()
 }

@@ -82,6 +82,7 @@ type connection struct {
 	answer     chan atrust.Answer
 	resume     []byte
 	passphrase string
+	expiring   bool
 }
 
 type Service struct {

@@ -319,11 +319,13 @@ func runMain() bool {
 			}()
 		}
 
-		sendNotification := func(title, body string, onClick func()) {
+		sendNotification := func(id, title, body string, onClick func()) {
 			if !mygo.NotificationsSupported() {
+				service.Log(app.LogWarn, "当前环境不支持系统通知，已跳过通知发送")
 				return
 			}
 			n := mygo.NewNotification(mygo.NotificationOptions{
+				ID:    id,
 				Title: title,
 				Body:  body,
 				Image: assets.WindowIconPNG,
@@ -333,11 +335,16 @@ func runMain() bool {
 			}
 			if err := n.Show(); err != nil {
 				logger.Printf("发送系统通知失败：%v", err)
+				service.Logf(app.LogWarn, "发送系统通知失败：%v", err)
 			}
 		}
 
 		service.SetNotifier(func(ev app.NotifyEvent) {
-			sendNotification(ev.Title, ev.Body, func() {
+			id := ""
+			if ev.ProfileID != "" {
+				id = "nelan-disconnect-" + ev.ProfileID
+			}
+			sendNotification(id, ev.Title, ev.Body, func() {
 				showMainWindow()
 				if ev.NeedsAuth {
 					ctrl.FocusProfileChallenge(ev.ProfileID)
@@ -349,7 +356,7 @@ func runMain() bool {
 			msg := fmt.Sprintf("更新 v%s 首次启动异常，已自动回退到当前版本。", rolledBack)
 			logger.Print(msg)
 			service.Log(app.LogWarn, msg)
-			sendNotification("nelan 更新已回退", msg, showMainWindow)
+			sendNotification("nelan-update-rollback", "nelan 更新已回退", msg, showMainWindow)
 		}
 
 		service.StartAutoLogin()

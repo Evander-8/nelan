@@ -440,3 +440,160 @@ func TestAutoReconnectChallengeTimeoutShowsChineseProblem(t *testing.T) {
 		t.Fatalf("problem = %q, want 中文等待验证超时提示", got)
 	}
 }
+
+func TestAutoReconnectFailureWithoutChallengeNotifiesAndLogs(t *testing.T) {
+	old := &healthTestSession{}
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+		return nil, errors.New("网关拒绝自动登录")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	events := make(chan NotifyEvent, 2)
+	service.SetNotifier(func(ev NotifyEvent) { events <- ev })
+
+	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test", Method: "auth/psw", Username: "u"}
+	if err := service.SaveProfileWithPassword(profile, "saved-pw"); err != nil {
+		t.Fatal(err)
+	}
+	_, cancel := context.WithCancel(context.Background())
+	current := &connection{status: Online, session: old, cancel: cancel, passphrase: "saved-pw"}
+	service.connections["a"] = current
+
+	service.replaceSession(profile, current, false)
+
+	state := service.State()
+	if state.Profiles[0].Status != Offline || !old.closed {
+		t.Fatalf("expected Offline and closed old session, got %+v", state.Profiles[0])
+	}
+	select {
+	case ev := <-events:
+		if !ev.NeedsAuth || ev.ProfileID != "a" || ev.Title != "nelan 需要重新登录" {
+			t.Fatalf("unexpected notify event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected notification when auto-reconnect fails without challenge")
+	}
+
+	foundLog := false
+	for _, entry := range service.Logs().Entries() {
+		if strings.Contains(entry.Message, "自动重连失败，需要手动重新登录") {
+			foundLog = true
+			break
+		}
+	}
+	if !foundLog {
+		t.Fatal("expected auto-reconnect failure warning log")
+	}
+}
+
+func TestAutoReconnectCanceledByDisconnectDoesNotNotify(t *testing.T) {
+	old := &healthTestSession{}
+	started := make(chan struct{})
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(ctx context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	events := make(chan NotifyEvent, 2)
+	service.SetNotifier(func(ev NotifyEvent) { events <- ev })
+
+	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test", Method: "auth/psw", Username: "u"}
+	if err := service.SaveProfileWithPassword(profile, "saved-pw"); err != nil {
+		t.Fatal(err)
+	}
+	_, cancel := context.WithCancel(context.Background())
+	current := &connection{status: Online, session: old, cancel: cancel, passphrase: "saved-pw"}
+	service.connections["a"] = current
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.replaceSession(profile, current, false)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto-reconnect did not start")
+	}
+	if err := service.Disconnect("a", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceSession did not finish after Disconnect")
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("manual Disconnect should suppress failure notification, got %+v", ev)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+type expiredDialSession struct {
+	closed atomic.Bool
+	res    []routing.Resource
+}
+
+func (s *expiredDialSession) Resources() []routing.Resource { return s.res }
+func (s *expiredDialSession) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, atrust.ErrSessionExpired
+}
+func (s *expiredDialSession) Close() error { s.closed.Store(true); return nil }
+
+func TestDialSessionExpiredTriggersImmediateDisconnectAndNotify(t *testing.T) {
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	settings := service.Settings()
+	settings.AutoReconnect = store.BoolPtr(false)
+	if err := service.UpdateSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan NotifyEvent, 2)
+	service.SetNotifier(func(ev NotifyEvent) { events <- ev })
+
+	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test"}
+	if err := service.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	sess := &expiredDialSession{
+		res: []routing.Resource{{AppID: "app1", Domain: "intranet.example.edu", FirstPort: 443, LastPort: 443, Protocol: "tcp"}},
+	}
+	_, cancel := context.WithCancel(context.Background())
+	service.mu.Lock()
+	service.connections["a"] = &connection{status: Online, session: sess, resources: sess.res, cancel: cancel}
+	service.rebuildLocked()
+	service.mu.Unlock()
+
+	_, dialErr := service.DialSOCKSContext(context.Background(), "tcp", "intranet.example.edu:443")
+	if !errors.Is(dialErr, atrust.ErrSessionExpired) {
+		t.Fatalf("DialSOCKSContext err = %v, want ErrSessionExpired", dialErr)
+	}
+
+	select {
+	case ev := <-events:
+		if ev.ProfileID != "a" || ev.Title != "nelan 连接已断开" {
+			t.Fatalf("unexpected notify event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected immediate disconnect notification after ErrSessionExpired dial")
+	}
+
+	if st := service.State().Profiles[0]; st.Status != Offline || !sess.closed.Load() {
+		t.Fatalf("expected Offline and closed session, got %+v (closed=%v)", st, sess.closed.Load())
+	}
+}
