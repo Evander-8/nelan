@@ -1347,6 +1347,7 @@ func TestForcedPasswordChangeChallengeModal(t *testing.T) {
 			Kind:                  "password-change",
 			CodeKind:              "expired",
 			Message:               "EasyConnect 网关要求先修改密码：密码已过期",
+			URL:                   "https://ec.example.edu",
 			PolicyHint:            "网关要求密码长度至少 8 位",
 			CanSkipPasswordChange: true,
 			ShowNewUsername:       true,
@@ -1382,7 +1383,7 @@ func TestForcedPasswordChangeChallengeModal(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !tt.HasText("暂不修改") || !tt.HasText("修改并继续") || !tt.HasText("新账号名") {
+	if !tt.HasText("暂不修改") || !tt.HasText("修改并继续") || !tt.HasText("新账号名") || !tt.HasText("打开网关门户") {
 		t.Fatalf("missing expected password-change controls, texts=%v", tt.Texts())
 	}
 

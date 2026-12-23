@@ -223,7 +223,7 @@ func (w *workspace) renderChallengeModal() {
 				}
 
 				if ch.Kind == "password-change" {
-					w.renderPasswordChangeStep(id, prompt, ch, waitingNext, errMsg, cancelChallenge)
+					w.renderPasswordChangeStep(c, id, prompt, ch, waitingNext, errMsg, cancelChallenge)
 					return
 				}
 
@@ -520,6 +520,7 @@ func (w *workspace) renderCodeChallengeStep(
 }
 
 func (w *workspace) renderPasswordChangeStep(
+	c *ui.Context,
 	profileID string,
 	prompt app.Prompt,
 	ch vpn.Challenge,
@@ -534,6 +535,19 @@ func (w *workspace) renderPasswordChangeStep(
 
 	if strings.TrimSpace(ch.PolicyHint) != "" {
 		ui.Text(ch.PolicyHint).Style(kit.TextCaption, style.TextColor(kit.Tokens.TextMuted))
+	}
+	if strings.TrimSpace(ch.URL) != "" {
+		portalURL := strings.TrimSpace(ch.URL)
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			kit.Button("打开网关门户",
+				kit.WithVariant(kit.ButtonSoftAccent),
+				kit.WithSize(kit.SizeSM),
+				kit.WithIcon(kit.IconExternalLink),
+				kit.WithKey("btn-open-pwd-portal"),
+				kit.WithOnClick(func() { c.OpenURL(portalURL) }),
+			)
+			ui.Text("也可在浏览器登录后修改").Style(kit.TextCaption)
+		})
 	}
 
 	submit := func() {

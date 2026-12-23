@@ -442,7 +442,7 @@ func TestEasyConnectPerinfoPolicyExtraction(t *testing.T) {
 		t.Fatalf("unexpected extraction: code=%d url=%q required=%v", code, rawURL, required)
 	}
 	msg := formatEasyConnectPWPMessage(code, "", rawURL)
-	if !strings.Contains(msg, "密码已过期") || !strings.Contains(msg, "首次登录需修改初始密码") || !strings.Contains(msg, "pwp_errorcode=306") {
+	if !strings.Contains(msg, "密码已过期") || !strings.Contains(msg, "首次登录需修改初始密码") || !strings.Contains(msg, "pwp_errorcode=306") || strings.Contains(msg, "perinfo.csp") {
 		t.Fatalf("unexpected formatted PWP message: %q", msg)
 	}
 
@@ -524,7 +524,7 @@ func TestEasyConnectForcedPasswordChangeAndRetry(t *testing.T) {
 				}
 				return Answer{NewPassword: "short"}, nil
 			}
-			if !strings.Contains(ch.Message, "长度未达最小要求") || !strings.Contains(ch.Message, "需包含数字") {
+			if !strings.Contains(ch.Message, "至少 10 位") || !strings.Contains(ch.Message, "需包含数字") {
 				t.Errorf("expected PswMask guidance on retry, got %q", ch.Message)
 			}
 			return Answer{NewPassword: "StrongPass123!"}, nil
@@ -592,40 +592,52 @@ func TestEasyConnectChangePasswordNonStandardResponses(t *testing.T) {
 	var body atomic.Value
 	var contentType atomic.Value
 	var gotTypeParam atomic.Value
+	var gotReferer atomic.Value
 	body.Store(`<ChangePwd><ErrorCode>1</ErrorCode><Result>1</Result></ChangePwd>`)
 	contentType.Store("text/xml; charset=utf-8")
 
 	srv, serverHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
 		gotTypeParam.Store(r.URL.Query().Get("type"))
+		gotReferer.Store(r.Header.Get("Referer"))
 		w.Header().Set("Content-Type", contentType.Load().(string))
 		fmt.Fprint(w, body.Load().(string))
 	})
 	a := &easyConnectAuthenticator{server: serverHost, httpClient: srv.Client()}
+	policy := ecPerinfoPolicy{ErrorCode: "1", CSRFRandCode: "csrf", MinLen: 8}
 
-	// Non-<Auth> root element XML succeeds and sends type=cs.
-	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err != nil {
+	// Non-<Auth> root element XML succeeds and sends Referer without type=cs.
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err != nil {
 		t.Fatalf("expected non-<Auth> XML success, got %v", err)
 	}
-	if gotTypeParam.Load().(string) != "cs" {
-		t.Fatalf("expected type=cs query param, got %q", gotTypeParam.Load().(string))
+	if gotTypeParam.Load().(string) != "" {
+		t.Fatalf("expected empty type query param, got %q", gotTypeParam.Load().(string))
+	}
+	if !strings.HasSuffix(gotReferer.Load().(string), "/por/perinfo.csp") {
+		t.Fatalf("expected perinfo Referer, got %q", gotReferer.Load().(string))
 	}
 
 	// Non-UTF-8 XML declaration with PswMask still extracts policy message.
 	body.Store(`<?xml version="1.0" encoding="gb2312"?><Response><ErrorCode>1</ErrorCode><Result>0</Result><PswMask>512</PswMask></Response>`)
-	if err := a.submitPasswordChange(context.Background(), "old", "old", "csrf"); err == nil || !strings.Contains(err.Error(), "不能与旧密码相同") {
+	if err := a.submitPasswordChange(context.Background(), "old", "old", policy); err == nil || !strings.Contains(err.Error(), "不能与旧密码相同") {
 		t.Fatalf("expected PswMask 512 error, got %v", err)
+	}
+
+	// Official changepwd.csp error codes translate to Chinese.
+	body.Store(`<Auth><ErrorCode>20239</ErrorCode></Auth>`)
+	if err := a.submitPasswordChange(context.Background(), "bad", "new", policy); err == nil || !strings.Contains(err.Error(), "当前密码不正确") {
+		t.Fatalf("expected 20239 translation, got %v", err)
 	}
 
 	// HTML JS alert failure surfaces sanitized alert text.
 	contentType.Store("text/html; charset=utf-8")
 	body.Store(`<html><script>alert("原密码错误");</script></html>`)
-	if err := a.submitPasswordChange(context.Background(), "bad", "new", "csrf"); err == nil || !strings.Contains(err.Error(), "原密码错误") {
+	if err := a.submitPasswordChange(context.Background(), "bad", "new", policy); err == nil || !strings.Contains(err.Error(), "原密码错误") {
 		t.Fatalf("expected alert failure message, got %v", err)
 	}
 
 	// HTML page with title surfaces diagnostic path/content-type/title without raw tags.
 	body.Store(`<html><head><title>Portal Error</title></head><body>TWFID=secret123</body></html>`)
-	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err == nil ||
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err == nil ||
 		!strings.Contains(err.Error(), "/por/changepwd.csp") ||
 		!strings.Contains(err.Error(), "title=Portal Error") ||
 		strings.Contains(err.Error(), "secret123") {
@@ -635,31 +647,51 @@ func TestEasyConnectChangePasswordNonStandardResponses(t *testing.T) {
 	// XML attributes on arbitrary root tag succeed.
 	contentType.Store("text/plain")
 	body.Store(`<ChangePwd ErrorCode="1" Result="1"/>`)
-	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err != nil {
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err != nil {
 		t.Fatalf("expected attribute-based XML success, got %v", err)
 	}
 
 	// JSON response succeeds and surfaces PswMask.
 	body.Store(`{"ErrorCode":1,"Result":0,"PswMask":64}`)
-	if err := a.submitPasswordChange(context.Background(), "old", "weak", "csrf"); err == nil || !strings.Contains(err.Error(), "需包含数字") {
+	if err := a.submitPasswordChange(context.Background(), "old", "weak", policy); err == nil || !strings.Contains(err.Error(), "需包含数字") {
 		t.Fatalf("expected JSON PswMask error, got %v", err)
 	}
 
-	// Empty text/plain response includes len=0 diagnostic and wraps errECUnparsedResponse without English prefix.
+	// Empty text/plain response includes len=0 and perinfo/csrf state without English prefix.
 	body.Store(``)
-	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err == nil ||
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err == nil ||
 		!errors.Is(err, errECUnparsedResponse) ||
 		!strings.Contains(err.Error(), "len=0") ||
+		!strings.Contains(err.Error(), "perinfo_code=1") ||
+		!strings.Contains(err.Error(), "csrf=present") ||
 		strings.Contains(err.Error(), "unparsed gateway response") {
 		t.Fatalf("unexpected empty response error: %v", err)
 	}
 
 	// Unknown XML tags surface safe tag names and redacted text without leaking secrets.
 	body.Store(`<Custom><TwfID>secret-twf</TwfID><Info>denied</Info></Custom>`)
-	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err == nil ||
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err == nil ||
 		!strings.Contains(err.Error(), "tags=custom,twfid,info") ||
 		!strings.Contains(err.Error(), "text=denied") ||
 		strings.Contains(err.Error(), "secret-twf") {
 		t.Fatalf("unexpected unknown XML error: %v", err)
+	}
+}
+
+func TestEasyConnectPerinfoErrorAndPolicyHint(t *testing.T) {
+	srv, serverHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<Auth><Message><![CDATA[unexpected user service]]></Message><ErrorCode>20026</ErrorCode></Auth>`)
+	})
+	a := &easyConnectAuthenticator{server: serverHost, httpClient: srv.Client()}
+	if _, err := a.fetchPerinfoPolicy(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "unexpected user service") ||
+		!strings.Contains(err.Error(), "20026") {
+		t.Fatalf("expected perinfo 20026 error, got %v", err)
+	}
+
+	policy := parseECPerinfo([]byte(`<Auth><ErrorCode>1</ErrorCode><ALL_ENABLE_PWP>737</ALL_ENABLE_PWP><MINLEN>8</MINLEN><CSRF_RAND_CODE>tok</CSRF_RAND_CODE></Auth>`))
+	hint := policy.hint()
+	if !strings.Contains(hint, "至少 8 位") || !strings.Contains(hint, "需包含数字") || !strings.Contains(hint, "需包含字母") || !strings.Contains(hint, "不能与旧密码相同") {
+		t.Fatalf("unexpected policy hint: %q", hint)
 	}
 }
