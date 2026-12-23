@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
+	"nelan/internal/vpn"
 )
 
 func (w *workspace) renderProfileModal() {
@@ -54,6 +55,15 @@ func (w *workspace) renderProfileModal() {
 		}
 		autoLogin := ui.NewSignal(profile.AutoLogin)
 		remember := ui.NewSignal(profile.Remember)
+		socksEnabled := ui.NewSignal(profile.SOCKSEnabled)
+		initialPort := profile.SOCKSPort
+		if initialPort <= 0 {
+			initialPort = w.service.ProfileSOCKSPortSuggestion(profile.ID)
+		}
+		if initialPort <= 0 {
+			initialPort = app.DefaultProfileSOCKSPort
+		}
+		socksPort := ui.NewSignal(strconv.Itoa(initialPort))
 
 		isEasyConnect := func() bool {
 			return protocolIDFor(protocolLabel.Get()) == store.ProtocolEasyConnect
@@ -145,20 +155,33 @@ func (w *workspace) renderProfileModal() {
 			}
 			errMsg.Set("")
 			proto := protocolIDFor(protocolLabel.Peek())
+			socksOn := socksEnabled.Peek()
+			rawPort := strings.TrimSpace(socksPort.Peek())
+			if rawPort == "" {
+				errMsg.Set("请输入独立 SOCKS5 端口")
+				return
+			}
+			dedicatedPort, parseErr := strconv.Atoi(rawPort)
+			if parseErr != nil || dedicatedPort < 1 || dedicatedPort > 65535 {
+				errMsg.Set("独立 SOCKS5 端口必须是 1 到 65535 之间的整数")
+				return
+			}
 			next := store.Profile{
-				ID:          profile.ID,
-				Name:        name.Peek(),
-				Protocol:    proto,
-				Gateway:     gateway.Peek(),
-				Method:      methodIDFor(methodLabel.Peek()),
-				Username:    username.Peek(),
-				Domain:      domain.Peek(),
-				Phone:       phone.Peek(),
-				HIDMAC:      hidMAC.Peek(),
-				HIDHostname: hidHostname.Peek(),
-				HIDRegister: hidRegister.Peek(),
-				Remember:    remember.Peek(),
-				AutoLogin:   autoLogin.Peek(),
+				ID:           profile.ID,
+				Name:         name.Peek(),
+				Protocol:     proto,
+				Gateway:      gateway.Peek(),
+				Method:       methodIDFor(methodLabel.Peek()),
+				Username:     username.Peek(),
+				Domain:       domain.Peek(),
+				Phone:        phone.Peek(),
+				HIDMAC:       hidMAC.Peek(),
+				HIDHostname:  hidHostname.Peek(),
+				HIDRegister:  hidRegister.Peek(),
+				Remember:     remember.Peek(),
+				AutoLogin:    autoLogin.Peek(),
+				SOCKSEnabled: socksOn,
+				SOCKSPort:    dedicatedPort,
 			}
 			pw := password.Peek()
 			if proto == store.ProtocolEasyConnect {
@@ -189,7 +212,11 @@ func (w *workspace) renderProfileModal() {
 					if w.appsTabID.Peek() == "" {
 						w.appsTabID.Set(next.ID)
 					}
-					kit.ToastSuccess(c, "接入点已保存")
+					if applyErr := w.applySOCKSSettings(w.service.Settings()); applyErr != nil {
+						kit.ToastWarning(c, "接入点已保存，但独立 SOCKS5 监听失败："+applyErr.Error())
+					} else {
+						kit.ToastSuccess(c, "接入点已保存")
+					}
 				})
 			}()
 		}
@@ -200,7 +227,7 @@ func (w *workspace) renderProfileModal() {
 		}
 
 		panel.Key("modal-profile").Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true), style.PaddingRight(16)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 					kit.Icon(kit.IconServer, 18, kit.Tokens.AccentFg)
 					ui.Text(title).Style(kit.TextTitle)
@@ -213,7 +240,7 @@ func (w *workspace) renderProfileModal() {
 			})
 
 			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.PaddingRight(2), style.PaddingBottom(4)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.PaddingRight(16), style.PaddingBottom(4)).Children(func() {
 					// Name + Protocol row
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(10)).Children(func() {
 						ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
@@ -509,6 +536,22 @@ func (w *workspace) renderProfileModal() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(18), style.Wrap(true), style.PaddingTop(2)).Children(func() {
 						kit.Checkbox(autoLogin, "应用启动时自动登录", "field-profile-autologin")
 						kit.Checkbox(remember, "记住登录信息", "field-profile-remember")
+						kit.Checkbox(socksEnabled, "启用独立 SOCKS5 端口", "field-profile-socks-enabled")
+					})
+
+					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						ui.Text("独立 SOCKS5 端口").Style(
+							style.FontSize(12.5),
+							style.FontWeight(style.Medium),
+							style.TextColor(kit.Tokens.TextSecondary),
+						)
+						kit.TextField(socksPort,
+							kit.WithPlaceholder("端口"),
+							kit.WithKey("field-profile-socks-port"),
+							kit.WithAriaLabel("独立 SOCKS5 端口"),
+							kit.WithDisabled(func() bool { return !socksEnabled.Get() }),
+							kit.WithFullWidth(),
+						)
 					})
 				})
 			})
@@ -518,13 +561,14 @@ func (w *workspace) renderProfileModal() {
 					kit.TextCaption,
 					style.TextColor(kit.Tokens.Danger),
 					style.NoShrink(true),
+					style.PaddingRight(16),
 					kit.CollapseTransition,
 					style.Enter(style.Collapse(true), style.Opacity(0)),
 					style.Exit(style.Collapse(true), style.Opacity(0)),
 				)
 			})
 
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.NoShrink(true), style.PaddingRight(16)).Children(func() {
 				if !draft.IsNew {
 					isProfileActive := func() bool {
 						p := lookup(w.state.Get(), profile.ID)
@@ -601,7 +645,7 @@ func (w *workspace) renderProfileModal() {
 				})
 			})
 		})
-	}, kit.WithModalTitle("接入点设置"), kit.WithModalStyle(style.Padding(20), style.Gap(12)))
+	}, kit.WithModalTitle("接入点设置"), kit.WithModalStyle(style.Padding(20, 4, 20, 20), style.Gap(12)))
 }
 
 func formatDetectedOption(opt vpn.AuthOption) string {
@@ -643,7 +687,11 @@ func (w *workspace) renderDeleteProfileModal() {
 						id := target.ID
 						w.deleteTarget.Set(nil)
 						w.run(func() error { return w.service.DeleteProfile(id) }, func() {
-							kit.ToastInfo(c, "已删除接入点")
+							if applyErr := w.applySOCKSSettings(w.service.Settings()); applyErr != nil {
+								kit.ToastWarning(c, "已删除接入点，但独立 SOCKS5 监听更新失败："+applyErr.Error())
+							} else {
+								kit.ToastInfo(c, "已删除接入点")
+							}
 						})
 					}),
 				)

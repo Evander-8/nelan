@@ -143,7 +143,7 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 				break
 			}
 		}
-		result.Message = fmt.Sprintf("匹配到 %d 个在线接入点（路由冲突），请选择归属接入点", len(conflict.Candidates))
+		result.Message = fmt.Sprintf("匹配到 %d 个在线接入点（路由冲突），请选择归属接入点，或改用接入点独立 SOCKS5 端口", len(conflict.Candidates))
 		return result
 	}
 

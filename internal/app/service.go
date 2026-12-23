@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type Secrets interface {
@@ -88,29 +88,29 @@ type connection struct {
 }
 
 type Service struct {
-	mu           sync.Mutex
-	path         string
-	config       store.Config
-	secrets      Secrets
-	connect         Connector
-	detect          GatewayDetector
-	changePassword  PasswordChanger
-	notifier        func(NotifyEvent)
-	logs         *LogStore
-	changed      chan struct{}
-	subscribers  map[chan struct{}]struct{}
-	settingsWake chan struct{}
-	connections  map[string]*connection
-	routes       *routing.Snapshot
-	conflict     *routing.Conflict
-	flows        map[*flow]struct{}
-	activeFlows  atomic.Int64
-	totalConns   atomic.Int64
-	rxBytes      atomic.Int64
-	txBytes      atomic.Int64
-	nextPrompt   uint64
-	workers      sync.WaitGroup
-	closed       bool
+	mu             sync.Mutex
+	path           string
+	config         store.Config
+	secrets        Secrets
+	connect        Connector
+	detect         GatewayDetector
+	changePassword PasswordChanger
+	notifier       func(NotifyEvent)
+	logs           *LogStore
+	changed        chan struct{}
+	subscribers    map[chan struct{}]struct{}
+	settingsWake   chan struct{}
+	connections    map[string]*connection
+	routes         *routing.Snapshot
+	conflict       *routing.Conflict
+	flows          map[*flow]struct{}
+	activeFlows    atomic.Int64
+	totalConns     atomic.Int64
+	rxBytes        atomic.Int64
+	txBytes        atomic.Int64
+	nextPrompt     uint64
+	workers        sync.WaitGroup
+	closed         bool
 }
 
 func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
@@ -128,18 +128,18 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		}
 	}
 	s := &Service{
-		path:         path,
-		config:       config,
-		secrets:      secrets,
+		path:           path,
+		config:         config,
+		secrets:        secrets,
 		connect:        connect,
 		detect:         vpn.DetectGateway,
 		changePassword: vpn.ChangePassword,
 		logs:           NewLogStore(defaultLogCapacity),
-		changed:      make(chan struct{}, 1),
-		subscribers:  make(map[chan struct{}]struct{}),
-		settingsWake: make(chan struct{}),
-		connections:  make(map[string]*connection),
-		flows:        make(map[*flow]struct{}),
+		changed:        make(chan struct{}, 1),
+		subscribers:    make(map[chan struct{}]struct{}),
+		settingsWake:   make(chan struct{}),
+		connections:    make(map[string]*connection),
+		flows:          make(map[*flow]struct{}),
 	}
 	s.rebuildLocked()
 	return s, nil
@@ -231,6 +231,9 @@ func (s *Service) UpdateSettings(next store.Settings) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return net.ErrClosed
+	}
+	if err := validateUnifiedSOCKSPort(s.config.Profiles, validated.SOCKSPort); err != nil {
+		return err
 	}
 	cfg := s.config
 	cfg.Settings = validated
@@ -421,9 +424,23 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 	if s.closed {
 		return net.ErrClosed
 	}
+	unifiedPort := store.NormalizeSettings(s.config.Settings).SOCKSPort
+	index := s.profileIndex(profile.ID)
+	if profile.SOCKSPort == 0 {
+		if index >= 0 {
+			resolved := ResolveProfileSOCKSPorts(s.config.Profiles, unifiedPort)
+			if index < len(resolved) {
+				profile.SOCKSPort = resolved[index].Port
+			}
+		} else {
+			profile.SOCKSPort = SuggestProfileSOCKSPort(s.config.Profiles, unifiedPort)
+		}
+	}
+	if err := validateProfileSOCKSPort(s.config.Profiles, profile.ID, unifiedPort, profile.SOCKSPort); err != nil {
+		return err
+	}
 	next := s.config
 	next.Profiles = slices.Clone(next.Profiles)
-	index := s.profileIndex(profile.ID)
 	isNew := index < 0
 	if isNew {
 		profile.Disabled = nil
@@ -726,6 +743,13 @@ func (s *Service) rebuildLocked() {
 		}
 	}
 	for flow := range s.flows {
+		if flow.pinned {
+			if !s.pinnedFlowValidLocked(flow) {
+				delete(s.flows, flow)
+				_ = flow.Conn.Close()
+			}
+			continue
+		}
 		id, err := s.routes.Select(flow.target)
 		if err != nil || id != flow.profileID {
 			delete(s.flows, flow)
@@ -734,4 +758,21 @@ func (s *Service) rebuildLocked() {
 	}
 	s.activeFlows.Store(int64(len(s.flows)))
 	s.signalLocked()
+}
+
+func (s *Service) pinnedFlowValidLocked(flow *flow) bool {
+	index := s.profileIndex(flow.profileID)
+	if index < 0 {
+		return false
+	}
+	profile := s.config.Profiles[index]
+	if !profile.SOCKSEnabled {
+		return false
+	}
+	current := s.connections[flow.profileID]
+	if current == nil || current.status != Online || current.session == nil {
+		return false
+	}
+	_, disabled, matched := findMatchingResource(current.resources, profile.Disabled, flow.target)
+	return matched && !disabled
 }

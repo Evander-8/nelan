@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"strconv"
@@ -277,11 +278,12 @@ type workspace struct {
 	socksAddr    *ui.Signal[string]
 	socksEnabled *ui.Signal[bool]
 	socksErr     *ui.Signal[string]
+	profileSOCKS *ui.Signal[map[string]app.ProfileSOCKSStatus]
 
-	appsTabID           *ui.Signal[string]
-	appsSearch          *ui.Signal[string]
-	appsFilter          *ui.Signal[string]
-	appsSearchEl        ui.Element
+	appsTabID            *ui.Signal[string]
+	appsSearch           *ui.Signal[string]
+	appsFilter           *ui.Signal[string]
+	appsSearchEl         ui.Element
 	form                 *ui.Signal[*profileModalState]
 	deleteTarget         *ui.Signal[*store.Profile]
 	loginPasswordTarget  *ui.Signal[string]
@@ -354,6 +356,12 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			socksEnabled = options.SOCKS.Enabled()
 			socksErr = options.SOCKS.Error()
 		}
+		initialProfileSOCKS := map[string]app.ProfileSOCKSStatus{}
+		if options.SOCKS != nil {
+			initialProfileSOCKS = options.SOCKS.Profiles()
+		} else {
+			initialProfileSOCKS = fallbackProfileSOCKS(service)
+		}
 
 		w := &workspace{
 			service: service,
@@ -378,10 +386,11 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			socksAddr:    ui.NewSignal(socksAddr),
 			socksEnabled: ui.NewSignal(socksEnabled),
 			socksErr:     ui.NewSignal(socksErr),
+			profileSOCKS: ui.NewSignalFunc(initialProfileSOCKS, maps.Equal),
 
-			appsTabID:           ui.NewSignal(initialTab),
-			appsSearch:          ui.NewSignal(""),
-			appsFilter:          ui.NewSignal("all"),
+			appsTabID:            ui.NewSignal(initialTab),
+			appsSearch:           ui.NewSignal(""),
+			appsFilter:           ui.NewSignal("all"),
 			form:                 ui.NewSignal[*profileModalState](nil),
 			deleteTarget:         ui.NewSignal[*store.Profile](nil),
 			loginPasswordTarget:  ui.NewSignal(""),
@@ -1022,6 +1031,7 @@ func (w *workspace) applySOCKSSettings(next store.Settings) error {
 		w.socksAddr.Set(w.options.SOCKS.Address())
 		w.socksEnabled.Set(w.options.SOCKS.Enabled())
 		w.socksErr.Set(w.options.SOCKS.Error())
+		w.profileSOCKS.Set(w.options.SOCKS.Profiles())
 		return err
 	}
 	if next.IsSOCKSEnabled() {
@@ -1033,7 +1043,23 @@ func (w *workspace) applySOCKSSettings(next store.Settings) error {
 		w.socksEnabled.Set(false)
 		w.socksErr.Set("")
 	}
+	w.profileSOCKS.Set(fallbackProfileSOCKS(w.service))
 	return nil
+}
+
+func fallbackProfileSOCKS(service *app.Service) map[string]app.ProfileSOCKSStatus {
+	settings := service.Settings()
+	configs := service.ProfileSOCKSConfigs(settings.SOCKSPort)
+	out := make(map[string]app.ProfileSOCKSStatus)
+	for _, cfg := range configs {
+		if !cfg.Enabled || cfg.Port < 1 {
+			continue
+		}
+		out[cfg.ProfileID] = app.ProfileSOCKSStatus{
+			Address: net.JoinHostPort(settings.ListenAddress, strconv.Itoa(cfg.Port)),
+		}
+	}
+	return out
 }
 
 func lookup(state app.State, id string) app.ProfileState {

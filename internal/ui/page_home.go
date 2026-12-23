@@ -483,13 +483,13 @@ func (w *workspace) renderHomePage() {
 						ui.Text(w.options.StartupError).Style(kit.TextCaption, style.TextColor(kit.Tokens.Warning), style.Grow(1), style.MinWidth(0))
 					})
 				},
-			style.Background(kit.Tokens.WarningSoft),
-			style.BorderColor(kit.Tokens.Warning),
-			style.NoShrink(true),
-			kit.CollapseTransition,
-			style.Enter(style.Collapse(true), style.Opacity(0)),
-			style.Exit(style.Collapse(true), style.Opacity(0)),
-		)
+					style.Background(kit.Tokens.WarningSoft),
+					style.BorderColor(kit.Tokens.Warning),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				)
 			}
 
 			w.renderConflictBanner()
@@ -609,7 +609,7 @@ func (w *workspace) renderConflictBanner() {
 				kit.Icon(kit.IconAlert, 18, kit.Tokens.Warning)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Text("检测到路由归属冲突").Style(kit.TextSection)
-					ui.Text("目标 "+conflict.Target.Address()+" 匹配多个在线接入点，请选择归属：").Style(kit.TextCaption)
+					ui.Text("目标 " + conflict.Target.Address() + " 匹配多个在线接入点，请选择归属（也可启用接入点独立 SOCKS5 端口以同时访问）：").Style(kit.TextCaption)
 				})
 				ui.Row().Style(style.Gap(8), style.NoShrink(true)).Children(func() {
 					for _, cid := range formatConflictCandidates(w.state.Peek(), conflict) {
@@ -692,7 +692,7 @@ func (w *workspace) renderProfileCard(id string) {
 						return p.Status == app.Online && countUniqueApps(p.Resources) > 0
 					}, func() {
 						ui.ButtonBase().
-							Key("btn-profile-apps-" + id).
+							Key("btn-profile-apps-"+id).
 							Label(func() string {
 								return fmt.Sprintf("查看 %d 个应用", countUniqueApps(profile().Resources))
 							}).
@@ -734,6 +734,45 @@ func (w *workspace) renderProfileCard(id string) {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 					ui.Text(func() string { return profile().Gateway }).Style(kit.TextMuted, style.MaxWidth(style.Fill))
 					ui.Text(func() string { return formatMethodSummary(profile().Profile) }).Style(kit.TextMuted, style.MaxWidth(style.Fill))
+				})
+
+				ui.Show(func() bool { return profile().SOCKSEnabled }, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+						kit.Badge("独立 SOCKS5", kit.ToneAccent)
+						ui.Text(func() string {
+							status := w.profileSOCKS.Get()[id]
+							if status.Error != "" {
+								return "监听失败：" + status.Error
+							}
+							if status.Address == "" {
+								return "等待监听"
+							}
+							return "socks5://" + status.Address
+						}).Style(
+							style.FontSize(12),
+							style.TextColor(kit.Tokens.TextMuted),
+							style.FontFeatures("tnum"),
+							style.MaxWidth(style.Fill),
+							style.When(func() bool {
+								return w.profileSOCKS.Get()[id].Error != ""
+							}, style.TextColor(kit.Tokens.Danger)),
+						)
+						renderCopyButton(
+							"btn-copy-profile-socks-"+id,
+							"复制",
+							func() bool {
+								status := w.profileSOCKS.Get()[id]
+								return status.Address == "" || status.Error != ""
+							},
+							func() (string, string) {
+								status := w.profileSOCKS.Peek()[id]
+								if status.Address == "" {
+									return "", ""
+								}
+								return "socks5://" + status.Address, "已复制独立 SOCKS5 地址"
+							},
+						)
+					})
 				})
 			})
 

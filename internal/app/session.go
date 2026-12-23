@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type sessionSnapshotter interface {
@@ -733,6 +733,7 @@ type flow struct {
 	service   *Service
 	target    routing.Target
 	profileID string
+	pinned    bool
 }
 
 func (f *flow) Read(p []byte) (int, error) {

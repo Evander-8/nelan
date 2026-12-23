@@ -88,6 +88,10 @@ type Profile struct {
 	Remember    bool            `json:"remember,omitempty"`
 	AutoLogin   bool            `json:"auto_login,omitempty"`
 	Disabled    map[string]bool `json:"disabled,omitempty"`
+	// SOCKSEnabled enables a dedicated loopback SOCKS5 listener for this
+	// profile. It is disabled by default; SOCKSPort 0 means auto-assigned.
+	SOCKSEnabled bool `json:"socks_enabled,omitempty"`
+	SOCKSPort    int  `json:"socks_port,omitempty"`
 }
 
 func (p Profile) NormalizedProtocol() string {
