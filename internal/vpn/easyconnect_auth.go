@@ -1308,7 +1308,7 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 }
 
 func (a *easyConnectAuthenticator) fetchPerinfoPolicy(ctx context.Context) (ecPerinfoPolicy, error) {
-	res, err := a.doRequestMeta(ctx, "/por/perinfo.csp", nil)
+	res, err := a.doRequestMeta(ctx, "/por/perinfo.csp?apitype=0", nil)
 	if err != nil {
 		return ecPerinfoPolicy{}, fmt.Errorf("获取密码策略页面失败：%w", err)
 	}
@@ -1330,6 +1330,7 @@ func (a *easyConnectAuthenticator) submitPasswordChange(ctx context.Context, old
 		"pripsw":            {oldPassword},
 		"newpsw":            {newPassword},
 		"svpn_req_randcode": {policy.CSRFRandCode},
+		"apitype":           {"0"},
 	}
 	res, err := a.doRequestMetaWithHeaders(ctx, "/por/changepwd.csp?cknote=0", form, map[string]string{
 		"Referer": a.portalURL() + "/por/perinfo.csp",
@@ -1338,6 +1339,11 @@ func (a *easyConnectAuthenticator) submitPasswordChange(ctx context.Context, old
 		return fmt.Errorf("提交修改密码失败：%w", err)
 	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(res.data), []byte("\xef\xbb\xbf"))
+	// Verified against real EasyConnect gateways (with apitype=0): some return
+	// plain text "0\n\n" (Content-Type: text/plain) on success instead of <Auth> XML.
+	if bytes.Equal(trimmed, []byte("0")) {
+		return nil
+	}
 	var reply ecAuthResponse
 	if xmlErr := xml.Unmarshal(trimmed, &reply); xmlErr != nil {
 		fallback, ok := parseECAuthResponseLenient(trimmed)

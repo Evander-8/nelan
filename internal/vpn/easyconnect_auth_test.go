@@ -478,13 +478,16 @@ func TestEasyConnectForcedPasswordChangeAndRetry(t *testing.T) {
 			}
 			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><NextAuth>-1</NextAuth><TwfID>final-sid</TwfID></Auth>`)
 		case "/por/perinfo.csp":
+			if r.URL.Query().Get("apitype") != "0" {
+				t.Errorf("expected apitype=0 on perinfo.csp, got %q", r.URL.RawQuery)
+			}
 			fmt.Fprint(w, `<script>var CSRF_RAND_CODE = "csrf-pwp"; var MINLEN = 10;</script>`)
 		case "/por/changepwd.csp":
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("parse changepwd form: %v", err)
 			}
-			if r.FormValue("svpn_req_randcode") != "csrf-pwp" {
-				t.Errorf("unexpected csrf code: %q", r.FormValue("svpn_req_randcode"))
+			if r.FormValue("svpn_req_randcode") != "csrf-pwp" || r.FormValue("apitype") != "0" {
+				t.Errorf("unexpected csrf/apitype: %v", r.Form)
 			}
 			if r.FormValue("pripsw") != "" {
 				t.Errorf("forced change should omit pripsw, got %q", r.FormValue("pripsw"))
@@ -675,6 +678,20 @@ func TestEasyConnectChangePasswordNonStandardResponses(t *testing.T) {
 		!strings.Contains(err.Error(), "text=denied") ||
 		strings.Contains(err.Error(), "secret-twf") {
 		t.Fatalf("unexpected unknown XML error: %v", err)
+	}
+
+	// Plain-text "0\n\n" with apitype=0 (verified against real EasyConnect gateway) means success.
+	contentType.Store("text/plain; charset=utf-8")
+	body.Store("0\n\n")
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err != nil {
+		t.Fatalf("expected plain-text 0 success, got %v", err)
+	}
+
+	// Non-zero plain text must NOT be treated as success.
+	body.Store("20239\n")
+	if err := a.submitPasswordChange(context.Background(), "old", "new", policy); err == nil ||
+		!errors.Is(err, errECUnparsedResponse) {
+		t.Fatalf("expected non-zero plain text to fail, got %v", err)
 	}
 }
 
