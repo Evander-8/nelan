@@ -326,10 +326,18 @@ func (w *workspace) renderProfileModal() {
 												style.TextColor(kit.Tokens.TextSecondary),
 											)
 											ui.Text(func() string {
-												if strings.TrimSpace(hidMAC.Get()) != "" || strings.TrimSpace(hidHostname.Get()) != "" || hidRegister.Get() {
+												custom := strings.TrimSpace(hidMAC.Get()) != "" || strings.TrimSpace(hidHostname.Get()) != ""
+												autoReg := hidRegister.Get()
+												switch {
+												case custom && autoReg:
+													return "已自定义 · 自动申请"
+												case custom:
 													return "已自定义"
+												case autoReg:
+													return "自动获取本机 · 自动申请"
+												default:
+													return "自动获取本机"
 												}
-												return "自动获取本机"
 											}).Style(kit.TextCaption)
 										})
 										kit.Icon(kit.IconChevronDown, 14, kit.Tokens.TextMuted).Style(

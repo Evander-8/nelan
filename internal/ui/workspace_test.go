@@ -1271,6 +1271,14 @@ func TestProfileModalEasyConnectSwitchAndSummary(t *testing.T) {
 	if !tt.HasText("设备 MAC") || !tt.HasText("设备主机名") || !tt.HasText("未绑定时自动提交绑定申请（需管理员审批）") {
 		t.Fatalf("expected EasyConnect HID controls after expanding, texts=%v", tt.Texts())
 	}
+	// Toggling auto-register should not mark auto-detected identity as "已自定义".
+	if err := tt.Click("未绑定时自动提交绑定申请（需管理员审批）"); err != nil {
+		t.Fatalf("toggle HID auto-register: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("自动获取本机 · 自动申请") || tt.HasText("已自定义") {
+		t.Fatalf("unexpected HID summary after toggling auto-register, texts=%v", tt.Texts())
+	}
 	assertCleanUI(t, tt)
 }
 
