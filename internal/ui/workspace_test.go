@@ -18,7 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
@@ -305,19 +305,19 @@ func TestAppsPageSwitchPinnedWhenExpanded(t *testing.T) {
 
 func TestChallengeModalSkipSecondaryAuthCheckbox(t *testing.T) {
 	w := newTestWorkspace(app.State{})
-	var answered []atrust.Answer
+	var answered []vpn.Answer
 
-	got1 := make(chan atrust.Answer, 1)
-	got2 := make(chan atrust.Answer, 1)
-	got3 := make(chan atrust.Answer, 1)
+	got1 := make(chan vpn.Answer, 1)
+	got2 := make(chan vpn.Answer, 1)
+	got3 := make(chan vpn.Answer, 1)
 	var step int
 
 	// Drive real Service prompt flow so w.service.Answer captures submitted answers.
-	svc2, err := app.Open(filepath.Join(t.TempDir(), "config2.json"), nil, func(ctx context.Context, _ atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	svc2, err := app.Open(filepath.Join(t.TempDir(), "config2.json"), nil, func(ctx context.Context, _ vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		step++
 		switch step {
 		case 1:
-			ans, err := ask(ctx, atrust.Challenge{
+			ans, err := ask(ctx, vpn.Challenge{
 				Kind:                 "code",
 				CodeKind:             "sms",
 				Message:              "请输入短信验证码",
@@ -327,7 +327,7 @@ func TestChallengeModalSkipSecondaryAuthCheckbox(t *testing.T) {
 				return nil, err
 			}
 			got1 <- ans
-			ans2, err := ask(ctx, atrust.Challenge{
+			ans2, err := ask(ctx, vpn.Challenge{
 				Kind:                 "code",
 				CodeKind:             "totp",
 				Message:              "请输入动态口令",
@@ -337,7 +337,7 @@ func TestChallengeModalSkipSecondaryAuthCheckbox(t *testing.T) {
 				return nil, err
 			}
 			got2 <- ans2
-			ans3, err := ask(ctx, atrust.Challenge{
+			ans3, err := ask(ctx, vpn.Challenge{
 				Kind:                 "code",
 				CodeKind:             "sms",
 				Message:              "请输入主短信验证码",
@@ -748,7 +748,7 @@ func (m *mockRouteSession) DialContext(context.Context, string, string) (net.Con
 func (m *mockRouteSession) Close() error { return nil }
 
 func TestOverrideRouteTestCardNoVerticalJump(t *testing.T) {
-	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &mockRouteSession{
 			resources: []routing.Resource{
 				{
@@ -1226,7 +1226,7 @@ func TestProfileModalEasyConnectSwitchAndSummary(t *testing.T) {
 		t.Fatalf("formatMethodSummary EasyConnect blank = %q, want EasyConnect", got)
 	}
 
-	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return nil, fmt.Errorf("unused")
 	})
 	if err != nil {

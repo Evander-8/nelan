@@ -28,7 +28,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
@@ -746,7 +746,7 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 	var gotPoints [][2]int
 	var gotCode string
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		if strings.Contains(settings.Gateway, "vpn.hq.example.com") {
 			return &fakeSession{
 				resources: []routing.Resource{
@@ -787,7 +787,7 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 			}, nil
 		}
 
-		a1, err := ask(ctx, atrust.Challenge{
+		a1, err := ask(ctx, vpn.Challenge{
 			Kind:    "click-captcha",
 			Message: "请依次点击图中目标位置完成图形验证",
 			Image:   captchaPNG,
@@ -797,7 +797,7 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 		}
 		gotPoints = a1.Points
 
-		a2, err := ask(ctx, atrust.Challenge{
+		a2, err := ask(ctx, vpn.Challenge{
 			Kind:     "code",
 			CodeKind: "sms",
 			Message:  "已向尾号 8000 发送短信验证码，请输入 6 位数字",
@@ -824,8 +824,8 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 	}
 	defer service.Close()
 
-	service.SetDetector(func(_ context.Context, _ string) ([]atrust.AuthOption, error) {
-		return []atrust.AuthOption{
+	service.SetDetector(func(_ context.Context, _ string) ([]vpn.AuthOption, error) {
+		return []vpn.AuthOption{
 			{AuthType: "auth/psw", AuthName: "密码登录", LoginDomain: "corp.example.com", Supported: true},
 			{AuthType: "auth/smsCheckCode", AuthName: "短信验证码", LoginDomain: "corp.example.com", Supported: true},
 			{AuthType: "auth/wxwork", AuthName: "企业微信", Supported: false},
@@ -1135,7 +1135,7 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 			Protocol:  "tcp",
 		})
 	}
-	stressSvc, err := app.Open(filepath.Join(t.TempDir(), "stress.json"), newMemSecrets(), func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	stressSvc, err := app.Open(filepath.Join(t.TempDir(), "stress.json"), newMemSecrets(), func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{resources: stressRes}, nil
 	})
 	if err != nil {

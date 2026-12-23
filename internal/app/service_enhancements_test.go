@@ -15,7 +15,7 @@ import (
 	"golang.org/x/net/proxy"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -63,7 +63,7 @@ func (m *memorySecrets) Delete(key string) error {
 func TestSaveProfileWithPasswordAndHasSavedPassword(t *testing.T) {
 	secrets := newMemorySecrets()
 	var seenPassword string
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		seenPassword = settings.Password
 		return gateway{label: "A"}, nil
 	})
@@ -119,7 +119,7 @@ func TestSaveProfileWithPasswordAndHasSavedPassword(t *testing.T) {
 
 func TestSaveProfileWithPasswordInMemoryWhenSecretsUnavailable(t *testing.T) {
 	var seenPassword string
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		seenPassword = settings.Password
 		return gateway{label: "A"}, nil
 	})
@@ -148,7 +148,7 @@ func TestSaveProfileWithPasswordInMemoryWhenSecretsUnavailable(t *testing.T) {
 func TestStartAutoLoginAndDetectGateway(t *testing.T) {
 	var mu sync.Mutex
 	connected := make(map[string]int)
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		mu.Lock()
 		connected[settings.Username]++
 		mu.Unlock()
@@ -159,8 +159,8 @@ func TestStartAutoLoginAndDetectGateway(t *testing.T) {
 	}
 	defer service.Close()
 
-	service.SetDetector(func(_ context.Context, gw string) ([]atrust.AuthOption, error) {
-		return []atrust.AuthOption{{AuthType: "auth/psw", AuthName: "密码", Supported: true}}, nil
+	service.SetDetector(func(_ context.Context, gw string) ([]vpn.AuthOption, error) {
+		return []vpn.AuthOption{{AuthType: "auth/psw", AuthName: "密码", Supported: true}}, nil
 	})
 	opts, err := service.DetectGateway(context.Background(), "vpn.example.org")
 	if err != nil || len(opts) != 1 || opts[0].AuthType != "auth/psw" {
@@ -219,7 +219,7 @@ func TestSettingsValidationAndRoutingBehavior(t *testing.T) {
 	}()
 
 	matchedIP := netip.MustParseAddr("192.0.2.50")
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return gateway{
 			label: "T",
 			resources: []routing.Resource{
@@ -386,7 +386,7 @@ func TestSOCKSManagerDynamicLifecycle(t *testing.T) {
 
 func TestSetAllEnabled(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
-	service, err := app.Open(cfgPath, nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(cfgPath, nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return gateway{
 			label: "A",
 			resources: []routing.Resource{
@@ -470,7 +470,7 @@ func TestConnectAllAndDisconnectAll(t *testing.T) {
 	connectCalls := make(map[string]int)
 	challengeStarted := make(chan struct{}, 1)
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		mu.Lock()
 		connectCalls[settings.Username]++
 		mu.Unlock()
@@ -479,7 +479,7 @@ func TestConnectAllAndDisconnectAll(t *testing.T) {
 			case challengeStarted <- struct{}{}:
 			default:
 			}
-			_, err := ask(ctx, atrust.Challenge{Kind: "code"})
+			_, err := ask(ctx, vpn.Challenge{Kind: "code"})
 			return nil, err
 		}
 		return gateway{label: settings.Username}, nil
@@ -721,7 +721,7 @@ func TestServiceSubscribeFanOutAndUnsubscribe(t *testing.T) {
 func TestEasyConnectProfileNormalizationAndProtocolSwitch(t *testing.T) {
 	secrets := newMemorySecrets()
 	gotProtocol := make(chan string, 2)
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		gotProtocol <- settings.Protocol
 		return gateway{label: "EC"}, nil
 	})

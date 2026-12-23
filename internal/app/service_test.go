@@ -19,7 +19,7 @@ import (
 	"golang.org/x/net/proxy"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
@@ -48,7 +48,7 @@ func TestTwoGatewaysThroughSOCKS(t *testing.T) {
 	ip := netip.MustParseAddr("192.0.2.5")
 	database := routing.Resource{AppID: "db", First: ip, Last: ip, FirstPort: 5432, LastPort: 5432, Protocol: "tcp"}
 	path := filepath.Join(t.TempDir(), "config.json")
-	service, err := app.Open(path, nil, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(path, nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		if settings.Username == "A" {
 			return gateway{label: "A", resources: []routing.Resource{common, database}}, nil
 		}
@@ -234,12 +234,12 @@ rules:
 
 func TestCancelOnlyOneLogin(t *testing.T) {
 	challenge := make(chan struct{}, 1)
-	connector := func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	connector := func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		if settings.Username == "B" {
 			return gateway{label: "B"}, nil
 		}
 		challenge <- struct{}{}
-		_, err := ask(ctx, atrust.Challenge{Kind: "code"})
+		_, err := ask(ctx, vpn.Challenge{Kind: "code"})
 		return nil, err
 	}
 	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, connector)

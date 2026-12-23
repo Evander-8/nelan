@@ -1,4 +1,4 @@
-package atrust
+package vpn
 
 import (
 	"errors"

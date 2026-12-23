@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -51,7 +51,7 @@ func stripSessionBytes(raw []byte) []byte {
 	if len(raw) == 0 {
 		return nil
 	}
-	stripped := atrust.StripSessionSID(string(raw))
+	stripped := vpn.StripSessionSID(string(raw))
 	if stripped == "" {
 		return nil
 	}
@@ -159,7 +159,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	if fresh && len(resume) > 0 {
 		resume = stripSessionBytes(resume)
 	}
-	settings := atrust.Settings{
+	settings := vpn.Settings{
 		Protocol: profile.NormalizedProtocol(),
 		Gateway:  profile.Gateway, Method: profile.Method, Username: profile.Username,
 		Password: passphrase, Domain: profile.Domain, Phone: profile.Phone, Resume: resume,
@@ -184,9 +184,9 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		return nil
 	}
 	var asked atomic.Bool
-	session, err := s.connect(ctx, settings, func(ctx context.Context, challenge atrust.Challenge) (atrust.Answer, error) {
+	session, err := s.connect(ctx, settings, func(ctx context.Context, challenge vpn.Challenge) (vpn.Answer, error) {
 		if renewing {
-			return atrust.Answer{}, errors.New("需要重新登录")
+			return vpn.Answer{}, errors.New("需要重新登录")
 		}
 		asked.Store(true)
 		s.logs.Addf(LogWarn, "接入点「%s」需要完成验证（%s）", profile.Name, challengeLabel(challenge))
@@ -261,7 +261,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	return true, asked.Load()
 }
 
-func challengeLabel(c atrust.Challenge) string {
+func challengeLabel(c vpn.Challenge) string {
 	switch c.Kind {
 	case "click-captcha":
 		return "点击验证码"
@@ -279,15 +279,15 @@ func challengeLabel(c atrust.Challenge) string {
 	}
 }
 
-func (s *Service) ask(ctx context.Context, id string, current *connection, challenge atrust.Challenge) (atrust.Answer, error) {
+func (s *Service) ask(ctx context.Context, id string, current *connection, challenge vpn.Challenge) (vpn.Answer, error) {
 	s.mu.Lock()
 	if s.connections[id] != current || ctx.Err() != nil {
 		s.mu.Unlock()
-		return atrust.Answer{}, context.Canceled
+		return vpn.Answer{}, context.Canceled
 	}
 	s.nextPrompt++
 	prompt := &Prompt{ID: s.nextPrompt, Challenge: challenge}
-	answer := make(chan atrust.Answer, 1)
+	answer := make(chan vpn.Answer, 1)
 	current.prompt, current.answer = prompt, answer
 	s.signalLocked()
 	s.mu.Unlock()
@@ -303,11 +303,11 @@ func (s *Service) ask(ctx context.Context, id string, current *connection, chall
 	case response := <-answer:
 		return response, nil
 	case <-ctx.Done():
-		return atrust.Answer{}, ctx.Err()
+		return vpn.Answer{}, ctx.Err()
 	}
 }
 
-func (s *Service) Answer(id string, promptID uint64, answer atrust.Answer) {
+func (s *Service) Answer(id string, promptID uint64, answer vpn.Answer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if current := s.connections[id]; current != nil && current.prompt != nil && current.prompt.ID == promptID {
@@ -553,10 +553,10 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network
 	}
 
 	scope := formatTunnelScope(profileName, appName)
-	conn, err := current.session.DialContext(atrust.WithDisabledApps(ctx, disabled), target.Network, target.Address())
+	conn, err := current.session.DialContext(vpn.WithDisabledApps(ctx, disabled), target.Network, target.Address())
 	if err != nil {
 		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, err)
-		if errors.Is(err, atrust.ErrSessionExpired) {
+		if errors.Is(err, vpn.ErrSessionExpired) {
 			s.handleSessionExpired(id, current)
 		}
 		return nil, err

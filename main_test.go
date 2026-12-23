@@ -25,7 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
@@ -175,8 +175,8 @@ func TestHomeControlCardsModesAndProfileAddDetect(t *testing.T) {
 	}
 	defer service.Close()
 
-	service.SetDetector(func(_ context.Context, gw string) ([]atrust.AuthOption, error) {
-		return []atrust.AuthOption{
+	service.SetDetector(func(_ context.Context, gw string) ([]vpn.AuthOption, error) {
+		return []vpn.AuthOption{
 			{AuthType: "auth/psw", AuthName: "密码登录", LoginDomain: "corp.example.com", Supported: true},
 			{AuthType: "auth/wxwork", AuthName: "企业微信", LoginDomain: "", Supported: false},
 		}, nil
@@ -421,7 +421,7 @@ func TestSidebarCollapseAndNavigation(t *testing.T) {
 }
 
 func TestAppsPageTabsAndSwitch(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{
 			resources: []routing.Resource{
 				{
@@ -518,7 +518,7 @@ func cropRGBABytes(img *image.RGBA, r ui.Rect) []byte {
 }
 
 func TestAppsPageUniformHeightExpandAndSmoothSwitch(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{
 			resources: []routing.Resource{
 				{
@@ -841,7 +841,7 @@ func TestAppsListScrollbarEdgeAndPaddingGeometry(t *testing.T) {
 		})
 	}
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{resources: resources}, nil
 	})
 	if err != nil {
@@ -1223,8 +1223,8 @@ func TestUnifiedChallengeModalClickThenCode(t *testing.T) {
 	var gotPoints [][2]int
 	var gotCode string
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, _ atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
-		a1, err := ask(ctx, atrust.Challenge{
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, _ vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+		a1, err := ask(ctx, vpn.Challenge{
 			Kind:    "click-captcha",
 			Message: "请依次点击图中目标文字",
 			Image:   captchaPNG,
@@ -1234,7 +1234,7 @@ func TestUnifiedChallengeModalClickThenCode(t *testing.T) {
 		}
 		gotPoints = a1.Points
 
-		a2, err := ask(ctx, atrust.Challenge{
+		a2, err := ask(ctx, vpn.Challenge{
 			Kind:     "code",
 			CodeKind: "sms",
 			Message:  "请输入短信验证码",
@@ -1392,7 +1392,7 @@ func TestQuitConfirmationAndThemeSwitching(t *testing.T) {
 }
 
 func TestQuitModalHeaderIconAndActions(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{}, nil
 	})
 	if err != nil {
@@ -1597,7 +1597,7 @@ func TestShortcutsAppsFilterLogsFilterAndWorstCase(t *testing.T) {
 		})
 	}
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{resources: resources}, nil
 	})
 	if err != nil {
@@ -1802,7 +1802,7 @@ func TestShortcutsAppsFilterLogsFilterAndWorstCase(t *testing.T) {
 
 func TestOverridePageAndRouteTester(t *testing.T) {
 	secrets := newMemSecrets()
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		if strings.Contains(settings.Gateway, "office.example.com") {
 			return &fakeSession{
 				resources: []routing.Resource{
@@ -2052,7 +2052,7 @@ func TestOverridePageAndRouteTester(t *testing.T) {
 }
 
 func TestPageHeadersAligned(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{
 			resources: []routing.Resource{
 				{
@@ -2504,7 +2504,7 @@ func TestHomeEmptyStateWithoutRedundantAddButton(t *testing.T) {
 }
 
 func TestHomeHeroCardOnlinePortalGlow(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{}, nil
 	})
 	if err != nil {
@@ -2670,7 +2670,7 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 		{name: "840x560", w: 840, h: 560},
 	} {
 		t.Run(size.name, func(t *testing.T) {
-			service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+			service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 				return &fakeSession{
 					resources: []routing.Resource{
 						{
@@ -2874,7 +2874,7 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 						Protocol:  "tcp",
 					})
 				}
-				stackedService, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+				stackedService, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 					return &fakeSession{resources: resources}, nil
 				})
 				if err != nil {
@@ -2953,7 +2953,7 @@ func TestHomeHeroCardLayoutAvoidsPortalGlow(t *testing.T) {
 }
 
 func TestNonClickableCardsHaveNoHover(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{
 			resources: []routing.Resource{
 				{
@@ -3098,7 +3098,7 @@ func TestNonClickableCardsHaveNoHover(t *testing.T) {
 
 func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	secrets := newMemSecrets()
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		if strings.Contains(settings.Gateway, "office.example.com") {
 			return &fakeSession{
 				resources: []routing.Resource{
@@ -3376,7 +3376,7 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 
 func TestSettingsAboutAndCollapsibleThanks(t *testing.T) {
 	secrets := newMemSecrets()
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{}, nil
 	})
 	if err != nil {
@@ -3450,14 +3450,14 @@ func TestTrayCompetingSubscriberAddProfileLoginAndSMSChallenge(t *testing.T) {
 	allowChallenge := make(chan struct{})
 	var gotSMSCode string
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, _ atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, _ vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		close(loginStarted)
 		select {
 		case <-allowChallenge:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		ans, err := ask(ctx, atrust.Challenge{
+		ans, err := ask(ctx, vpn.Challenge{
 			Kind:     "code",
 			CodeKind: "sms",
 			Message:  "请输入网关发送的短信验证码。",
@@ -3599,9 +3599,9 @@ func TestAutoLoginRaceAndQueuedProfileChallengeModal(t *testing.T) {
 	p1Answer := make(chan string, 1)
 	p2Answer := make(chan string, 1)
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		if settings.Username == "u1" {
-			ans, err := ask(ctx, atrust.Challenge{
+			ans, err := ask(ctx, vpn.Challenge{
 				Kind:     "code",
 				CodeKind: "sms",
 				Message:  "节点1短信验证",
@@ -3612,7 +3612,7 @@ func TestAutoLoginRaceAndQueuedProfileChallengeModal(t *testing.T) {
 			p1Answer <- ans.Text
 			return &fakeSession{}, nil
 		}
-		ans, err := ask(ctx, atrust.Challenge{
+		ans, err := ask(ctx, vpn.Challenge{
 			Kind:     "code",
 			CodeKind: "totp",
 			Message:  "节点2动态口令",
@@ -3820,7 +3820,7 @@ func TestInAppUpdateTitlebarBadgeAndAboutButton(t *testing.T) {
 func TestAutoLoginCancelHomeCardAndChallengeModal(t *testing.T) {
 	t.Run("HomeCardCancelDuringAutoLogin", func(t *testing.T) {
 		entered := make(chan struct{}, 1)
-		service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 			select {
 			case entered <- struct{}{}:
 			default:
@@ -3871,16 +3871,16 @@ func TestAutoLoginCancelHomeCardAndChallengeModal(t *testing.T) {
 	})
 
 	t.Run("ChallengeModalCancelAndQueuedNext", func(t *testing.T) {
-		service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 			if settings.Phone == "13800000001" {
-				_, err := ask(ctx, atrust.Challenge{
+				_, err := ask(ctx, vpn.Challenge{
 					Kind:     "code",
 					CodeKind: "sms",
 					Message:  "节点1短信验证",
 				})
 				return nil, err
 			}
-			_, err := ask(ctx, atrust.Challenge{
+			_, err := ask(ctx, vpn.Challenge{
 				Kind:     "code",
 				CodeKind: "totp",
 				Message:  "节点2动态口令",
@@ -4061,7 +4061,7 @@ func TestTrayMenuStatusTextCompactWidth(t *testing.T) {
 }
 
 func TestEditProfileModalDeleteButtonOutlineAndDisabledWhenActive(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &fakeSession{}, nil
 	})
 	if err != nil {

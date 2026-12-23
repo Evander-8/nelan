@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
 )
@@ -50,7 +50,7 @@ func (w *workspace) renderProfileModal() {
 		detecting := ui.NewSignal(false)
 		detectFeedback := ui.NewSignal("")
 		detectErr := ui.NewSignal("")
-		detectedOpts := ui.NewSignalFunc([]atrust.AuthOption(nil), nil)
+		detectedOpts := ui.NewSignalFunc([]vpn.AuthOption(nil), nil)
 		errMsg := ui.NewSignal("")
 
 		pwPlaceholder := "输入密码（安全存储）"
@@ -98,7 +98,7 @@ func (w *workspace) renderProfileModal() {
 					}
 					supportedCount := 0
 					unsupportedCount := 0
-					var firstSupported *atrust.AuthOption
+					var firstSupported *vpn.AuthOption
 					for i := range opts {
 						if opts[i].Supported {
 							supportedCount++
@@ -312,9 +312,9 @@ func (w *workspace) renderProfileModal() {
 									style.Enter(style.Collapse(true), style.Opacity(0)),
 									style.Exit(style.Collapse(true), style.Opacity(0)),
 								).Children(func() {
-									ui.For(detectedOpts.Get, func(opt atrust.AuthOption) string {
+									ui.For(detectedOpts.Get, func(opt vpn.AuthOption) string {
 										return opt.AuthType + "|" + opt.LoginDomain + "|" + opt.AuthName
-									}, func(opt atrust.AuthOption) {
+									}, func(opt vpn.AuthOption) {
 										pillLabel := formatDetectedOption(opt)
 										if opt.Supported {
 											kit.Button(pillLabel,
@@ -479,7 +479,7 @@ func (w *workspace) renderProfileModal() {
 	}, kit.WithModalTitle("接入点设置"), kit.WithModalStyle(style.Padding(20), style.Gap(12)))
 }
 
-func formatDetectedOption(opt atrust.AuthOption) string {
+func formatDetectedOption(opt vpn.AuthOption) string {
 	base := opt.AuthType
 	if opt.Supported {
 		base = methodLabelFor(opt.AuthType)

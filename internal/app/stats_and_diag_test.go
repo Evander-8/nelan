@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -63,7 +63,7 @@ func TestTrafficStatsCountersAndActiveFlows(t *testing.T) {
 		LastPort:  443,
 		Protocol:  "tcp",
 	}
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return echoGateway{resources: []routing.Resource{res}}, nil
 	})
 	if err != nil {
@@ -175,7 +175,7 @@ func TestRouteDiagnostics(t *testing.T) {
 		{AppID: "off-app", AppName: "Offline DB", First: ipOff, Last: ipOff, FirstPort: 5432, LastPort: 5432, Protocol: "tcp"},
 	}
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		switch settings.Username {
 		case "A":
 			return echoGateway{resources: resA}, nil
@@ -330,7 +330,7 @@ func TestSetChoiceDeleteChoiceAndExportConfigJSON(t *testing.T) {
 	secrets := newMemorySecrets()
 	shared := routing.Resource{AppID: "shared", AppName: "Shared", Domain: "shared.test", FirstPort: 443, LastPort: 443, Protocol: "tcp"}
 
-	service, err := app.Open(cfgPath, secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(cfgPath, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return echoGateway{resources: []routing.Resource{shared}}, nil
 	})
 	if err != nil {

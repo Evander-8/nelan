@@ -17,7 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -142,7 +142,7 @@ func TestOversizedSessionPersistsAcrossRestartWithSecretStore(t *testing.T) {
 	}
 
 	// First run: log in and persist oversized session without any credential store warning.
-	svc1, err := Open(cfgPath, secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc1, err := Open(cfgPath, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		if err := settings.Save(largeSession); err != nil {
 			return nil, err
 		}
@@ -174,7 +174,7 @@ func TestOversizedSessionPersistsAcrossRestartWithSecretStore(t *testing.T) {
 	// Second run: reopen with a fresh SecretStore over the same base and vault dir.
 	secrets2 := store.NewSecretStore(base, vaultDir)
 	var seenResume []byte
-	svc2, err := Open(cfgPath, secrets2, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc2, err := Open(cfgPath, secrets2, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		seenResume = slices.Clone(settings.Resume)
 		return &snapshotSession{clientData: settings.Resume}, nil
 	})
@@ -204,8 +204,8 @@ func TestConnectWithPassphrasePreservesDeviceIDAndStripsSID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var seenSettings atrust.Settings
-	svc, err := Open(cfgPath, secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	var seenSettings vpn.Settings
+	svc, err := Open(cfgPath, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		seenSettings = settings
 		return &snapshotSession{clientData: saved}, nil
 	})
@@ -254,7 +254,7 @@ func TestSessionExpiredPreservesDeviceIDWhileClearingSID(t *testing.T) {
 	initial := makeClientAuthJSON(t, "dev-expired-test", "sid-expired", "trust-xyz", 0)
 	var reloginResume []byte
 	var calls atomic.Int32
-	svc, err := Open(cfgPath, secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc, err := Open(cfgPath, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		if calls.Add(1) == 1 {
 			reloginResume = slices.Clone(settings.Resume)
 			return &snapshotSession{clientData: settings.Resume}, nil
@@ -380,7 +380,7 @@ func TestDisconnectAndCloseSnapshotAndForgetSemantics(t *testing.T) {
 	updated := makeClientAuthJSON(t, "dev-snap", "sid-2-refreshed", "trust-2", mygo.MaxSecretSize+200)
 	liveSess := &snapshotSession{clientData: initial}
 
-	svc, err := Open(cfgPath, secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc, err := Open(cfgPath, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		_ = settings.Save(initial)
 		return liveSess, nil
 	})
@@ -412,7 +412,7 @@ func TestDisconnectAndCloseSnapshotAndForgetSemantics(t *testing.T) {
 	// Reconnect, update cookies again, then Close() -> snapshots latest ClientData before closing.
 	updated2 := makeClientAuthJSON(t, "dev-snap", "sid-3-close", "trust-3", mygo.MaxSecretSize+300)
 	liveSess2 := &snapshotSession{clientData: updated2}
-	svc.connect = func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc.connect = func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		return liveSess2, nil
 	}
 	if err := svc.Connect("p1", ""); err != nil {
@@ -427,7 +427,7 @@ func TestDisconnectAndCloseSnapshotAndForgetSemantics(t *testing.T) {
 	}
 
 	// Reopen and Disconnect(true) -> wipes .session and .password completely.
-	svc2, err := Open(cfgPath, secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc2, err := Open(cfgPath, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		return &snapshotSession{clientData: settings.Resume}, nil
 	})
 	if err != nil {
@@ -459,7 +459,7 @@ func TestConnectErrorPreservesDeviceIdentityAndRememberFalseStaysInMemory(t *tes
 		t.Fatal(err)
 	}
 
-	svc, err := Open(filepath.Join(dir, "config.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc, err := Open(filepath.Join(dir, "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		return nil, errors.New("aTrust 登录失败")
 	})
 	if err != nil {
@@ -489,7 +489,7 @@ func TestConnectErrorPreservesDeviceIdentityAndRememberFalseStaysInMemory(t *tes
 	}
 
 	// Remember == false must never write session or password to secrets.
-	svc2, err := Open(filepath.Join(dir, "config2.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	svc2, err := Open(filepath.Join(dir, "config2.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		data := makeClientAuthJSON(t, "dev-ephemeral", "sid-ephemeral", "trust-ephemeral", 0)
 		_ = settings.Save(data)
 		return &snapshotSession{clientData: data}, nil

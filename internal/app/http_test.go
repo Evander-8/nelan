@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -24,7 +24,7 @@ func TestHTTPDirectFallbackDoesNotBypassDisabledRoutes(t *testing.T) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	address := netip.MustParseAddr("127.0.0.1")
 	resource := routing.Resource{AppID: "only", First: address, Last: address, FirstPort: uint16(port), LastPort: uint16(port), Protocol: "tcp"}
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return gateway{label: "A", resources: []routing.Resource{resource}}, nil
 	})
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/tun"
@@ -36,7 +36,7 @@ func TestTunModeUsesServiceRoutesAndDialer(t *testing.T) {
 	db := netip.MustParseAddr("192.0.2.5")
 	off := netip.MustParseAddr("192.0.2.8")
 	udp := netip.MustParseAddr("192.0.2.16")
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return gateway{label: "A", resources: []routing.Resource{
 			{AppID: "db", First: db, Last: db, FirstPort: 5432, LastPort: 5432, Protocol: "tcp"},
 			{AppID: "off", First: off, Last: off, FirstPort: 443, LastPort: 443, Protocol: "tcp"},

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -115,7 +115,7 @@ func TestConnectionRoutingLogs(t *testing.T) {
 		{AppID: "offdb", AppName: "Offline DB", First: offIP, Last: offIP, FirstPort: 5432, LastPort: 5432, Protocol: "tcp"},
 	}
 
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		switch settings.Username {
 		case "A":
 			return echoGateway{resources: resA}, nil

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -34,7 +34,7 @@ func (s *healthTestSession) CheckSession(ctx context.Context) error {
 
 func TestRotateSessionKeepsOtherGatewayConnected(t *testing.T) {
 	old, refreshed, other := &healthTestSession{}, &healthTestSession{}, &healthTestSession{}
-	connector := func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	connector := func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		if !old.closed || !settings.ResumeOnly || string(settings.Resume) != "rotated" {
 			return nil, errors.New("旧会话仍在线或未使用续期凭据")
 		}
@@ -110,7 +110,7 @@ func TestAutoReconnectDisabledMarksOfflineAndNotifies(t *testing.T) {
 func TestRotatedSessionFallbackToFullReloginWithSavedPassword(t *testing.T) {
 	old, relogged := &healthTestSession{}, &healthTestSession{}
 	var calls atomic.Int32
-	connector := func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	connector := func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		n := calls.Add(1)
 		if n == 1 {
 			if !settings.ResumeOnly {
@@ -147,8 +147,8 @@ func TestRotatedSessionFallbackToFullReloginWithSavedPassword(t *testing.T) {
 
 func TestAutoReconnectChallengeNotifiesAndKeepsPromptPending(t *testing.T) {
 	old, relogged := &healthTestSession{}, &healthTestSession{}
-	connector := func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
-		ans, err := ask(ctx, atrust.Challenge{Kind: "code", CodeKind: "sms", Message: "请输入短信验证码"})
+	connector := func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		ans, err := ask(ctx, vpn.Challenge{Kind: "code", CodeKind: "sms", Message: "请输入短信验证码"})
 		if err != nil || ans.Text != "654321" {
 			return nil, errors.New("bad code")
 		}
@@ -200,7 +200,7 @@ func TestAutoReconnectChallengeNotifiesAndKeepsPromptPending(t *testing.T) {
 			t.Fatal("expected pending prompt")
 		}
 	}
-	service.Answer("a", promptID, atrust.Answer{Text: "654321"})
+	service.Answer("a", promptID, vpn.Answer{Text: "654321"})
 
 	select {
 	case <-done:
@@ -292,7 +292,7 @@ func TestMonitorSessionRespondsToSettingsIntervalWake(t *testing.T) {
 			case checked <- struct{}{}:
 			default:
 			}
-			return atrust.ErrSessionExpired
+			return vpn.ErrSessionExpired
 		},
 	}
 	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, nil)
@@ -387,8 +387,8 @@ func TestFormatLoginProblemLocalizesContextErrors(t *testing.T) {
 
 func TestAutoReconnectChallengeTimeoutShowsChineseProblem(t *testing.T) {
 	dir := t.TempDir()
-	svc, err := Open(filepath.Join(dir, "config.json"), nil, func(ctx context.Context, _ atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
-		_, _ = ask(ctx, atrust.Challenge{Kind: "code", CodeKind: "sms"})
+	svc, err := Open(filepath.Join(dir, "config.json"), nil, func(ctx context.Context, _ vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		_, _ = ask(ctx, vpn.Challenge{Kind: "code", CodeKind: "sms"})
 		return nil, context.DeadlineExceeded
 	})
 	if err != nil {
@@ -419,7 +419,7 @@ func TestAutoReconnectChallengeTimeoutShowsChineseProblem(t *testing.T) {
 	for {
 		st := svc.State()
 		if len(st.Profiles) > 0 && st.Profiles[0].Pending != nil {
-			svc.Answer("p1", st.Profiles[0].Pending.ID, atrust.Answer{Text: ""})
+			svc.Answer("p1", st.Profiles[0].Pending.ID, vpn.Answer{Text: ""})
 			break
 		}
 		select {
@@ -443,7 +443,7 @@ func TestAutoReconnectChallengeTimeoutShowsChineseProblem(t *testing.T) {
 
 func TestAutoReconnectFailureWithoutChallengeNotifiesAndLogs(t *testing.T) {
 	old := &healthTestSession{}
-	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		return nil, errors.New("网关拒绝自动登录")
 	})
 	if err != nil {
@@ -492,7 +492,7 @@ func TestAutoReconnectFailureWithoutChallengeNotifiesAndLogs(t *testing.T) {
 func TestAutoReconnectCanceledByDisconnectDoesNotNotify(t *testing.T) {
 	old := &healthTestSession{}
 	started := make(chan struct{})
-	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(ctx context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, func(ctx context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
 		close(started)
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -546,7 +546,7 @@ type expiredDialSession struct {
 
 func (s *expiredDialSession) Resources() []routing.Resource { return s.res }
 func (s *expiredDialSession) DialContext(context.Context, string, string) (net.Conn, error) {
-	return nil, atrust.ErrSessionExpired
+	return nil, vpn.ErrSessionExpired
 }
 func (s *expiredDialSession) Close() error { s.closed.Store(true); return nil }
 
@@ -580,7 +580,7 @@ func TestDialSessionExpiredTriggersImmediateDisconnectAndNotify(t *testing.T) {
 	service.mu.Unlock()
 
 	_, dialErr := service.DialSOCKSContext(context.Background(), "tcp", "intranet.example.edu:443")
-	if !errors.Is(dialErr, atrust.ErrSessionExpired) {
+	if !errors.Is(dialErr, vpn.ErrSessionExpired) {
 		t.Fatalf("DialSOCKSContext err = %v, want ErrSessionExpired", dialErr)
 	}
 

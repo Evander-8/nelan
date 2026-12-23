@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 )
@@ -32,7 +32,7 @@ type Session interface {
 	Close() error
 }
 
-type Connector func(context.Context, atrust.Settings, func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error)
+type Connector func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error)
 
 type Status string
 
@@ -52,7 +52,7 @@ type ProfileState struct {
 
 type Prompt struct {
 	ID        uint64
-	Challenge atrust.Challenge
+	Challenge vpn.Challenge
 }
 
 type State struct {
@@ -70,7 +70,7 @@ type NotifyEvent struct {
 	NeedsAuth   bool
 }
 
-type GatewayDetector func(context.Context, string) ([]atrust.AuthOption, error)
+type GatewayDetector func(context.Context, string) ([]vpn.AuthOption, error)
 
 type connection struct {
 	cancel     context.CancelFunc
@@ -79,7 +79,7 @@ type connection struct {
 	status     Status
 	problem    string
 	prompt     *Prompt
-	answer     chan atrust.Answer
+	answer     chan vpn.Answer
 	resume     []byte
 	passphrase string
 	expiring   bool
@@ -116,8 +116,8 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		return nil, err
 	}
 	if connect == nil {
-		connect = func(ctx context.Context, settings atrust.Settings, ask func(context.Context, atrust.Challenge) (atrust.Answer, error)) (Session, error) {
-			session, err := atrust.Connect(ctx, settings, ask)
+		connect = func(ctx context.Context, settings vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+			session, err := vpn.Connect(ctx, settings, ask)
 			if session == nil {
 				return nil, err
 			}
@@ -129,7 +129,7 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		config:       config,
 		secrets:      secrets,
 		connect:      connect,
-		detect:       atrust.DetectGateway,
+		detect:       vpn.DetectGateway,
 		logs:         NewLogStore(defaultLogCapacity),
 		changed:      make(chan struct{}, 1),
 		subscribers:  make(map[chan struct{}]struct{}),
@@ -155,7 +155,7 @@ func (s *Service) SetDetector(fn GatewayDetector) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if fn == nil {
-		s.detect = atrust.DetectGateway
+		s.detect = vpn.DetectGateway
 		return
 	}
 	s.detect = fn
@@ -181,7 +181,7 @@ func (s *Service) notify(event NotifyEvent) {
 	})
 }
 
-func (s *Service) DetectGateway(ctx context.Context, gateway string) ([]atrust.AuthOption, error) {
+func (s *Service) DetectGateway(ctx context.Context, gateway string) ([]vpn.AuthOption, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -190,7 +190,7 @@ func (s *Service) DetectGateway(ctx context.Context, gateway string) ([]atrust.A
 	detect := s.detect
 	s.mu.Unlock()
 	if detect == nil {
-		detect = atrust.DetectGateway
+		detect = vpn.DetectGateway
 	}
 	s.logs.Addf(LogInfo, "正在探测网关认证方式：%s", strings.TrimSpace(gateway))
 	options, err := detect(ctx, gateway)

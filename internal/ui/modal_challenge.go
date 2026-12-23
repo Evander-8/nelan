@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/ui/kit"
 )
 
@@ -35,7 +35,7 @@ func (w *workspace) challengeModalLocked() bool {
 	return p.ID != "" && p.Status == app.Connecting
 }
 
-func challengeStepTitle(ch atrust.Challenge) string {
+func challengeStepTitle(ch vpn.Challenge) string {
 	switch ch.Kind {
 	case "click-captcha":
 		return "图形点选验证"
@@ -204,7 +204,7 @@ func (w *workspace) renderChallengeModal() {
 func (w *workspace) renderClickCaptchaStep(
 	profileID string,
 	prompt app.Prompt,
-	ch atrust.Challenge,
+	ch vpn.Challenge,
 	waitingNext *ui.Signal[bool],
 	errMsg *ui.Signal[string],
 	renderFooter func(submitDisabled func() bool, onSubmit func()),
@@ -351,7 +351,7 @@ func (w *workspace) renderClickCaptchaStep(
 				ansPts[i] = [2]int{pt.natX, pt.natY}
 			}
 			waitingNext.Set(true)
-			w.service.Answer(profileID, prompt.ID, atrust.Answer{
+			w.service.Answer(profileID, prompt.ID, vpn.Answer{
 				Points: ansPts,
 				Width:  int(natW),
 				Height: int(natH),
@@ -364,7 +364,7 @@ func (w *workspace) renderCodeChallengeStep(
 	c *ui.Context,
 	profileID string,
 	prompt app.Prompt,
-	ch atrust.Challenge,
+	ch vpn.Challenge,
 	waitingNext *ui.Signal[bool],
 	errMsg *ui.Signal[string],
 	renderFooter func(submitDisabled func() bool, onSubmit func()),
@@ -423,7 +423,7 @@ func (w *workspace) renderCodeChallengeStep(
 		errMsg.Set("")
 		waitingNext.Set(true)
 		codeText.Set("")
-		w.service.Answer(profileID, prompt.ID, atrust.Answer{
+		w.service.Answer(profileID, prompt.ID, vpn.Answer{
 			Text:              val,
 			SkipSecondaryAuth: ch.CanSkipSecondaryAuth && skipSecondaryAuth.Peek(),
 		})

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"nelan/internal/atrust"
+	"nelan/internal/vpn"
 	"nelan/internal/store"
 )
 
@@ -58,8 +58,8 @@ func (s *Service) monitorSession(ctx context.Context, profile store.Profile, cur
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, atrust.ErrSessionExpired) || errors.Is(err, atrust.ErrSessionRotated) {
-			s.replaceSession(profile, current, errors.Is(err, atrust.ErrSessionRotated))
+		if errors.Is(err, vpn.ErrSessionExpired) || errors.Is(err, vpn.ErrSessionRotated) {
+			s.replaceSession(profile, current, errors.Is(err, vpn.ErrSessionRotated))
 			return
 		}
 		if err != nil {

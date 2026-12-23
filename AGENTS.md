@@ -22,8 +22,8 @@
 
 ## 网络、路由与持久化不变量
 
-- **`internal/atrust`**：
-  - `zju-connect` 上游刷新在会话过期时会直接终止进程，禁止随意依赖其自动刷新；会话保活由 `internal/atrust/health.go` 承担。
+- **`internal/vpn`**：
+  - `zju-connect` 上游刷新在会话过期时会直接终止进程，禁止随意依赖其自动刷新；会话保活由 `internal/vpn/health.go` 承担。
   - 网关校验（`parseGatewayPort`）拒绝 IPv6 字面量，仅接受域名或 IPv4。
   - 若 `tun.Supported()` 为真，underlay dialer 必须调用 `transport.ExcludeIP(tun.InterfaceAddress().AsSlice())` 防止流量回环。
 - **`internal/tun`**：
