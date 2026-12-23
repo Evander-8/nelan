@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/rand"
@@ -70,6 +71,9 @@ var (
 	ecPerinfoLocationPattern = regexp.MustCompile(`(?i)Location\s*=\s*(https?://[^\s<>"']+/por/perinfo\.csp(?:\?[^\s<>"']*)?)`)
 	ecCSRFVarPattern         = regexp.MustCompile(`(?is)(?:CSRF_RAND_CODE["']?\s*[:=]\s*["']([^"']+)["']|name=["']svpn_req_randcode["'][^>]*value=["']([^"']+)["'])`)
 	ecMinLenPattern          = regexp.MustCompile(`(?is)MINLEN["']?\s*[:=]\s*["']?(\d+)`)
+	ecJSAlertPattern         = regexp.MustCompile(`(?is)alert\s*\(\s*["']([^"']+)["']\s*\)`)
+	ecHTMLTitlePattern       = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	ecPswMaskPattern         = regexp.MustCompile(`(?is)<\s*PswMask\s*>(.*?)</\s*PswMask\s*>`)
 )
 
 // PasswordChangeRequiredError carries a structured policy hint when a forced
@@ -645,7 +649,18 @@ func (a *easyConnectAuthenticator) authenticate(ctx context.Context) (twfID stri
 	return a.twfID, nil
 }
 
+type ecHTTPResult struct {
+	data        []byte
+	contentType string
+	finalPath   string
+}
+
 func (a *easyConnectAuthenticator) doRequest(ctx context.Context, path string, form url.Values) ([]byte, error) {
+	res, err := a.doRequestMeta(ctx, path, form)
+	return res.data, err
+}
+
+func (a *easyConnectAuthenticator) doRequestMeta(ctx context.Context, path string, form url.Values) (ecHTTPResult, error) {
 	method := http.MethodGet
 	var body io.Reader
 	if form != nil {
@@ -661,7 +676,7 @@ func (a *easyConnectAuthenticator) doRequest(ctx context.Context, path string, f
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, "https://"+a.server+path, body)
 	if err != nil {
-		return nil, err
+		return ecHTTPResult{}, err
 	}
 	if a.twfID != "" {
 		req.Header.Set("Cookie", "TWFID="+a.twfID)
@@ -672,32 +687,185 @@ func (a *easyConnectAuthenticator) doRequest(ctx context.Context, path string, f
 	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return ecHTTPResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("网关返回 HTTP %d", resp.StatusCode)
+		return ecHTTPResult{}, fmt.Errorf("网关返回 HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, easyConnectMaxAuthResponse+1))
 	if err != nil {
-		return nil, err
+		return ecHTTPResult{}, err
 	}
 	if len(data) > easyConnectMaxAuthResponse {
-		return nil, errors.New("网关认证响应过大")
+		return ecHTTPResult{}, errors.New("网关认证响应过大")
 	}
-	return data, nil
+	finalPath := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalPath = resp.Request.URL.Path
+	}
+	return ecHTTPResult{
+		data:        data,
+		contentType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+		finalPath:   finalPath,
+	}, nil
 }
 
 func (a *easyConnectAuthenticator) requestAuth(ctx context.Context, path string, form url.Values) (ecAuthResponse, error) {
 	var reply ecAuthResponse
-	data, err := a.doRequest(ctx, path, form)
+	res, err := a.doRequestMeta(ctx, path, form)
 	if err != nil {
 		return reply, err
 	}
-	if err := xml.Unmarshal(data, &reply); err != nil {
-		return reply, errors.New("无法解析 EasyConnect 网关认证响应")
+	trimmed := bytes.TrimPrefix(bytes.TrimSpace(res.data), []byte("\xef\xbb\xbf"))
+	if err := xml.Unmarshal(trimmed, &reply); err != nil {
+		if fallback, ok := parseECAuthResponseLenient(trimmed); ok {
+			return fallback, nil
+		}
+		return reply, formatUnparsedECResponseError("无法解析 EasyConnect 网关认证响应", res)
 	}
 	return reply, nil
+}
+
+// parseECAuthResponseLenient parses EasyConnect XML responses with any root tag
+// (e.g. <ChangePwd>, <Response>, <Result>) or JSON payloads when strict <Auth>
+// XML unmarshaling fails.
+func parseECAuthResponseLenient(data []byte) (ecAuthResponse, bool) {
+	var reply ecAuthResponse
+	found := false
+	trimmed := bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\xef\xbb\xbf"))
+	if len(trimmed) == 0 {
+		return reply, false
+	}
+
+	assign := func(name, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "errorcode", "errcode":
+			if reply.ErrorCode == "" {
+				reply.ErrorCode = val
+			}
+			found = true
+		case "result":
+			if reply.Result == "" {
+				reply.Result = val
+			}
+			found = true
+		case "pswmask":
+			if reply.PswMask == "" {
+				reply.PswMask = val
+			}
+			found = true
+		case "message", "msg", "errormsg", "errmsg", "tips", "reason", "description":
+			if reply.Message == "" {
+				reply.Message = val
+			}
+			found = true
+		case "note":
+			if reply.Note == "" {
+				reply.Note = val
+			}
+			found = true
+		case "admin_hint":
+			if reply.AdminHint == "" {
+				reply.AdminHint = val
+			}
+			found = true
+		case "nextauth":
+			if reply.NextAuth == "" {
+				reply.NextAuth = val
+			}
+			found = true
+		case "nextservice":
+			if reply.NextService == "" {
+				reply.NextService = val
+			}
+			found = true
+		case "pwperrorcode":
+			if reply.PWPErrorCode == "" {
+				reply.PWPErrorCode = val
+			}
+			found = true
+		case "twfid":
+			if reply.TwfID == "" {
+				reply.TwfID = val
+			}
+			found = true
+		}
+	}
+
+	dec := xml.NewDecoder(bytes.NewReader(trimmed))
+	dec.Strict = false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		var text string
+		if dec.DecodeElement(&text, &se) == nil {
+			assign(se.Name.Local, text)
+		}
+	}
+	if found && (reply.ErrorCode != "" || reply.Result != "" || reply.PswMask != "") {
+		return reply, true
+	}
+
+	// Fallback to tag regexes for malformed XML / non-UTF-8 declarations.
+	raw := string(trimmed)
+	xmlSummary := parseEasyConnectXML(raw)
+	if xmlSummary.errorCode != "" || xmlSummary.result != "" || xmlSummary.message != "" || xmlSummary.nextAuth != "" || xmlSummary.nextService != "" {
+		assign("errorcode", xmlSummary.errorCode)
+		assign("result", xmlSummary.result)
+		assign("message", xmlSummary.message)
+		assign("nextauth", xmlSummary.nextAuth)
+		assign("nextservice", xmlSummary.nextService)
+		if m := ecPswMaskPattern.FindStringSubmatch(raw); len(m) == 2 {
+			assign("pswmask", m[1])
+		}
+		if reply.ErrorCode != "" || reply.Result != "" || reply.PswMask != "" {
+			return reply, true
+		}
+	}
+
+	return reply, false
+}
+
+func formatUnparsedECResponseError(prefix string, res ecHTTPResult) error {
+	raw := string(bytes.TrimSpace(res.data))
+	var details []string
+	if res.finalPath != "" {
+		details = append(details, "path="+sanitizeDetail(res.finalPath, 80))
+	}
+	if res.contentType != "" {
+		ct, _, _ := strings.Cut(res.contentType, ";")
+		if ct = strings.TrimSpace(ct); ct != "" {
+			details = append(details, "type="+sanitizeDetail(ct, 40))
+		}
+	}
+	if m := ecJSAlertPattern.FindStringSubmatch(raw); len(m) == 2 {
+		if alert := sanitizeDetail(m[1], 120); alert != "" {
+			details = append(details, alert)
+		}
+	} else if m := ecHTMLTitlePattern.FindStringSubmatch(raw); len(m) == 2 {
+		if title := sanitizeDetail(m[1], 80); title != "" {
+			details = append(details, "title="+title)
+		}
+	} else if raw != "" && !strings.Contains(raw, "<") {
+		if plain := sanitizeDetail(raw, 120); plain != "" {
+			details = append(details, plain)
+		}
+	}
+	if len(details) == 0 {
+		return errors.New(prefix)
+	}
+	return fmt.Errorf("%s（%s）", prefix, strings.Join(details, "，"))
 }
 
 func (a *easyConnectAuthenticator) handleAuthResponse(reply ecAuthResponse) error {
@@ -967,9 +1135,25 @@ func (a *easyConnectAuthenticator) submitPasswordChange(ctx context.Context, old
 		"newpsw":            {newPassword},
 		"svpn_req_randcode": {csrfCode},
 	}
-	reply, err := a.requestAuth(ctx, "/por/changepwd.csp?cknote=0", form)
+	res, err := a.doRequestMeta(ctx, "/por/changepwd.csp?cknote=0&type=cs", form)
 	if err != nil {
 		return fmt.Errorf("提交修改密码失败：%w", err)
+	}
+	trimmed := bytes.TrimPrefix(bytes.TrimSpace(res.data), []byte("\xef\xbb\xbf"))
+	var reply ecAuthResponse
+	if xmlErr := xml.Unmarshal(trimmed, &reply); xmlErr != nil {
+		fallback, ok := parseECAuthResponseLenient(trimmed)
+		if !ok {
+			if alertMatch := ecJSAlertPattern.FindStringSubmatch(string(trimmed)); len(alertMatch) == 2 {
+				msg := sanitizeDetail(alertMatch[1], 120)
+				if strings.Contains(msg, "修改密码成功") || strings.Contains(strings.ToLower(msg), "change password success") {
+					return nil
+				}
+				return fmt.Errorf("修改密码失败：%s", msg)
+			}
+			return fmt.Errorf("提交修改密码失败：%w", formatUnparsedECResponseError("无法解析 EasyConnect 网关认证响应", res))
+		}
+		reply = fallback
 	}
 	if reply.TwfID != "" {
 		a.twfID = reply.TwfID

@@ -587,3 +587,48 @@ func TestEasyConnectManualPasswordChange(t *testing.T) {
 		t.Fatalf("expected notified=NewPass!23 and logout, got notified=%q loggedOut=%v", notified, loggedOut.Load())
 	}
 }
+
+func TestEasyConnectChangePasswordNonStandardResponses(t *testing.T) {
+	var body atomic.Value
+	var contentType atomic.Value
+	var gotTypeParam atomic.Value
+	body.Store(`<ChangePwd><ErrorCode>1</ErrorCode><Result>1</Result></ChangePwd>`)
+	contentType.Store("text/xml; charset=utf-8")
+
+	srv, serverHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotTypeParam.Store(r.URL.Query().Get("type"))
+		w.Header().Set("Content-Type", contentType.Load().(string))
+		fmt.Fprint(w, body.Load().(string))
+	})
+	a := &easyConnectAuthenticator{server: serverHost, httpClient: srv.Client()}
+
+	// Non-<Auth> root element XML succeeds and sends type=cs.
+	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err != nil {
+		t.Fatalf("expected non-<Auth> XML success, got %v", err)
+	}
+	if gotTypeParam.Load().(string) != "cs" {
+		t.Fatalf("expected type=cs query param, got %q", gotTypeParam.Load().(string))
+	}
+
+	// Non-UTF-8 XML declaration with PswMask still extracts policy message.
+	body.Store(`<?xml version="1.0" encoding="gb2312"?><Response><ErrorCode>1</ErrorCode><Result>0</Result><PswMask>512</PswMask></Response>`)
+	if err := a.submitPasswordChange(context.Background(), "old", "old", "csrf"); err == nil || !strings.Contains(err.Error(), "不能与旧密码相同") {
+		t.Fatalf("expected PswMask 512 error, got %v", err)
+	}
+
+	// HTML JS alert failure surfaces sanitized alert text.
+	contentType.Store("text/html; charset=utf-8")
+	body.Store(`<html><script>alert("原密码错误");</script></html>`)
+	if err := a.submitPasswordChange(context.Background(), "bad", "new", "csrf"); err == nil || !strings.Contains(err.Error(), "原密码错误") {
+		t.Fatalf("expected alert failure message, got %v", err)
+	}
+
+	// HTML page with title surfaces diagnostic path/content-type/title without raw tags.
+	body.Store(`<html><head><title>Portal Error</title></head><body>TWFID=secret123</body></html>`)
+	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err == nil ||
+		!strings.Contains(err.Error(), "/por/changepwd.csp") ||
+		!strings.Contains(err.Error(), "title=Portal Error") ||
+		strings.Contains(err.Error(), "secret123") {
+		t.Fatalf("unexpected diagnostic error: %v", err)
+	}
+}
