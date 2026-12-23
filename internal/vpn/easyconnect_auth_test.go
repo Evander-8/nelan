@@ -20,16 +20,17 @@ import (
 func TestHIDFormFromMAC(t *testing.T) {
 	for _, mac := range []string{"02:ab:00:00:00:01", "02-AB-00-00-00-01", "02ab.0000.0001"} {
 		t.Run(mac, func(t *testing.T) {
-			form, macUsed, err := (easyConnectHIDOptions{MACAddress: mac, Hostname: "TEST-PC"}).form(nil)
+			form, macUsed, hostUsed, err := (easyConnectHIDOptions{MACAddress: mac, Hostname: "TEST-PC"}).form(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			// MD5 of raw 6 address bytes, uppercased hex (not MD5 of formatted text).
 			if macUsed != "02-ab-00-00-00-01" ||
+				hostUsed != "TEST-PC" ||
 				form.Get("hid") != "3EF96F2439D01059F419D5256CA4F037" ||
 				form.Get("macaddress") != "02-ab-00-00-00-01" ||
 				form.Get("hostname") != "VEVTVC1QQw==" {
-				t.Fatalf("unexpected HID form: macUsed=%q form=%v", macUsed, form)
+				t.Fatalf("unexpected HID form: macUsed=%q hostUsed=%q form=%v", macUsed, hostUsed, form)
 			}
 		})
 	}
@@ -38,7 +39,7 @@ func TestHIDFormFromMAC(t *testing.T) {
 	if err != nil {
 		t.Skip("cannot read local hostname")
 	}
-	form, _, err := (easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01"}).form(nil)
+	form, _, _, err := (easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01"}).form(nil)
 	if err != nil {
 		t.Fatalf("default hostname form failed: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestHIDFormFromMAC(t *testing.T) {
 		{MACAddress: "02:ab:00:00:00:01", Hostname: "bad\nhost"},
 		{MACAddress: "02:ab:00:00:00:01", Hostname: strings.Repeat("a", 256)},
 	} {
-		if _, _, err := bad.form(nil); err == nil {
+		if _, _, _, err := bad.form(nil); err == nil {
 			t.Fatalf("expected error for %+v", bad)
 		}
 	}
@@ -226,11 +227,19 @@ func TestEasyConnectAuthHIDAndSMSFlow(t *testing.T) {
 		}
 	})
 
+	var confirmResult atomic.Bool
+	var confirmAsked atomic.Int32
 	ask := func(_ context.Context, ch Challenge) (Answer, error) {
 		switch ch.Kind {
 		case "text-captcha":
 			captchaAsked.Store(true)
 			return Answer{Text: "ABCD"}, nil
+		case "confirm":
+			confirmAsked.Add(1)
+			if ch.CodeKind != "hid-register" || !strings.Contains(ch.Message, "02-ab-00-00-00-01") || !strings.Contains(ch.Message, "TEST-PC") {
+				t.Errorf("unexpected confirm challenge: %+v", ch)
+			}
+			return Answer{Confirm: confirmResult.Load()}, nil
 		case "code":
 			if ch.CodeKind == "sms" {
 				smsAsked.Store(true)
@@ -258,22 +267,33 @@ func TestEasyConnectAuthHIDAndSMSFlow(t *testing.T) {
 		}
 	}
 
-	// 1. Unregistered device with Register=false returns ErrHIDRegistrationRequired and clears twfID.
+	// 1. Unregistered device with Register=false prompts confirmation; declining returns ErrHIDRegistrationRequired.
 	a1 := makeAuth(false)
 	if sid, err := a1.authenticate(context.Background()); !errors.Is(err, ErrHIDRegistrationRequired) || sid != "" || a1.twfID != "" {
 		t.Fatalf("expected ErrHIDRegistrationRequired with empty sid, got sid=%q err=%v", sid, err)
 	}
-	if !captchaAsked.Load() {
-		t.Fatal("expected captcha challenge to be requested")
+	if !captchaAsked.Load() || confirmAsked.Load() != 1 || submitCount.Load() != 0 {
+		t.Fatalf("expected captcha+confirm without submit, captcha=%t confirm=%d submit=%d", captchaAsked.Load(), confirmAsked.Load(), submitCount.Load())
 	}
 
-	// 2. Register=true submits binding application and returns ErrHIDApprovalPending (20200).
-	a2 := makeAuth(true)
+	// 2. Register=false with user confirmation submits binding application and returns ErrHIDApprovalPending (20200).
+	confirmResult.Store(true)
+	a2 := makeAuth(false)
 	if sid, err := a2.authenticate(context.Background()); !errors.Is(err, ErrHIDApprovalPending) || sid != "" || a2.twfID != "" {
 		t.Fatalf("expected ErrHIDApprovalPending (20200), got sid=%q err=%v", sid, err)
 	}
-	if submitCount.Load() != 1 {
-		t.Fatalf("expected exactly 1 submithid call, got %d", submitCount.Load())
+	if confirmAsked.Load() != 2 || submitCount.Load() != 1 {
+		t.Fatalf("expected confirm=2 and exactly 1 submithid call, got confirm=%d submit=%d", confirmAsked.Load(), submitCount.Load())
+	}
+
+	// 2b. Register=true bypasses confirmation prompt directly.
+	hidCode.Store("20046")
+	a2b := makeAuth(true)
+	if sid, err := a2b.authenticate(context.Background()); !errors.Is(err, ErrHIDApprovalPending) || sid != "" {
+		t.Fatalf("expected ErrHIDApprovalPending (20200) for Register=true, got sid=%q err=%v", sid, err)
+	}
+	if confirmAsked.Load() != 2 || submitCount.Load() != 2 {
+		t.Fatalf("Register=true should bypass confirm and submit, got confirm=%d submit=%d", confirmAsked.Load(), submitCount.Load())
 	}
 
 	// 3. Pending approval (20202) returns ErrHIDApprovalPending without re-submitting.
@@ -283,7 +303,7 @@ func TestEasyConnectAuthHIDAndSMSFlow(t *testing.T) {
 	if !errors.Is(err, ErrHIDApprovalPending) || sid != "" || !strings.Contains(err.Error(), "20202") || !strings.Contains(err.Error(), "contact IT") {
 		t.Fatalf("expected pending 20202 with admin hint, got sid=%q err=%v", sid, err)
 	}
-	if submitCount.Load() != 1 {
+	if submitCount.Load() != 2 {
 		t.Fatalf("expected no additional submithid call for 20202, got %d", submitCount.Load())
 	}
 

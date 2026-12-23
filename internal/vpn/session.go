@@ -45,6 +45,7 @@ type Answer struct {
 	Points            [][2]int
 	Width, Height     int
 	SkipSecondaryAuth bool
+	Confirm           bool
 }
 
 type resource struct {

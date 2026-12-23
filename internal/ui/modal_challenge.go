@@ -43,6 +43,11 @@ func challengeStepTitle(ch vpn.Challenge) string {
 		return "图形验证码"
 	case "external":
 		return "浏览器认证"
+	case "confirm":
+		if ch.CodeKind == "hid-register" {
+			return "设备绑定确认"
+		}
+		return "操作确认"
 	case "code":
 		switch ch.CodeKind {
 		case "sms":
@@ -93,6 +98,12 @@ func (w *workspace) renderChallengeModal() {
 		}
 
 		renderFooter := func(submitDisabled func() bool, onSubmit func()) {
+			submitText := "提交验证"
+			if id := w.challengeProfileID.Peek(); id != "" {
+				if p := lookup(w.state.Peek(), id); p.Pending != nil && p.Pending.Challenge.Kind == "confirm" {
+					submitText = "提交申请"
+				}
+			}
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
 				kit.Button("取消登录",
 					kit.WithVariant(kit.ButtonSecondary),
@@ -101,7 +112,7 @@ func (w *workspace) renderChallengeModal() {
 					kit.WithOnClick(cancelChallenge),
 				)
 				if onSubmit != nil {
-					kit.Button("提交验证",
+					kit.Button(submitText,
 						kit.WithVariant(kit.ButtonPrimary),
 						kit.WithSize(kit.SizeMD),
 						kit.WithLoading(waitingNext),
@@ -192,6 +203,30 @@ func (w *workspace) renderChallengeModal() {
 
 				if ch.Kind == "click-captcha" {
 					w.renderClickCaptchaStep(id, prompt, ch, waitingNext, errMsg, renderFooter)
+					return
+				}
+
+				if ch.Kind == "confirm" {
+					ui.Show(waitingNext, func() {
+						ui.Row().Style(
+							style.Align(style.Center),
+							style.Gap(6),
+							style.NoShrink(true),
+							kit.CollapseTransition,
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							style.Exit(style.Collapse(true), style.Opacity(0)),
+						).Children(func() {
+							kit.Spinner(12, kit.Tokens.AccentFg)
+							ui.Text("正在提交绑定申请…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+						})
+					})
+					renderFooter(waitingNext.Get, func() {
+						if waitingNext.Peek() {
+							return
+						}
+						waitingNext.Set(true)
+						w.service.Answer(id, prompt.ID, vpn.Answer{Confirm: true})
+					})
 					return
 				}
 

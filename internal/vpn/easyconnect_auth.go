@@ -206,27 +206,27 @@ func pickLocalMAC(ifaces []net.Interface, preferredIP net.IP) string {
 	return formatHIDMAC(candidates[0].iface.HardwareAddr)
 }
 
-func (o easyConnectHIDOptions) form(preferredIP net.IP) (url.Values, string, error) {
+func (o easyConnectHIDOptions) form(preferredIP net.IP) (url.Values, string, string, error) {
 	macAddress := strings.TrimSpace(o.MACAddress)
 	if macAddress == "" {
 		macAddress = detectLocalMAC(preferredIP)
 		if macAddress == "" {
-			return nil, "", errors.New("EasyConnect 网关要求硬件认证（auth/hid），但无法自动获取本机网卡 MAC，请在接入点「硬件认证」中手动填写")
+			return nil, "", "", errors.New("EasyConnect 网关要求硬件认证（auth/hid），但无法自动获取本机网卡 MAC，请在接入点「硬件认证」中手动填写")
 		}
 	}
 	mac, err := net.ParseMAC(macAddress)
 	if err != nil || len(mac) != 6 {
-		return nil, "", errors.New("硬件特征码认证需要有效的 6 字节 MAC 地址（如 AA-BB-CC-DD-EE-FF 或 AA:BB:CC:DD:EE:FF）")
+		return nil, "", "", errors.New("硬件特征码认证需要有效的 6 字节 MAC 地址（如 AA-BB-CC-DD-EE-FF 或 AA:BB:CC:DD:EE:FF）")
 	}
 	hostname := strings.TrimSpace(o.Hostname)
 	if hostname == "" {
 		hostname, err = os.Hostname()
 		if err != nil {
-			return nil, "", fmt.Errorf("无法获取本机主机名用于硬件特征码认证：%w", err)
+			return nil, "", "", fmt.Errorf("无法获取本机主机名用于硬件特征码认证：%w", err)
 		}
 	}
 	if hostname == "" || len(hostname) > 255 || !utf8.ValidString(hostname) || strings.ContainsFunc(hostname, unicode.IsControl) {
-		return nil, "", errors.New("硬件认证主机名须为 1 至 255 字节的有效 UTF-8 文本，且不能包含控制字符")
+		return nil, "", "", errors.New("硬件认证主机名须为 1 至 255 字节的有效 UTF-8 文本，且不能包含控制字符")
 	}
 	// Matches EasyConnect M7.6.8R2's MAC branch (Mythologyli/zju-connect#170):
 	// MD5 of raw 6 address bytes, uppercased hex. Used strictly for wire compatibility.
@@ -236,7 +236,7 @@ func (o easyConnectHIDOptions) form(preferredIP net.IP) (url.Values, string, err
 		"hid":        {strings.ToUpper(hex.EncodeToString(digest[:]))},
 		"hostname":   {base64.StdEncoding.EncodeToString([]byte(hostname))},
 		"macaddress": {formattedMAC},
-	}, formattedMAC, nil
+	}, formattedMAC, hostname, nil
 }
 
 // Structured XML reply keeps session tokens out of error messages.
@@ -569,8 +569,27 @@ func (a *easyConnectAuthenticator) loginAuthAndPassword(ctx context.Context) err
 	return a.handleAuthResponse(reply)
 }
 
+func (a *easyConnectAuthenticator) confirmHIDRegistration(ctx context.Context, macUsed, hostUsed string) (bool, error) {
+	if a.hid.Register {
+		return true, nil
+	}
+	if a.ask == nil {
+		return false, nil
+	}
+	msg := fmt.Sprintf("此设备尚未在 EasyConnect 网关绑定，提交后需等待管理员审批。\n\n设备 MAC：%s\n设备主机名：%s\n\n是否使用上述信息提交设备绑定申请？", macUsed, hostUsed)
+	ans, err := a.ask(ctx, Challenge{
+		Kind:     "confirm",
+		CodeKind: "hid-register",
+		Message:  msg,
+	})
+	if err != nil {
+		return false, err
+	}
+	return ans.Confirm, nil
+}
+
 func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAttempted *bool) error {
-	form, macUsed, err := a.hid.form(a.lastLocalIP())
+	form, macUsed, hostUsed, err := a.hid.form(a.lastLocalIP())
 	if err != nil {
 		return err
 	}
@@ -588,11 +607,15 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	path := "/por/login_hid.csp?manual_submit=1&apiversion=1"
 	switch strings.TrimSpace(config.Result) {
 	case "1":
-		// Gateway requests binding registration directly; still require explicit opt-in.
-		if !a.hid.Register {
-			return fmt.Errorf("%w（MAC %s）：请在接入点「硬件认证」中开启「未绑定时自动提交绑定申请」后重试", ErrHIDRegistrationRequired, macUsed)
-		}
+		// Gateway requests binding registration directly; confirm before submitting.
 		if !*registrationAttempted {
+			confirmed, confirmErr := a.confirmHIDRegistration(ctx, macUsed, hostUsed)
+			if confirmErr != nil {
+				return confirmErr
+			}
+			if !confirmed {
+				return fmt.Errorf("%w（MAC %s）：已取消提交，或可在接入点「硬件认证」中开启自动申请", ErrHIDRegistrationRequired, macUsed)
+			}
 			path = "/por/submithid.csp?apiversion=1"
 			*registrationAttempted = true
 		} else {
@@ -613,8 +636,12 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	}
 
 	if reply.ErrorCode == ecHIDCodeVerificationFailed && !*registrationAttempted {
-		if !a.hid.Register {
-			return fmt.Errorf("%w（MAC %s，错误码 %s）：请在接入点「硬件认证」中开启「未绑定时自动提交绑定申请」后重试", ErrHIDRegistrationRequired, macUsed, reply.ErrorCode)
+		confirmed, confirmErr := a.confirmHIDRegistration(ctx, macUsed, hostUsed)
+		if confirmErr != nil {
+			return confirmErr
+		}
+		if !confirmed {
+			return fmt.Errorf("%w（MAC %s，错误码 %s）：已取消提交，或可在接入点「硬件认证」中开启自动申请", ErrHIDRegistrationRequired, macUsed, reply.ErrorCode)
 		}
 		*registrationAttempted = true
 		// submithid.csp accepts only hid, hostname and macaddress (no ignore or manual_submit).

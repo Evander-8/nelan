@@ -277,6 +277,11 @@ func challengeLabel(c vpn.Challenge) string {
 		return "图形验证码"
 	case "external":
 		return "浏览器认证"
+	case "confirm":
+		if c.CodeKind == "hid-register" {
+			return "设备绑定确认"
+		}
+		return "操作确认"
 	case "code":
 		if c.CodeKind != "" {
 			return "动态验证/" + c.CodeKind

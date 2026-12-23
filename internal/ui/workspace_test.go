@@ -1273,3 +1273,61 @@ func TestProfileModalEasyConnectSwitchAndSummary(t *testing.T) {
 	}
 	assertCleanUI(t, tt)
 }
+
+func TestHIDRegistrationConfirmChallengeModal(t *testing.T) {
+	got := make(chan vpn.Answer, 1)
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, _ vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+		ans, err := ask(ctx, vpn.Challenge{
+			Kind:     "confirm",
+			CodeKind: "hid-register",
+			Message:  "此设备尚未在 EasyConnect 网关绑定。\n\n设备 MAC：02-ab-00-00-00-01\n设备主机名：TEST-PC",
+		})
+		if err != nil {
+			return nil, err
+		}
+		got <- ans
+		return nil, vpn.ErrHIDApprovalPending
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if err := svc.SaveProfileWithPassword(store.Profile{
+		ID: "ec1", Name: "EC 办公网", Protocol: store.ProtocolEasyConnect, Gateway: "ec.example.edu", Username: "alice",
+	}, "secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+
+	if err := svc.Connect("ec1", ""); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !tt.HasText("设备绑定确认") {
+		tt.Advance(20 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for confirm modal, texts=%v", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !tt.HasText("提交申请") {
+		t.Fatalf("expected 提交申请 button, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("提交申请"); err != nil {
+		t.Fatalf("click 提交申请: %v", err)
+	}
+	tt.Advance(50 * time.Millisecond)
+
+	select {
+	case ans := <-got:
+		if !ans.Confirm {
+			t.Fatalf("expected Confirm=true, got %+v", ans)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for confirm answer")
+	}
+	assertCleanUI(t, tt)
+}
