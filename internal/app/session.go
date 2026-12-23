@@ -89,7 +89,11 @@ func (s *Service) connectWithStatus(id, passphrase string) (bool, error) {
 	s.connections[id] = current
 	s.rebuildLocked()
 	profile := s.config.Profiles[index]
-	s.logs.Addf(LogInfo, "接入点「%s」开始登录（%s）", profile.Name, profile.Method)
+	loginLabel := profile.Method
+	if profile.NormalizedProtocol() == store.ProtocolEasyConnect {
+		loginLabel = "EasyConnect"
+	}
+	s.logs.Addf(LogInfo, "接入点「%s」开始登录（%s）", profile.Name, loginLabel)
 	s.workers.Go(func() { s.login(ctx, profile, current, passphrase != "", false) })
 	return true, nil
 }
@@ -156,7 +160,8 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		resume = stripSessionBytes(resume)
 	}
 	settings := atrust.Settings{
-		Gateway: profile.Gateway, Method: profile.Method, Username: profile.Username,
+		Protocol: profile.NormalizedProtocol(),
+		Gateway:  profile.Gateway, Method: profile.Method, Username: profile.Username,
 		Password: passphrase, Domain: profile.Domain, Phone: profile.Phone, Resume: resume,
 	}
 	if renewing {

@@ -532,7 +532,7 @@ func (w *workspace) renderHomePage() {
 					kit.EmptyState(
 						kit.IconServer,
 						"还没有配置接入点",
-						"添加一个 aTrust 网关接入点，即可连接内网应用并使用统一 SOCKS5 / 系统代理 / TUN。",
+						"添加一个 aTrust 或 EasyConnect 网关接入点，即可连接内网应用并使用统一 SOCKS5 / 系统代理 / TUN。",
 						nil,
 					)
 				})

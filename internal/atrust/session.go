@@ -25,6 +25,7 @@ import (
 )
 
 type Settings struct {
+	Protocol                                           string
 	ResumeOnly                                         bool
 	Gateway, Method, Username, Password, Domain, Phone string
 	Resume                                             []byte
@@ -51,6 +52,7 @@ type resource struct {
 
 type Session struct {
 	client       *atrust.Client
+	ec           *easyConnectClient
 	underlay     *underlay.Dialer
 	dialUnderlay func(context.Context, string, string) (net.Conn, error)
 	zeroRTT      bool
@@ -79,6 +81,9 @@ func localizeContextError(err error, timeoutMsg, canceledMsg string) error {
 }
 
 func Connect(ctx context.Context, settings Settings, ask func(context.Context, Challenge) (Answer, error)) (*Session, error) {
+	if strings.EqualFold(strings.TrimSpace(settings.Protocol), "easyconnect") {
+		return connectEasyConnect(ctx, settings, ask)
+	}
 	gateway, err := url.Parse(settings.Gateway)
 	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
 		return nil, errors.New("网关地址无效")
@@ -443,6 +448,9 @@ func markDNSExpired(ctx context.Context) {
 }
 
 func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (net.Conn, error) {
+	if s.ec != nil {
+		return s.ec.dial(ctx, target, r)
+	}
 	ip := net.ParseIP(target.Host)
 	domain := ""
 	if r.Domain != "" {
@@ -477,6 +485,9 @@ func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (
 func (s *Session) Close() error {
 	if s == nil {
 		return nil
+	}
+	if s.ec != nil {
+		s.ec.Close()
 	}
 	if s.client != nil {
 		s.client.Close()

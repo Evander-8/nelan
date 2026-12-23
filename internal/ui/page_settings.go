@@ -65,7 +65,7 @@ type thanksProject struct {
 
 var openSourceThanks = []thanksProject{
 	{name: "MyGo", desc: "纯 Go 跨平台桌面 GUI 框架", url: "https://github.com/egoist/mygo"},
-	{name: "zju-connect", desc: "aTrust 协议与隧道底层支持", url: "https://github.com/Mythologyli/zju-connect"},
+	{name: "zju-connect", desc: "aTrust / EasyConnect 协议与隧道底层支持", url: "https://github.com/Mythologyli/zju-connect"},
 	{name: "sing-tun", desc: "跨平台 TUN 虚拟网卡实现", url: "https://github.com/SagerNet/sing-tun"},
 	{name: "gVisor", desc: "用户态网络协议栈 (netstack)", url: "https://github.com/google/gvisor"},
 	{name: "aTrustHub", desc: "多接入点管理与分流产品参考", url: "https://github.com/weigram/aTrustHub"},
@@ -512,7 +512,7 @@ func (w *workspace) renderSettingsPage() {
 								return "v" + v
 							}, kit.ToneAccent)
 						})
-						ui.Text("多接入点 aTrust 桌面客户端").Style(kit.TextMuted)
+						ui.Text("多接入点 aTrust / EasyConnect 桌面客户端").Style(kit.TextMuted)
 						ui.Text("开源协议 AGPL-3.0").Style(kit.TextCaption)
 					})
 					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {

@@ -2475,7 +2475,7 @@ func TestHomeEmptyStateWithoutRedundantAddButton(t *testing.T) {
 
 	for _, want := range []string{
 		"还没有配置接入点",
-		"添加一个 aTrust 网关接入点，即可连接内网应用并使用统一 SOCKS5 / 系统代理 / TUN。",
+		"添加一个 aTrust 或 EasyConnect 网关接入点，即可连接内网应用并使用统一 SOCKS5 / 系统代理 / TUN。",
 		"添加接入点",
 	} {
 		if !tt.HasText(want) {

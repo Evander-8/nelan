@@ -84,6 +84,19 @@ var (
 		kit.HoverTransition,
 	)
 
+	profileProtocols = []struct{ label, id string }{
+		{"aTrust", store.ProtocolATrust},
+		{"EasyConnect", store.ProtocolEasyConnect},
+	}
+
+	profileProtocolLabels = func() []string {
+		out := make([]string, len(profileProtocols))
+		for i, p := range profileProtocols {
+			out[i] = p.label
+		}
+		return out
+	}()
+
 	loginMethods = []struct{ label, id string }{
 		{"账号密码", "auth/psw"},
 		{"短信验证码", "auth/smsCheckCode"},
@@ -1039,6 +1052,22 @@ func countOnline(state app.State) int {
 	return n
 }
 
+func protocolLabelFor(id string) string {
+	if strings.EqualFold(strings.TrimSpace(id), store.ProtocolEasyConnect) {
+		return profileProtocols[1].label
+	}
+	return profileProtocols[0].label
+}
+
+func protocolIDFor(label string) string {
+	for _, p := range profileProtocols {
+		if p.label == label {
+			return p.id
+		}
+	}
+	return profileProtocols[0].id
+}
+
 func methodLabelFor(id string) string {
 	for _, m := range loginMethods {
 		if m.id == id {
@@ -1238,6 +1267,12 @@ func (w *workspace) renderTitlebarUpdateBadge(c *ui.Context) {
 }
 
 func formatMethodSummary(p store.Profile) string {
+	if p.NormalizedProtocol() == store.ProtocolEasyConnect {
+		if strings.TrimSpace(p.Username) != "" {
+			return "EasyConnect · " + p.Username
+		}
+		return "EasyConnect"
+	}
 	label := methodLabelFor(p.Method)
 	switch p.Method {
 	case "auth/smsCheckCode":

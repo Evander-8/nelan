@@ -1217,3 +1217,49 @@ func TestHomeModeSwitchSpinnerAligned(t *testing.T) {
 	checkCard("系统代理", "home-proxy-icon", proxySys.started, proxySys.release)
 	assertCleanUI(t, tt)
 }
+
+func TestProfileModalEasyConnectSwitchAndSummary(t *testing.T) {
+	if got := formatMethodSummary(store.Profile{Protocol: store.ProtocolEasyConnect, Username: "alice"}); got != "EasyConnect · alice" {
+		t.Fatalf("formatMethodSummary EasyConnect = %q, want EasyConnect · alice", got)
+	}
+	if got := formatMethodSummary(store.Profile{Protocol: store.ProtocolEasyConnect}); got != "EasyConnect" {
+		t.Fatalf("formatMethodSummary EasyConnect blank = %q, want EasyConnect", got)
+	}
+
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		return nil, fmt.Errorf("unused")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+
+	if err := tt.Click("添加接入点"); err != nil {
+		t.Fatalf("open profile modal: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("协议类型") || !tt.HasText("检测") {
+		t.Fatalf("expected protocol selector and detect button in aTrust mode, texts=%v", tt.Texts())
+	}
+
+	// Switch protocol to EasyConnect.
+	if err := tt.Click("aTrust"); err != nil {
+		t.Fatalf("open protocol dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("EasyConnect"); err != nil {
+		t.Fatalf("select EasyConnect: %v", err)
+	}
+	tt.Frame()
+
+	if tt.HasText("检测") || tt.HasText("认证方式") {
+		t.Fatalf("aTrust-only controls should be hidden in EasyConnect mode, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("EasyConnect 登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证。") {
+		t.Fatalf("expected EasyConnect helper hint, texts=%v", tt.Texts())
+	}
+	assertCleanUI(t, tt)
+}

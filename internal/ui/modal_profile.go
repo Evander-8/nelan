@@ -17,7 +17,7 @@ import (
 )
 
 func (w *workspace) renderProfileModal() {
-	kit.ModalFor(w.form, 480, func(draft *profileModalState, panel ui.Element) {
+	kit.ModalFor(w.form, 500, func(draft *profileModalState, panel ui.Element) {
 		c := ui.Current()
 		modalAlive := true
 		var detectCancel context.CancelFunc
@@ -32,6 +32,7 @@ func (w *workspace) renderProfileModal() {
 		hasSavedPW := !draft.IsNew && w.service.HasSavedPassword(profile.ID)
 
 		name := ui.NewSignal(profile.Name)
+		protocolLabel := ui.NewSignal(protocolLabelFor(profile.NormalizedProtocol()))
 		gateway := ui.NewSignal(profile.Gateway)
 		methodLabel := ui.NewSignal(methodLabelFor(profile.Method))
 		username := ui.NewSignal(profile.Username)
@@ -40,6 +41,10 @@ func (w *workspace) renderProfileModal() {
 		domain := ui.NewSignal(profile.Domain)
 		autoLogin := ui.NewSignal(profile.AutoLogin)
 		remember := ui.NewSignal(profile.Remember)
+
+		isEasyConnect := func() bool {
+			return protocolIDFor(protocolLabel.Get()) == store.ProtocolEasyConnect
+		}
 
 		saving := ui.NewSignal(false)
 		detecting := ui.NewSignal(false)
@@ -126,9 +131,11 @@ func (w *workspace) renderProfileModal() {
 				return
 			}
 			errMsg.Set("")
+			proto := protocolIDFor(protocolLabel.Peek())
 			next := store.Profile{
 				ID:        profile.ID,
 				Name:      name.Peek(),
+				Protocol:  proto,
 				Gateway:   gateway.Peek(),
 				Method:    methodIDFor(methodLabel.Peek()),
 				Username:  username.Peek(),
@@ -138,6 +145,11 @@ func (w *workspace) renderProfileModal() {
 				AutoLogin: autoLogin.Peek(),
 			}
 			pw := password.Peek()
+			if proto == store.ProtocolEasyConnect {
+				next.Method = "auth/psw"
+				next.Domain = ""
+				next.Phone = ""
+			}
 			if next.Method == "auth/psw" && pw != "" {
 				next.Remember = true
 			}
@@ -182,14 +194,32 @@ func (w *workspace) renderProfileModal() {
 
 			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.PaddingRight(2), style.PaddingBottom(4)).Children(func() {
-					kit.TextField(name,
-						kit.WithLabel("名称"),
-						kit.WithPlaceholder("例如：办公网 / 校园网"),
-						kit.WithKey("field-profile-name"),
-						kit.WithFullWidth(),
-					)
+					// Name + Protocol row
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(10)).Children(func() {
+						ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							kit.TextField(name,
+								kit.WithLabel("名称"),
+								kit.WithPlaceholder("例如：办公网 / 校园网"),
+								kit.WithKey("field-profile-name"),
+								kit.WithFullWidth(),
+							)
+						})
+						ui.Column().Style(style.Width(148), style.NoShrink(true), style.Gap(6)).Children(func() {
+							ui.Text("协议类型").Style(
+								style.FontSize(12.5),
+								style.FontWeight(style.Medium),
+								style.TextColor(kit.Tokens.TextSecondary),
+							)
+							kit.Select(protocolLabel, profileProtocolLabels,
+								kit.WithKey("field-profile-protocol"),
+								kit.WithAriaLabel("协议类型"),
+								kit.WithSelectWidth(148),
+								kit.WithFullWidth(),
+							)
+						})
+					})
 
-					// Gateway + inline Detect button
+					// Gateway + inline Detect button (Detect is aTrust-only)
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(8)).Children(func() {
 						ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 							kit.TextField(gateway,
@@ -199,94 +229,26 @@ func (w *workspace) renderProfileModal() {
 								kit.WithFullWidth(),
 							)
 						})
-						kit.Button(func() string {
-							if detecting.Get() {
-								return "检测中"
-							}
-							return "检测"
-						},
-							kit.WithVariant(kit.ButtonSecondary),
-							kit.WithSize(kit.SizeMD),
-							kit.WithIcon(kit.IconSearch),
-							kit.WithLoading(detecting),
-							kit.WithKey("btn-detect-gateway"),
-							kit.WithDisabled(detecting),
-							kit.WithOnClick(runDetect),
-						)
-					})
-
-					// Detected options quick-fill pills
-					ui.Show(func() bool { return detectFeedback.Get() != "" }, func() {
-						ui.Text(detectFeedback).Style(
-							kit.TextCaption,
-							style.TextColor(kit.Tokens.Success),
-							style.NoShrink(true),
-							kit.CollapseTransition,
-							style.Enter(style.Collapse(true), style.Opacity(0)),
-							style.Exit(style.Collapse(true), style.Opacity(0)),
-						)
-					})
-					ui.Show(func() bool { return detectErr.Get() != "" }, func() {
-						ui.Text(detectErr).Style(
-							kit.TextCaption,
-							style.TextColor(kit.Tokens.Danger),
-							style.NoShrink(true),
-							kit.CollapseTransition,
-							style.Enter(style.Collapse(true), style.Opacity(0)),
-							style.Exit(style.Collapse(true), style.Opacity(0)),
-						)
-					})
-					ui.Show(func() bool { return len(detectedOpts.Get()) > 0 }, func() {
-						ui.Row().Style(
-							style.Width(style.Fill),
-							style.Wrap(true),
-							style.Gap(6),
-							style.NoShrink(true),
-							kit.CollapseTransition,
-							style.Enter(style.Collapse(true), style.Opacity(0)),
-							style.Exit(style.Collapse(true), style.Opacity(0)),
-						).Children(func() {
-							ui.For(detectedOpts.Get, func(opt atrust.AuthOption) string {
-								return opt.AuthType + "|" + opt.LoginDomain + "|" + opt.AuthName
-							}, func(opt atrust.AuthOption) {
-								pillLabel := formatDetectedOption(opt)
-								if opt.Supported {
-									kit.Button(pillLabel,
-										kit.WithSize(kit.SizeSM),
-										kit.WithVariant(kit.ButtonSoftAccent),
-										kit.WithOnClick(func() {
-											methodLabel.Set(methodLabelFor(opt.AuthType))
-											domain.Set(opt.LoginDomain)
-										}),
-									)
-								} else {
-									kit.Button("不支持："+pillLabel,
-										kit.WithSize(kit.SizeSM),
-										kit.WithVariant(kit.ButtonSecondary),
-										kit.WithDisabled(true),
-									)
+						ui.Show(func() bool { return !isEasyConnect() }, func() {
+							kit.Button(func() string {
+								if detecting.Get() {
+									return "检测中"
 								}
-							})
+								return "检测"
+							},
+								kit.WithVariant(kit.ButtonSecondary),
+								kit.WithSize(kit.SizeMD),
+								kit.WithIcon(kit.IconSearch),
+								kit.WithLoading(detecting),
+								kit.WithKey("btn-detect-gateway"),
+								kit.WithDisabled(detecting),
+								kit.WithOnClick(runDetect),
+							)
 						})
 					})
 
-					// Auth Method select
-					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-						ui.Text("认证方式").Style(
-							style.FontSize(12.5),
-							style.FontWeight(style.Medium),
-							style.TextColor(kit.Tokens.TextSecondary),
-						)
-						kit.Select(methodLabel, loginMethodLabels,
-							kit.WithKey("field-profile-method"),
-							kit.WithAriaLabel("认证方式"),
-							kit.WithFullWidth(),
-						)
-					})
-
-					// Method-specific credentials
-					ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[0] }, func() {
-						ui.Row().Style(
+					ui.Show(isEasyConnect, func() {
+						ui.Column().Style(
 							style.Width(style.Fill),
 							style.Gap(10),
 							style.NoShrink(true),
@@ -294,46 +256,152 @@ func (w *workspace) renderProfileModal() {
 							style.Enter(style.Collapse(true), style.Opacity(0)),
 							style.Exit(style.Collapse(true), style.Opacity(0)),
 						).Children(func() {
-							ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-								kit.TextField(username,
-									kit.WithLabel("账号"),
-									kit.WithPlaceholder("输入登录账号"),
-									kit.WithKey("field-profile-username"),
-									kit.WithFullWidth(),
-								)
+							ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									kit.TextField(username,
+										kit.WithLabel("账号"),
+										kit.WithPlaceholder("输入登录账号"),
+										kit.WithKey("field-profile-username"),
+										kit.WithFullWidth(),
+									)
+								})
+								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									kit.TextField(password,
+										kit.WithLabel("密码"),
+										kit.WithPassword(true),
+										kit.WithPlaceholder(pwPlaceholder),
+										kit.WithKey("field-profile-password"),
+										kit.WithFullWidth(),
+									)
+								})
 							})
-							ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-								kit.TextField(password,
-									kit.WithLabel("密码"),
-									kit.WithPassword(true),
-									kit.WithPlaceholder(pwPlaceholder),
-									kit.WithKey("field-profile-password"),
-									kit.WithFullWidth(),
-								)
-							})
+							ui.Text("EasyConnect 登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证。").Style(kit.TextCaption)
 						})
 					})
 
-					ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[1] }, func() {
-						kit.TextField(phone,
-							kit.WithLabel("手机号"),
-							kit.WithPlaceholder("输入接收短信的手机号"),
-							kit.WithKey("field-profile-phone"),
-							kit.WithFullWidth(),
-						).Style(
-							style.NoShrink(true),
-							kit.CollapseTransition,
-							style.Enter(style.Collapse(true), style.Opacity(0)),
-							style.Exit(style.Collapse(true), style.Opacity(0)),
-						)
-					})
+					ui.Show(func() bool { return !isEasyConnect() }, func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+							// Detected options quick-fill pills
+							ui.Show(func() bool { return detectFeedback.Get() != "" }, func() {
+								ui.Text(detectFeedback).Style(
+									kit.TextCaption,
+									style.TextColor(kit.Tokens.Success),
+									style.NoShrink(true),
+									kit.CollapseTransition,
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
+								)
+							})
+							ui.Show(func() bool { return detectErr.Get() != "" }, func() {
+								ui.Text(detectErr).Style(
+									kit.TextCaption,
+									style.TextColor(kit.Tokens.Danger),
+									style.NoShrink(true),
+									kit.CollapseTransition,
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
+								)
+							})
+							ui.Show(func() bool { return len(detectedOpts.Get()) > 0 }, func() {
+								ui.Row().Style(
+									style.Width(style.Fill),
+									style.Wrap(true),
+									style.Gap(6),
+									style.NoShrink(true),
+									kit.CollapseTransition,
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
+								).Children(func() {
+									ui.For(detectedOpts.Get, func(opt atrust.AuthOption) string {
+										return opt.AuthType + "|" + opt.LoginDomain + "|" + opt.AuthName
+									}, func(opt atrust.AuthOption) {
+										pillLabel := formatDetectedOption(opt)
+										if opt.Supported {
+											kit.Button(pillLabel,
+												kit.WithSize(kit.SizeSM),
+												kit.WithVariant(kit.ButtonSoftAccent),
+												kit.WithOnClick(func() {
+													methodLabel.Set(methodLabelFor(opt.AuthType))
+													domain.Set(opt.LoginDomain)
+												}),
+											)
+										} else {
+											kit.Button("不支持："+pillLabel,
+												kit.WithSize(kit.SizeSM),
+												kit.WithVariant(kit.ButtonSecondary),
+												kit.WithDisabled(true),
+											)
+										}
+									})
+								})
+							})
 
-					kit.TextField(domain,
-						kit.WithLabel("认证域"),
-						kit.WithPlaceholder("认证域（可选）"),
-						kit.WithKey("field-profile-domain"),
-						kit.WithFullWidth(),
-					)
+							// Auth Method select
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+								ui.Text("认证方式").Style(
+									style.FontSize(12.5),
+									style.FontWeight(style.Medium),
+									style.TextColor(kit.Tokens.TextSecondary),
+								)
+								kit.Select(methodLabel, loginMethodLabels,
+									kit.WithKey("field-profile-method"),
+									kit.WithAriaLabel("认证方式"),
+									kit.WithFullWidth(),
+								)
+							})
+
+							// Method-specific credentials
+							ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[0] }, func() {
+								ui.Row().Style(
+									style.Width(style.Fill),
+									style.Gap(10),
+									style.NoShrink(true),
+									kit.CollapseTransition,
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
+								).Children(func() {
+									ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(username,
+											kit.WithLabel("账号"),
+											kit.WithPlaceholder("输入登录账号"),
+											kit.WithKey("field-profile-username"),
+											kit.WithFullWidth(),
+										)
+									})
+									ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										kit.TextField(password,
+											kit.WithLabel("密码"),
+											kit.WithPassword(true),
+											kit.WithPlaceholder(pwPlaceholder),
+											kit.WithKey("field-profile-password"),
+											kit.WithFullWidth(),
+										)
+									})
+								})
+							})
+
+							ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[1] }, func() {
+								kit.TextField(phone,
+									kit.WithLabel("手机号"),
+									kit.WithPlaceholder("输入接收短信的手机号"),
+									kit.WithKey("field-profile-phone"),
+									kit.WithFullWidth(),
+								).Style(
+									style.NoShrink(true),
+									kit.CollapseTransition,
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
+								)
+							})
+
+							kit.TextField(domain,
+								kit.WithLabel("认证域"),
+								kit.WithPlaceholder("认证域（可选）"),
+								kit.WithKey("field-profile-domain"),
+								kit.WithFullWidth(),
+							)
+						})
+					})
 
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(18), style.Wrap(true), style.PaddingTop(2)).Children(func() {
 						kit.Checkbox(autoLogin, "应用启动时自动登录", "field-profile-autologin")

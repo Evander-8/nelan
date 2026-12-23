@@ -717,3 +717,72 @@ func TestServiceSubscribeFanOutAndUnsubscribe(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestEasyConnectProfileNormalizationAndProtocolSwitch(t *testing.T) {
+	secrets := newMemorySecrets()
+	gotProtocol := make(chan string, 2)
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings atrust.Settings, _ func(context.Context, atrust.Challenge) (atrust.Answer, error)) (app.Session, error) {
+		gotProtocol <- settings.Protocol
+		return gateway{label: "EC"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	if err := service.SaveProfileWithPassword(store.Profile{
+		ID:       "p1",
+		Name:     "Campus EC",
+		Protocol: "EasyConnect",
+		Gateway:  "ec.example.edu",
+		Method:   "auth/cas",
+		Phone:    "13800138000",
+		Domain:   "cas",
+		Username: "alice",
+	}, "s3cr3t"); err != nil {
+		t.Fatal(err)
+	}
+	st := service.State()
+	if len(st.Profiles) != 1 {
+		t.Fatalf("expected 1 profile, got %+v", st.Profiles)
+	}
+	p := st.Profiles[0].Profile
+	if p.Protocol != store.ProtocolEasyConnect || p.Method != "auth/psw" || p.Phone != "" || p.Domain != "" || !p.Remember {
+		t.Fatalf("unexpected normalized EasyConnect profile: %+v", p)
+	}
+	if !service.HasSavedPassword("p1") {
+		t.Fatal("expected EasyConnect password to be saved")
+	}
+
+	if err := service.Connect("p1", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case proto := <-gotProtocol:
+		if proto != store.ProtocolEasyConnect {
+			t.Fatalf("connector got protocol %q, want %q", proto, store.ProtocolEasyConnect)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for connect")
+	}
+	waitForOnline(t, service)
+	if err := service.Disconnect("p1", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching protocol from EasyConnect back to aTrust must clear saved credentials.
+	if err := service.SaveProfile(store.Profile{
+		ID:       "p1",
+		Name:     "Campus aTrust",
+		Protocol: store.ProtocolATrust,
+		Gateway:  "ec.example.edu",
+		Method:   "auth/psw",
+		Username: "alice",
+		Remember: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if service.HasSavedPassword("p1") {
+		t.Fatal("expected saved password to be cleared when switching protocol")
+	}
+}

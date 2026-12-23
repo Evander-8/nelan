@@ -17,6 +17,9 @@ const (
 	DefaultHealthCheckIntervalSeconds = 60
 	MinHealthCheckIntervalSeconds     = 15
 	MaxHealthCheckIntervalSeconds     = 3600
+
+	ProtocolATrust      = "atrust"
+	ProtocolEasyConnect = "easyconnect"
 )
 
 type Settings struct {
@@ -73,6 +76,7 @@ func (s Settings) IsNotifyOnDisconnect() bool {
 type Profile struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
+	Protocol  string          `json:"protocol,omitempty"`
 	Gateway   string          `json:"gateway"`
 	Method    string          `json:"method"`
 	Username  string          `json:"username,omitempty"`
@@ -81,6 +85,13 @@ type Profile struct {
 	Remember  bool            `json:"remember,omitempty"`
 	AutoLogin bool            `json:"auto_login,omitempty"`
 	Disabled  map[string]bool `json:"disabled,omitempty"`
+}
+
+func (p Profile) NormalizedProtocol() string {
+	if strings.EqualFold(strings.TrimSpace(p.Protocol), ProtocolEasyConnect) {
+		return ProtocolEasyConnect
+	}
+	return ProtocolATrust
 }
 
 type Choice struct {

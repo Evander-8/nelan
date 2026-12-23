@@ -26,12 +26,18 @@ type sessionHealth struct {
 }
 
 func (s *Session) CheckSession(ctx context.Context) error {
+	if s.ec != nil {
+		if s.ec.isExpired() {
+			return ErrSessionExpired
+		}
+		return nil
+	}
 	return s.health.check(ctx)
 }
 
 // ClientData returns the latest serialized auth.ClientAuthData snapshot for this session.
 func (s *Session) ClientData() ([]byte, error) {
-	if s == nil {
+	if s == nil || s.ec != nil {
 		return nil, nil
 	}
 	return s.health.clientData()

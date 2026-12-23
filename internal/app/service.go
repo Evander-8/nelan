@@ -365,8 +365,13 @@ func (s *Service) SaveProfile(profile store.Profile) error {
 
 func (s *Service) SaveProfileWithPassword(profile store.Profile, password string) error {
 	profile.Name = strings.TrimSpace(profile.Name)
+	profile.Protocol = profile.NormalizedProtocol()
 	profile.Gateway = strings.TrimSpace(profile.Gateway)
-	if profile.Method == "" {
+	if profile.Protocol == store.ProtocolEasyConnect {
+		profile.Method = "auth/psw"
+		profile.Phone = ""
+		profile.Domain = ""
+	} else if profile.Method == "" {
 		profile.Method = "auth/psw"
 	}
 	if profile.ID == "" || profile.Name == "" {
@@ -401,7 +406,7 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 			return errors.New("断开接入点后再编辑")
 		}
 		profile.Disabled = previous.Disabled
-		if previous.Gateway != profile.Gateway || previous.Method != profile.Method || previous.Username != profile.Username || previous.Domain != profile.Domain || previous.Phone != profile.Phone || (previous.Remember && !profile.Remember) {
+		if previous.NormalizedProtocol() != profile.Protocol || previous.Gateway != profile.Gateway || previous.Method != profile.Method || previous.Username != profile.Username || previous.Domain != profile.Domain || previous.Phone != profile.Phone || (previous.Remember && !profile.Remember) {
 			if err := s.forgetLocked(profile.ID); err != nil {
 				return err
 			}

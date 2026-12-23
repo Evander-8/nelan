@@ -125,3 +125,30 @@ func TestNormalizeSettingsHandlesInvalidValues(t *testing.T) {
 		t.Fatalf("normalized unexpected: %+v", got)
 	}
 }
+
+func TestProfileProtocolDefaultsAndPersistence(t *testing.T) {
+	if (store.Profile{}).NormalizedProtocol() != store.ProtocolATrust {
+		t.Fatal("empty protocol should normalize to atrust")
+	}
+	if (store.Profile{Protocol: "EasyConnect"}).NormalizedProtocol() != store.ProtocolEasyConnect {
+		t.Fatal("EasyConnect should normalize to easyconnect")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := store.Config{
+		Version: 1,
+		Profiles: []store.Profile{
+			{ID: "ec1", Name: "EC", Protocol: store.ProtocolEasyConnect, Gateway: "https://ec.example.edu", Method: "auth/psw", Username: "alice", Remember: true},
+		},
+		Settings: store.DefaultSettings(),
+	}
+	if err := store.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Profiles) != 1 || loaded.Profiles[0].NormalizedProtocol() != store.ProtocolEasyConnect {
+		t.Fatalf("loaded profiles unexpected: %+v", loaded.Profiles)
+	}
+}
