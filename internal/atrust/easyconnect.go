@@ -235,35 +235,6 @@ func runEasyConnectSetup(ctx context.Context, ec *easyconnect.Client) error {
 	}
 }
 
-func localizeEasyConnectError(err error) error {
-	if err == nil {
-		return nil
-	}
-	msg := err.Error()
-	switch {
-	case errors.Is(err, easyconnect.ErrSangforShutdown):
-		return errors.New("EasyConnect 网关已拒绝并终止当前会话")
-	case errors.Is(err, easyconnect.ErrSangforReconnectLater):
-		return errors.New("EasyConnect 网关繁忙或存在会话冲突，请稍后重试")
-	case strings.Contains(msg, "easyconnect setup panic"):
-		return errors.New("EasyConnect 网关响应异常，请检查网关地址和协议类型")
-	case strings.Contains(msg, "Cert required") || strings.Contains(msg, "Cert verification failed"):
-		return errors.New("该 EasyConnect 网关要求客户端证书认证，当前暂不支持")
-	case strings.Contains(msg, "Not implemented auth"):
-		return errors.New("该 EasyConnect 网关要求的认证方式暂不支持")
-	case strings.Contains(msg, "SMS code verification failed"):
-		return errors.New("短信验证码校验失败，请重试")
-	case strings.Contains(msg, "TOTP verification failed"):
-		return errors.New("动态口令（TOTP）校验失败，请重试")
-	case strings.Contains(msg, "captcha"):
-		return errors.New("图形验证码校验失败或已取消")
-	case strings.Contains(msg, "Login failed"):
-		return errors.New("EasyConnect 登录失败，请检查账号、密码或验证码")
-	default:
-		return errors.New("EasyConnect 登录失败，请检查网关、账号及验证信息")
-	}
-}
-
 func isEasyConnectSessionExpiredError(err error) bool {
 	if err == nil {
 		return false

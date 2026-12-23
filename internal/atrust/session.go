@@ -129,10 +129,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		if loginCtx.Err() != nil {
 			return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
 		}
-		if strings.Contains(err.Error(), "auth type/login domain combination not found") {
-			return nil, errors.New("网关未提供此认证方式和认证域的组合")
-		}
-		return nil, errors.New("aTrust 登录失败，请检查网关、账号及验证信息")
+		return nil, localizeATrustError(err)
 	}
 	if !c.CanUseTCPTunnel() {
 		_ = s.Close()
