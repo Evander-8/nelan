@@ -825,3 +825,42 @@ func TestEasyConnectProfileNormalizationAndProtocolSwitch(t *testing.T) {
 		t.Fatalf("expected HID fields cleared for aTrust, got %+v", after)
 	}
 }
+
+func TestServiceChangePasswordUpdatesSecrets(t *testing.T) {
+	secrets := newMemorySecrets()
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	if err := service.SaveProfileWithPassword(store.Profile{
+		ID:       "p1",
+		Name:     "Campus",
+		Protocol: store.ProtocolEasyConnect,
+		Gateway:  "ec.example.edu",
+		Username: "alice",
+		Remember: true,
+	}, "old-pw"); err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("p1.session", []byte(`{"device_id":"dev-1","cookies":[{"name":"sid","value":"stale"},{"name":"trust","value":"keep"}]}`))
+
+	var gotReq vpn.PasswordChangeRequest
+	var gotProto string
+	service.SetPasswordChanger(func(_ context.Context, s vpn.Settings, req vpn.PasswordChangeRequest, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) error {
+		gotProto = s.Protocol
+		gotReq = req
+		return nil
+	})
+	if err := service.ChangePassword(context.Background(), "p1", "", "new-pw"); err != nil {
+		t.Fatalf("ChangePassword failed: %v", err)
+	}
+	if gotProto != store.ProtocolEasyConnect || gotReq.OldPassword != "old-pw" || gotReq.NewPassword != "new-pw" {
+		t.Fatalf("unexpected password change call: proto=%q req=%+v", gotProto, gotReq)
+	}
+	pw, _ := secrets.Get("p1.password")
+	if string(pw) != "new-pw" {
+		t.Fatalf("saved password = %q, want new-pw", string(pw))
+	}
+}

@@ -171,6 +171,10 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		HIDHostname: profile.HIDHostname,
 		HIDRegister: profile.HIDRegister,
 		Resume:      resume,
+		OnPasswordChanged: func(newPassword string) {
+			passphrase = newPassword
+			s.recordPasswordChange(profile, current, newPassword)
+		},
 	}
 	if renewing {
 		settings.Password = ""
@@ -269,6 +273,123 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	return true, asked.Load()
 }
 
+func (s *Service) recordPasswordChange(profile store.Profile, current *connection, newPassword string) {
+	s.mu.Lock()
+	if s.connections[profile.ID] == current {
+		current.passphrase = newPassword
+		current.resume = stripSessionBytes(current.resume)
+	}
+	remember := profile.Remember
+	secrets := s.secrets
+	s.mu.Unlock()
+	if remember && secrets != nil {
+		if err := secrets.Set(profile.ID+".password", []byte(newPassword)); err != nil {
+			s.logs.Addf(LogWarn, "接入点「%s」保存新密码失败：%v", profile.Name, err)
+		}
+	}
+	s.logs.Addf(LogInfo, "接入点「%s」密码已修改", profile.Name)
+}
+
+// ChangePassword performs an in-app password change for an offline password-auth
+// profile (both aTrust and EasyConnect). If oldPassword is empty, it falls back
+// to the saved password when available.
+func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPassword string) error {
+	if newPassword == "" {
+		return errors.New("请输入新密码")
+	}
+	s.mu.Lock()
+	index := s.profileIndex(id)
+	if s.closed || index < 0 {
+		s.mu.Unlock()
+		return errors.New("接入点已删除或客户端已关闭")
+	}
+	profile := s.config.Profiles[index]
+	if previous := s.connections[id]; previous != nil && previous.status != Offline {
+		s.mu.Unlock()
+		return errors.New("断开接入点后再修改密码")
+	}
+	if oldPassword == "" {
+		if previous := s.connections[id]; previous != nil && previous.passphrase != "" {
+			oldPassword = previous.passphrase
+		} else if profile.Remember && s.secrets != nil {
+			if raw, err := s.secrets.Get(id + ".password"); err == nil && len(raw) > 0 {
+				oldPassword = string(raw)
+			}
+		}
+	}
+	if oldPassword == "" {
+		s.mu.Unlock()
+		return errors.New("请输入当前密码")
+	}
+
+	reqCtx, cancel := context.WithCancel(ctx)
+	current := &connection{cancel: cancel, status: Connecting, passphrase: oldPassword}
+	if previous := s.connections[id]; previous != nil {
+		current.resources = previous.resources
+		current.resume = slices.Clone(previous.resume)
+	}
+	s.connections[id] = current
+	changer := s.changePassword
+	if changer == nil {
+		changer = vpn.ChangePassword
+	}
+	s.rebuildLocked()
+	s.mu.Unlock()
+
+	s.logs.Addf(LogInfo, "接入点「%s」开始修改密码", profile.Name)
+	settings := vpn.Settings{
+		Protocol:    profile.NormalizedProtocol(),
+		Gateway:     profile.Gateway,
+		Method:      profile.Method,
+		Username:    profile.Username,
+		Password:    oldPassword,
+		Domain:      profile.Domain,
+		Phone:       profile.Phone,
+		HIDMAC:      profile.HIDMAC,
+		HIDHostname: profile.HIDHostname,
+		HIDRegister: profile.HIDRegister,
+	}
+	err := changer(reqCtx, settings, vpn.PasswordChangeRequest{
+		OldPassword: oldPassword,
+		NewPassword: newPassword,
+	}, func(askCtx context.Context, ch vpn.Challenge) (vpn.Answer, error) {
+		s.logs.Addf(LogWarn, "接入点「%s」修改密码需要完成验证（%s）", profile.Name, challengeLabel(ch))
+		return s.ask(askCtx, profile.ID, current, ch)
+	})
+	cancel()
+
+	s.mu.Lock()
+	if s.connections[id] != current {
+		s.mu.Unlock()
+		return err
+	}
+	next := &connection{status: Offline, resources: current.resources, resume: current.resume, passphrase: oldPassword}
+	if err != nil {
+		msg := formatLoginProblem(err, false, false, false)
+		next.problem = ""
+		s.connections[id] = next
+		s.rebuildLocked()
+		s.mu.Unlock()
+		s.logs.Addf(LogError, "接入点「%s」修改密码失败：%s", profile.Name, msg)
+		return errors.New(msg)
+	}
+	next.passphrase = newPassword
+	next.resume = stripSessionBytes(current.resume)
+	s.connections[id] = next
+	s.rebuildLocked()
+	s.mu.Unlock()
+	if profile.Remember && s.secrets != nil {
+		if saveErr := s.secrets.Set(profile.ID+".password", []byte(newPassword)); saveErr != nil {
+			s.logs.Addf(LogWarn, "接入点「%s」保存新密码失败：%v", profile.Name, saveErr)
+		}
+		if len(next.resume) > 0 {
+			_ = s.secrets.Set(profile.ID+".session", next.resume)
+		}
+	}
+	s.logs.Addf(LogInfo, "接入点「%s」密码已修改", profile.Name)
+	return nil
+}
+
 func challengeLabel(c vpn.Challenge) string {
 	switch c.Kind {
 	case "click-captcha":
@@ -282,6 +403,8 @@ func challengeLabel(c vpn.Challenge) string {
 			return "设备绑定确认"
 		}
 		return "操作确认"
+	case "password-change":
+		return "修改密码"
 	case "code":
 		if c.CodeKind != "" {
 			return "动态验证/" + c.CodeKind

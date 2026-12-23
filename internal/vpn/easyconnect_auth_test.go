@@ -430,3 +430,160 @@ func TestEasyConnectAuthDisabledAndTOTPFallback(t *testing.T) {
 		t.Fatalf("expected cert unsupported error, got %v", err)
 	}
 }
+
+func TestEasyConnectPerinfoPolicyExtraction(t *testing.T) {
+	// Exact shape returned by thvpn.nscc-tj.cn: ErrorCode=1 with perinfo.csp?pwp_errorcode=306.
+	code, rawURL, required := extractECPerinfoPolicy(ecAuthResponse{
+		ErrorCode: "1",
+		Result:    "0",
+		Message:   "Location=https://thvpn.nscc-tj.cn:443/por/perinfo.csp?pwp_errorcode=306",
+	})
+	if !required || code != 306 || rawURL != "https://thvpn.nscc-tj.cn:443/por/perinfo.csp?pwp_errorcode=306" {
+		t.Fatalf("unexpected extraction: code=%d url=%q required=%v", code, rawURL, required)
+	}
+	msg := formatEasyConnectPWPMessage(code, "", rawURL)
+	if !strings.Contains(msg, "密码已过期") || !strings.Contains(msg, "首次登录需修改初始密码") || !strings.Contains(msg, "pwp_errorcode=306") {
+		t.Fatalf("unexpected formatted PWP message: %q", msg)
+	}
+
+	// Non-blocking warning (4) on successful Result must NOT trigger forced password change.
+	if _, _, req := extractECPerinfoPolicy(ecAuthResponse{ErrorCode: "1", Result: "1", PWPErrorCode: "4"}); req {
+		t.Fatal("pwpErrorCode=4 alone on Result=1 should not block login")
+	}
+
+	// Explicit mandatory bit without URL still triggers password change.
+	if code, _, req := extractECPerinfoPolicy(ecAuthResponse{ErrorCode: "1", Result: "1", PWPErrorCode: "16"}); !req || code != 16 {
+		t.Fatalf("expected forced change for pwpErrorCode=16, got code=%d req=%v", code, req)
+	}
+}
+
+func TestEasyConnectForcedPasswordChangeAndRetry(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loginCount atomic.Int32
+	var changeCount atomic.Int32
+	var serverHost string
+	var srv *httptest.Server
+
+	srv, serverHost = newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>init-sid</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP></Auth>`, key.N.Text(16), key.E)
+		case "/por/login_psw.csp":
+			if loginCount.Add(1) == 1 {
+				fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><Message>Location=https://`+serverHost+`/por/perinfo.csp?pwp_errorcode=306</Message><TwfID>pwp-sid</TwfID></Auth>`)
+				return
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><NextAuth>-1</NextAuth><TwfID>final-sid</TwfID></Auth>`)
+		case "/por/perinfo.csp":
+			fmt.Fprint(w, `<script>var CSRF_RAND_CODE = "csrf-pwp"; var MINLEN = 10;</script>`)
+		case "/por/changepwd.csp":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse changepwd form: %v", err)
+			}
+			if r.FormValue("svpn_req_randcode") != "csrf-pwp" {
+				t.Errorf("unexpected csrf code: %q", r.FormValue("svpn_req_randcode"))
+			}
+			if r.FormValue("pripsw") != "" {
+				t.Errorf("forced change should omit pripsw, got %q", r.FormValue("pripsw"))
+			}
+			if changeCount.Add(1) == 1 {
+				fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><PswMask>65</PswMask></Auth>`)
+				return
+			}
+			if r.FormValue("newpsw") != "StrongPass123!" {
+				t.Errorf("unexpected newpsw: %q", r.FormValue("newpsw"))
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result></Auth>`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+
+	var asked int
+	var notified string
+	a := &easyConnectAuthenticator{
+		server:     serverHost,
+		username:   "alice",
+		password:   "oldpass",
+		httpClient: srv.Client(),
+		onPasswordChanged: func(next string) {
+			notified = next
+		},
+		ask: func(_ context.Context, ch Challenge) (Answer, error) {
+			asked++
+			if ch.Kind != "password-change" {
+				t.Fatalf("unexpected challenge: %+v", ch)
+			}
+			if asked == 1 {
+				if !strings.Contains(ch.PolicyHint, "10") || !strings.Contains(ch.Message, "密码已过期") {
+					t.Errorf("unexpected initial challenge: %+v", ch)
+				}
+				return Answer{NewPassword: "short"}, nil
+			}
+			if !strings.Contains(ch.Message, "长度未达最小要求") || !strings.Contains(ch.Message, "需包含数字") {
+				t.Errorf("expected PswMask guidance on retry, got %q", ch.Message)
+			}
+			return Answer{NewPassword: "StrongPass123!"}, nil
+		},
+	}
+
+	sid, err := a.authenticate(context.Background())
+	if err != nil || sid != "final-sid" {
+		t.Fatalf("expected final-sid after password change, got sid=%q err=%v", sid, err)
+	}
+	if notified != "StrongPass123!" || loginCount.Load() != 2 || changeCount.Load() != 2 {
+		t.Fatalf("unexpected state: notified=%q logins=%d changes=%d", notified, loginCount.Load(), changeCount.Load())
+	}
+}
+
+func TestEasyConnectManualPasswordChange(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loggedOut atomic.Bool
+	var serverHost string
+	var srv *httptest.Server
+	srv, serverHost = newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>init-sid</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP></Auth>`, key.N.Text(16), key.E)
+		case "/por/login_psw.csp":
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><Message>Location=https://`+serverHost+`/por/perinfo.csp?pwp_errorcode=306</Message><TwfID>pwp-sid</TwfID></Auth>`)
+		case "/por/perinfo.csp":
+			fmt.Fprint(w, `<Auth><CSRF_RAND_CODE>csrf-manual</CSRF_RAND_CODE><MINLEN>8</MINLEN></Auth>`)
+		case "/por/changepwd.csp":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse changepwd: %v", err)
+			}
+			if r.FormValue("pripsw") != "oldpass" || r.FormValue("newpsw") != "NewPass!23" || r.FormValue("svpn_req_randcode") != "csrf-manual" {
+				t.Errorf("unexpected manual changepwd form: %v", r.Form)
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result></Auth>`)
+		case "/por/logout.csp":
+			loggedOut.Store(true)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	var notified string
+	err = changePasswordEasyConnect(context.Background(), Settings{
+		Gateway:  srv.URL,
+		Username: "alice",
+		OnPasswordChanged: func(next string) {
+			notified = next
+		},
+	}, PasswordChangeRequest{OldPassword: "oldpass", NewPassword: "NewPass!23"}, nil)
+	if err != nil {
+		t.Fatalf("changePasswordEasyConnect failed: %v", err)
+	}
+	if notified != "NewPass!23" || !loggedOut.Load() {
+		t.Fatalf("expected notified=NewPass!23 and logout, got notified=%q loggedOut=%v", notified, loggedOut.Load())
+	}
+}

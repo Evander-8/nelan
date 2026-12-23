@@ -552,6 +552,28 @@ func (w *workspace) renderProfileModal() {
 								w.deleteTarget.Set(&target)
 							}),
 						)
+						ui.Show(func() bool {
+							m := profile.Method
+							if m == "" {
+								m = "auth/psw"
+							}
+							return !isProfileActive() && (isEasyConnect() || m == "auth/psw")
+						}, func() {
+							kit.Button("修改密码",
+								kit.WithVariant(kit.ButtonSecondary),
+								kit.WithSize(kit.SizeMD),
+								kit.WithKey("btn-open-change-password"),
+								kit.WithDisabled(saving),
+								kit.WithOnClick(func() {
+									if isProfileActive() {
+										return
+									}
+									id := profile.ID
+									w.form.Set(nil)
+									w.changePasswordTarget.Set(id)
+								}),
+							)
+						})
 						ui.Show(isProfileActive, func() {
 							ui.Text("断开后可删除").Style(kit.TextCaption)
 						})
@@ -702,4 +724,159 @@ func (w *workspace) renderLoginPasswordModal() {
 			})
 		})
 	}, kit.WithModalTitle("输入登录密码"))
+}
+
+func (w *workspace) renderChangePasswordModal() {
+	kit.ModalFor(w.changePasswordTarget, 420, func(profileID string, panel ui.Element) {
+		c := ui.Current()
+		modalAlive := true
+		var reqCancel context.CancelFunc
+		ui.OnCleanup(func() {
+			modalAlive = false
+			if reqCancel != nil {
+				reqCancel()
+			}
+		})
+
+		p := lookup(w.state.Peek(), profileID)
+		hasSavedPW := w.service.HasSavedPassword(profileID)
+		protoLabel := protocolLabelFor(p.NormalizedProtocol())
+
+		oldPwd := ui.NewSignal("")
+		newPwd := ui.NewSignal("")
+		confirmPwd := ui.NewSignal("")
+		submitting := ui.NewSignal(false)
+		errMsg := ui.NewSignal("")
+
+		oldPlaceholder := "输入当前密码"
+		if hasSavedPW {
+			oldPlaceholder = "留空使用已保存密码"
+		}
+
+		closeModal := func() {
+			if reqCancel != nil {
+				reqCancel()
+				reqCancel = nil
+			}
+			w.changePasswordTarget.Set("")
+		}
+
+		submit := func() {
+			if submitting.Peek() {
+				return
+			}
+			oldVal := oldPwd.Peek()
+			if oldVal == "" && !hasSavedPW {
+				errMsg.Set("请输入当前密码")
+				return
+			}
+			newVal := newPwd.Peek()
+			if newVal == "" {
+				errMsg.Set("请输入新密码")
+				return
+			}
+			if newVal != confirmPwd.Peek() {
+				errMsg.Set("两次输入的新密码不一致")
+				return
+			}
+			errMsg.Set("")
+			submitting.Set(true)
+
+			var reqCtx context.Context
+			reqCtx, reqCancel = context.WithCancel(w.ctx)
+			go func() {
+				err := w.service.ChangePassword(reqCtx, profileID, oldVal, newVal)
+				c.Post(func() {
+					if !modalAlive || w.ctx.Err() != nil {
+						return
+					}
+					submitting.Set(false)
+					reqCancel = nil
+					if err != nil {
+						errMsg.Set(err.Error())
+						return
+					}
+					w.changePasswordTarget.Set("")
+					kit.ToastSuccess(c, "接入点「"+p.Name+"」密码修改成功")
+				})
+			}()
+		}
+
+		panel.Key("modal-change-password").Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				kit.Icon(kit.IconKey, 18, kit.Tokens.AccentFg)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text("修改密码").Style(kit.TextTitle)
+					ui.Text(p.Name + " · " + protoLabel).Style(kit.TextCaption)
+				})
+			})
+
+			ui.Text("将直接通过网关提交密码修改；成功后会自动更新本地保存的密码。若网关需要验证码，将自动弹出验证窗口。").Style(kit.TextMuted)
+
+			kit.TextField(oldPwd,
+				kit.WithLabel("当前密码"),
+				kit.WithPassword(true),
+				kit.WithPlaceholder(oldPlaceholder),
+				kit.WithKey("field-change-old-password"),
+				kit.WithFullWidth(),
+			)
+			kit.TextField(newPwd,
+				kit.WithLabel("新密码"),
+				kit.WithPassword(true),
+				kit.WithPlaceholder("输入新密码"),
+				kit.WithKey("field-change-new-password"),
+				kit.WithFullWidth(),
+			)
+			kit.TextField(confirmPwd,
+				kit.WithLabel("确认新密码"),
+				kit.WithPassword(true),
+				kit.WithPlaceholder("再次输入新密码"),
+				kit.WithKey("field-change-confirm-password"),
+				kit.WithFullWidth(),
+				kit.WithOnSubmit(submit),
+			)
+
+			ui.Show(func() bool { return errMsg.Get() != "" }, func() {
+				ui.Text(errMsg).Style(
+					kit.TextCaption,
+					style.TextColor(kit.Tokens.Danger),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				)
+			})
+
+			ui.Show(submitting, func() {
+				ui.Row().Style(
+					style.Align(style.Center),
+					style.Gap(6),
+					style.NoShrink(true),
+					kit.CollapseTransition,
+					style.Enter(style.Collapse(true), style.Opacity(0)),
+					style.Exit(style.Collapse(true), style.Opacity(0)),
+				).Children(func() {
+					kit.Spinner(12, kit.Tokens.AccentFg)
+					ui.Text("正在提交修改密码请求…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+				})
+			})
+
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+				kit.Button("取消",
+					kit.WithVariant(kit.ButtonSecondary),
+					kit.WithSize(kit.SizeMD),
+					kit.WithKey("btn-change-password-cancel"),
+					kit.WithOnClick(closeModal),
+				)
+				kit.Button("确认修改",
+					kit.WithVariant(kit.ButtonPrimary),
+					kit.WithSize(kit.SizeMD),
+					kit.WithLoading(submitting),
+					kit.WithKey("btn-change-password-submit"),
+					kit.WithDisabled(submitting),
+					kit.WithOnClick(submit),
+				)
+			})
+		})
+	}, kit.WithModalTitle("修改密码"))
 }

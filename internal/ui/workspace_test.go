@@ -1339,3 +1339,159 @@ func TestHIDRegistrationConfirmChallengeModal(t *testing.T) {
 	}
 	assertCleanUI(t, tt)
 }
+
+func TestForcedPasswordChangeChallengeModal(t *testing.T) {
+	got := make(chan vpn.Answer, 1)
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(ctx context.Context, _ vpn.Settings, ask func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+		ans, err := ask(ctx, vpn.Challenge{
+			Kind:                  "password-change",
+			CodeKind:              "expired",
+			Message:               "EasyConnect 网关要求先修改密码：密码已过期",
+			PolicyHint:            "网关要求密码长度至少 8 位",
+			CanSkipPasswordChange: true,
+			ShowNewUsername:       true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		got <- ans
+		return nil, context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if err := svc.SaveProfileWithPassword(store.Profile{
+		ID: "ec-pwd", Name: "EC 改密", Protocol: store.ProtocolEasyConnect, Gateway: "ec.example.edu", Username: "alice",
+	}, "oldpass"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+
+	if err := svc.Connect("ec-pwd", ""); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !tt.HasText("密码已过期") {
+		tt.Advance(20 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for password-change modal, texts=%v", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !tt.HasText("暂不修改") || !tt.HasText("修改并继续") || !tt.HasText("新账号名") {
+		t.Fatalf("missing expected password-change controls, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("新账号名"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("alice2")
+	if err := tt.Click("新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("NewPass#1")
+	if err := tt.Click("确认新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Mismatch")
+	if err := tt.Click("修改并继续"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("两次输入的新密码不一致") {
+		t.Fatalf("expected mismatch error, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("确认新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("NewPass#1")
+	if err := tt.Click("修改并继续"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(50 * time.Millisecond)
+
+	select {
+	case ans := <-got:
+		if ans.NewPassword != "NewPass#1" || ans.NewUsername != "alice2" {
+			t.Fatalf("unexpected answer: %+v", ans)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for password-change answer")
+	}
+	assertCleanUI(t, tt)
+}
+
+type testSecrets map[string][]byte
+
+func (m testSecrets) Get(key string) ([]byte, error)   { return m[key], nil }
+func (m testSecrets) Set(key string, val []byte) error { m[key] = append([]byte(nil), val...); return nil }
+func (m testSecrets) Delete(key string) error          { delete(m, key); return nil }
+
+func TestEditProfileManualChangePasswordModal(t *testing.T) {
+	secrets := testSecrets{}
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	var calledWith vpn.PasswordChangeRequest
+	svc.SetPasswordChanger(func(_ context.Context, _ vpn.Settings, req vpn.PasswordChangeRequest, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) error {
+		calledWith = req
+		return nil
+	})
+	if err := svc.SaveProfileWithPassword(store.Profile{
+		ID: "p-ch", Name: "AT 办公网", Protocol: store.ProtocolATrust, Gateway: "at.example.edu", Method: "auth/psw", Username: "alice", Remember: true,
+	}, "saved-old"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("open edit modal: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("修改密码"); err != nil {
+		t.Fatalf("open change password modal: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("AT 办公网 · aTrust") {
+		t.Fatalf("expected change password subtitle, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("NewSecret!1")
+	if err := tt.Click("确认新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("NewSecret!1")
+	if err := tt.Click("确认修改"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !tt.HasText("密码修改成功") {
+		tt.Advance(20 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for success toast, texts=%v", tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if calledWith.OldPassword != "saved-old" || calledWith.NewPassword != "NewSecret!1" {
+		t.Fatalf("unexpected change request: %+v", calledWith)
+	}
+	gotPW, _ := secrets.Get("p-ch.password")
+	if string(gotPW) != "NewSecret!1" {
+		t.Fatalf("saved password = %q, want NewSecret!1", string(gotPW))
+	}
+	assertCleanUI(t, tt)
+}

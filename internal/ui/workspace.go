@@ -282,9 +282,10 @@ type workspace struct {
 	appsSearch          *ui.Signal[string]
 	appsFilter          *ui.Signal[string]
 	appsSearchEl        ui.Element
-	form                *ui.Signal[*profileModalState]
-	deleteTarget        *ui.Signal[*store.Profile]
-	loginPasswordTarget *ui.Signal[string]
+	form                 *ui.Signal[*profileModalState]
+	deleteTarget         *ui.Signal[*store.Profile]
+	loginPasswordTarget  *ui.Signal[string]
+	changePasswordTarget *ui.Signal[string]
 
 	challengeOpen      *ui.Signal[bool]
 	challengeProfileID *ui.Signal[string]
@@ -381,9 +382,10 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			appsTabID:           ui.NewSignal(initialTab),
 			appsSearch:          ui.NewSignal(""),
 			appsFilter:          ui.NewSignal("all"),
-			form:                ui.NewSignal[*profileModalState](nil),
-			deleteTarget:        ui.NewSignal[*store.Profile](nil),
-			loginPasswordTarget: ui.NewSignal(""),
+			form:                 ui.NewSignal[*profileModalState](nil),
+			deleteTarget:         ui.NewSignal[*store.Profile](nil),
+			loginPasswordTarget:  ui.NewSignal(""),
+			changePasswordTarget: ui.NewSignal(""),
 
 			challengeOpen:      ui.NewSignal(initialChallengeID != ""),
 			challengeProfileID: ui.NewSignal(initialChallengeID),
@@ -756,6 +758,7 @@ func (w *workspace) render() {
 	w.renderProfileModal()
 	w.renderDeleteProfileModal()
 	w.renderLoginPasswordModal()
+	w.renderChangePasswordModal()
 	w.renderChallengeModal()
 	w.renderQuitModal()
 }

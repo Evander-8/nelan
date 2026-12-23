@@ -232,6 +232,8 @@ func translateATrustStep(step string) string {
 		return "获取用户信息"
 	case "phonenumber":
 		return "获取手机号"
+	case "modifypwd", "security/modifypwd":
+		return "修改密码"
 	case "atrust server manifest":
 		return "获取网关信息"
 	default:

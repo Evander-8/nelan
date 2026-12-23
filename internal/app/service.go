@@ -72,6 +72,8 @@ type NotifyEvent struct {
 
 type GatewayDetector func(context.Context, string) ([]vpn.AuthOption, error)
 
+type PasswordChanger func(context.Context, vpn.Settings, vpn.PasswordChangeRequest, func(context.Context, vpn.Challenge) (vpn.Answer, error)) error
+
 type connection struct {
 	cancel     context.CancelFunc
 	session    Session
@@ -90,9 +92,10 @@ type Service struct {
 	path         string
 	config       store.Config
 	secrets      Secrets
-	connect      Connector
-	detect       GatewayDetector
-	notifier     func(NotifyEvent)
+	connect         Connector
+	detect          GatewayDetector
+	changePassword  PasswordChanger
+	notifier        func(NotifyEvent)
 	logs         *LogStore
 	changed      chan struct{}
 	subscribers  map[chan struct{}]struct{}
@@ -128,9 +131,10 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		path:         path,
 		config:       config,
 		secrets:      secrets,
-		connect:      connect,
-		detect:       vpn.DetectGateway,
-		logs:         NewLogStore(defaultLogCapacity),
+		connect:        connect,
+		detect:         vpn.DetectGateway,
+		changePassword: vpn.ChangePassword,
+		logs:           NewLogStore(defaultLogCapacity),
 		changed:      make(chan struct{}, 1),
 		subscribers:  make(map[chan struct{}]struct{}),
 		settingsWake: make(chan struct{}),
@@ -159,6 +163,16 @@ func (s *Service) SetDetector(fn GatewayDetector) {
 		return
 	}
 	s.detect = fn
+}
+
+func (s *Service) SetPasswordChanger(fn PasswordChanger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn == nil {
+		s.changePassword = vpn.ChangePassword
+		return
+	}
+	s.changePassword = fn
 }
 
 func (s *Service) SetNotifier(fn func(NotifyEvent)) {

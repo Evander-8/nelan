@@ -18,6 +18,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ const (
 	easyConnectMaxAuthResponse       = 1 << 20
 	easyConnectUserAgent             = "EasyConnect_windows"
 	easyConnectMaxAuthSteps          = 8
+	easyConnectMaxPwdChangeAttempts  = 3
 
 	// Official EasyConnect portal status codes (jssdk/common/errcode.js):
 	// 20046: hardware verification failed; binding application can be submitted.
@@ -41,19 +43,185 @@ const (
 	ecHIDCodeVerificationFailed = "20046"
 	ecHIDCodeSubmitted          = "20200"
 	ecHIDCodeApprovalPending    = "20202"
+
+	// Confirmed pwpErrorCode bit flags (EasyConnect Web SDK common/dto.js):
+	// 2: password expired
+	// 4: password expiration warning (non-blocking)
+	// 16: initial password must be changed on first login
+	ecPWPExpired = 2
+	ecPWPWarning = 4
+	ecPWPInitial = 16
 )
 
 var (
-	errECHIDRequired  = errors.New("hardware ID required")
-	errECSMSRequired  = errors.New("SMS code required")
-	errECTOTPRequired = errors.New("TOTP required")
-	errECCertRequired = errors.New("cert required")
+	errECHIDRequired            = errors.New("hardware ID required")
+	errECSMSRequired            = errors.New("SMS code required")
+	errECTOTPRequired           = errors.New("TOTP required")
+	errECCertRequired           = errors.New("cert required")
+	errECPasswordChangeRequired = errors.New("password change required")
 
 	// ErrHIDApprovalPending indicates the gateway has not approved this device yet.
 	ErrHIDApprovalPending = errors.New("硬件特征码等待管理员审批")
 	// ErrHIDRegistrationRequired indicates the gateway requires a device binding application.
 	ErrHIDRegistrationRequired = errors.New("网关要求提交设备绑定申请")
+	// ErrPasswordChangeRequired indicates the gateway requires changing the password before continuing.
+	ErrPasswordChangeRequired = errors.New("网关要求先修改密码")
+
+	ecPerinfoLocationPattern = regexp.MustCompile(`(?i)Location\s*=\s*(https?://[^\s<>"']+/por/perinfo\.csp(?:\?[^\s<>"']*)?)`)
+	ecCSRFVarPattern         = regexp.MustCompile(`(?is)(?:CSRF_RAND_CODE["']?\s*[:=]\s*["']([^"']+)["']|name=["']svpn_req_randcode["'][^>]*value=["']([^"']+)["'])`)
+	ecMinLenPattern          = regexp.MustCompile(`(?is)MINLEN["']?\s*[:=]\s*["']?(\d+)`)
 )
+
+// PasswordChangeRequiredError carries a structured policy hint when a forced
+// password change cannot be completed interactively (or is cancelled).
+type PasswordChangeRequiredError struct {
+	Code    int
+	Message string
+	URL     string
+}
+
+func (e *PasswordChangeRequiredError) Error() string {
+	return formatEasyConnectPWPMessage(e.Code, e.Message, e.URL)
+}
+
+func (e *PasswordChangeRequiredError) Unwrap() error { return ErrPasswordChangeRequired }
+
+func extractECPerinfoPolicy(reply ecAuthResponse) (code int, rawURL string, required bool) {
+	if pwp := strings.TrimSpace(reply.PWPErrorCode); pwp != "" {
+		if n, err := strconv.Atoi(pwp); err == nil && n > 0 {
+			code = n
+		}
+	}
+	for _, candidate := range []string{reply.Note, reply.Message} {
+		if m := ecPerinfoLocationPattern.FindStringSubmatch(candidate); len(m) == 2 {
+			rawURL = strings.TrimSpace(m[1])
+			if u, err := url.Parse(rawURL); err == nil {
+				if q := strings.TrimSpace(u.Query().Get("pwp_errorcode")); q != "" {
+					if n, parseErr := strconv.Atoi(q); parseErr == nil && n > 0 {
+						code = n
+					}
+				}
+			}
+			break
+		}
+	}
+	if rawURL != "" {
+		// An explicit perinfo.csp redirect with non-success Result requires action,
+		// unless it's solely a non-blocking expiration warning (4) on a successful Result.
+		if (reply.Result == "1" || reply.Result == "2") && code == ecPWPWarning {
+			return code, rawURL, false
+		}
+		return code, rawURL, true
+	}
+	if code != 0 && (code&^ecPWPWarning) != 0 {
+		return code, "", true
+	}
+	return code, "", false
+}
+
+func formatEasyConnectPWPMessage(code int, fallback, rawURL string) string {
+	var reasons []string
+	if code&ecPWPExpired != 0 {
+		reasons = append(reasons, "密码已过期")
+	}
+	if code&ecPWPInitial != 0 {
+		reasons = append(reasons, "首次登录需修改初始密码")
+	}
+	summary := ""
+	switch {
+	case len(reasons) > 0:
+		summary = "EasyConnect 网关要求先修改密码：" + strings.Join(reasons, "、")
+	case strings.TrimSpace(fallback) != "":
+		summary = "EasyConnect 网关要求先修改密码：" + sanitizeDetail(fallback, 160)
+	default:
+		summary = "EasyConnect 网关密码策略要求先修改密码"
+	}
+	if code > 0 {
+		summary += fmt.Sprintf("（pwp_errorcode=%d）", code)
+	}
+	if rawURL != "" && !strings.Contains(summary, "perinfo.csp") {
+		summary += "，也可在浏览器打开 " + sanitizeDetail(rawURL, 160) + " 处理"
+	}
+	return summary
+}
+
+func formatEasyConnectPswMask(mask int) string {
+	var rules []string
+	if mask&1 != 0 {
+		rules = append(rules, "长度未达最小要求")
+	}
+	if mask&8 != 0 {
+		rules = append(rules, "不能包含用户名")
+	}
+	if mask&32 != 0 {
+		rules = append(rules, "未满足复杂度要求")
+	}
+	if mask&64 != 0 {
+		rules = append(rules, "需包含数字")
+	}
+	if mask&128 != 0 {
+		rules = append(rules, "需包含字母")
+	}
+	if mask&256 != 0 {
+		rules = append(rules, "需包含特殊字符（!@#$%^&*()）")
+	}
+	if mask&512 != 0 {
+		rules = append(rules, "不能与旧密码相同")
+	}
+	if len(rules) == 0 {
+		return fmt.Sprintf("密码不符合网关策略（PswMask=%d）", mask)
+	}
+	return "密码不符合网关策略：" + strings.Join(rules, "、")
+}
+
+type ecPerinfoPolicy struct {
+	CSRFRandCode string
+	MinLen       int
+	EnablePWP    bool
+}
+
+type ecPerinfoXML struct {
+	CSRFRandCode string `xml:"CSRF_RAND_CODE"`
+	MinLen       string `xml:"MINLEN"`
+	AllEnablePWP string `xml:"ALL_ENABLE_PWP"`
+}
+
+func parseECPerinfo(data []byte) ecPerinfoPolicy {
+	var policy ecPerinfoPolicy
+	var doc ecPerinfoXML
+	if xml.Unmarshal(data, &doc) == nil {
+		policy.CSRFRandCode = strings.TrimSpace(doc.CSRFRandCode)
+		if n, err := strconv.Atoi(strings.TrimSpace(doc.MinLen)); err == nil && n > 0 {
+			policy.MinLen = n
+		}
+		policy.EnablePWP = strings.TrimSpace(doc.AllEnablePWP) == "1"
+	}
+	raw := string(data)
+	if policy.CSRFRandCode == "" {
+		if m := ecCSRFVarPattern.FindStringSubmatch(raw); len(m) >= 3 {
+			if m[1] != "" {
+				policy.CSRFRandCode = strings.TrimSpace(m[1])
+			} else {
+				policy.CSRFRandCode = strings.TrimSpace(m[2])
+			}
+		}
+	}
+	if policy.MinLen == 0 {
+		if m := ecMinLenPattern.FindStringSubmatch(raw); len(m) == 2 {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+				policy.MinLen = n
+			}
+		}
+	}
+	return policy
+}
+
+func (p ecPerinfoPolicy) hint() string {
+	if p.MinLen > 0 {
+		return fmt.Sprintf("网关要求密码长度至少 %d 位（具体复杂度以提交校验为准）", p.MinLen)
+	}
+	return ""
+}
 
 // HIDApprovalPendingError carries the gateway's pending approval status without session tokens.
 type HIDApprovalPendingError struct {
@@ -256,6 +424,9 @@ type ecAuthResponse struct {
 	CSRFRandCode string   `xml:"CSRF_RAND_CODE"`
 	RandomImage  string   `xml:"RndImg"`
 	VPNVersion   string   `xml:"VPNVERSION"`
+	PWPErrorCode string   `xml:"pwpErrorCode"`
+	PWPRemain    string   `xml:"pwdRemaintm"`
+	PswMask      string   `xml:"PswMask"`
 }
 
 func (r ecAuthResponse) failure(stage string) error {
@@ -280,15 +451,18 @@ func (r ecAuthResponse) failure(stage string) error {
 }
 
 type easyConnectAuthenticator struct {
-	server     string
-	username   string
-	password   string
-	hid        easyConnectHIDOptions
-	httpClient *http.Client
-	ask        func(context.Context, Challenge) (Answer, error)
-	twfID      string
-	localIPMu  sync.Mutex
-	localIP    net.IP
+	server            string
+	username          string
+	password          string
+	hid               easyConnectHIDOptions
+	httpClient        *http.Client
+	ask               func(context.Context, Challenge) (Answer, error)
+	onPasswordChanged func(string)
+	stopOnPWP         bool
+	pendingPWP        *PasswordChangeRequiredError
+	twfID             string
+	localIPMu         sync.Mutex
+	localIP           net.IP
 }
 
 func (a *easyConnectAuthenticator) recordLocalAddr(addr net.Addr) {
@@ -332,9 +506,43 @@ func authenticateEasyConnect(ctx context.Context, server string, settings Settin
 	defer httpClient.CloseIdleConnections()
 
 	auth := &easyConnectAuthenticator{
-		server:     server,
-		username:   settings.Username,
-		password:   settings.Password,
+		server:   server,
+		username: settings.Username,
+		password: settings.Password,
+		hid: easyConnectHIDOptions{
+			MACAddress: settings.HIDMAC,
+			Hostname:   settings.HIDHostname,
+			Register:   settings.HIDRegister,
+		},
+		httpClient:        httpClient,
+		ask:               ask,
+		onPasswordChanged: settings.OnPasswordChanged,
+	}
+	return auth.authenticate(ctx)
+}
+
+func changePasswordEasyConnect(ctx context.Context, settings Settings, req PasswordChangeRequest, ask func(context.Context, Challenge) (Answer, error)) error {
+	gateway, err := url.Parse(settings.Gateway)
+	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
+		return errors.New("网关地址无效")
+	}
+	port, err := parseGatewayPort(gateway)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(settings.Username) == "" {
+		return errors.New("请输入 EasyConnect 账号")
+	}
+	httpClient := newEasyConnectHTTPClient(nil)
+	defer httpClient.CloseIdleConnections()
+
+	changeCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	auth := &easyConnectAuthenticator{
+		server:   net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port)),
+		username: settings.Username,
+		password: req.OldPassword,
 		hid: easyConnectHIDOptions{
 			MACAddress: settings.HIDMAC,
 			Hostname:   settings.HIDHostname,
@@ -342,22 +550,77 @@ func authenticateEasyConnect(ctx context.Context, server string, settings Settin
 		},
 		httpClient: httpClient,
 		ask:        ask,
+		stopOnPWP:  true,
 	}
-	return auth.authenticate(ctx)
+	twfID, authErr := auth.authenticate(changeCtx)
+	if authErr != nil && !errors.Is(authErr, errECPasswordChangeRequired) {
+		if changeCtx.Err() != nil {
+			return localizeContextError(changeCtx.Err(), "修改密码或验证超时，请重试", "已取消修改密码")
+		}
+		return authErr
+	}
+	if errors.Is(authErr, errECPasswordChangeRequired) && auth.twfID == "" {
+		return auth.pendingPWP
+	}
+	if twfID != "" {
+		auth.twfID = twfID
+	}
+	defer func() {
+		// Best-effort logout; never turn a successful password change into an error.
+		if auth.twfID != "" {
+			_, _ = auth.doRequest(context.Background(), "/por/logout.csp?apiversion=1", url.Values{})
+		}
+	}()
+
+	policy, err := auth.fetchPerinfoPolicy(changeCtx)
+	if err != nil {
+		return err
+	}
+	if err := auth.submitPasswordChange(changeCtx, req.OldPassword, req.NewPassword, policy.CSRFRandCode); err != nil {
+		return err
+	}
+	if settings.OnPasswordChanged != nil {
+		settings.OnPasswordChanged(req.NewPassword)
+	}
+	return nil
 }
 
 func (a *easyConnectAuthenticator) authenticate(ctx context.Context) (twfID string, err error) {
 	// login_auth issues a provisional TWFID; never return it on failure or pending approval.
 	defer func() {
-		if err != nil {
+		if err != nil && !(a.stopOnPWP && errors.Is(err, errECPasswordChangeRequired)) {
 			a.twfID = ""
 		}
 	}()
 
 	err = a.loginAuthAndPassword(ctx)
 	hidRegistrationAttempted := false
+	passwordChangeCompleted := false
 	for step := 0; err != nil && step < easyConnectMaxAuthSteps; step++ {
 		switch {
+		case errors.Is(err, errECPasswordChangeRequired):
+			if a.stopOnPWP {
+				return a.twfID, errECPasswordChangeRequired
+			}
+			if passwordChangeCompleted {
+				if a.pendingPWP != nil {
+					return "", a.pendingPWP
+				}
+				return "", ErrPasswordChangeRequired
+			}
+			newPwd, changeErr := a.handleForcedPasswordChange(ctx)
+			if changeErr != nil {
+				return "", changeErr
+			}
+			passwordChangeCompleted = true
+			a.password = newPwd
+			if a.onPasswordChanged != nil {
+				a.onPasswordChanged(newPwd)
+			}
+			// Re-run authentication with the new password so the gateway issues a fresh authorized TwfID.
+			a.twfID = ""
+			a.pendingPWP = nil
+			err = a.loginAuthAndPassword(ctx)
 		case errors.Is(err, errECHIDRequired):
 			err = a.loginHID(ctx, &hidRegistrationAttempted)
 		case errors.Is(err, errECSMSRequired):
@@ -370,7 +633,7 @@ func (a *easyConnectAuthenticator) authenticate(ctx context.Context) (twfID stri
 			return "", err
 		}
 	}
-	if errors.Is(err, errECHIDRequired) || errors.Is(err, errECSMSRequired) || errors.Is(err, errECTOTPRequired) || errors.Is(err, errECCertRequired) {
+	if errors.Is(err, errECHIDRequired) || errors.Is(err, errECSMSRequired) || errors.Is(err, errECTOTPRequired) || errors.Is(err, errECCertRequired) || errors.Is(err, errECPasswordChangeRequired) {
 		return "", errors.New("EasyConnect 认证步骤过多，请检查网关配置")
 	}
 	if err != nil {
@@ -438,15 +701,32 @@ func (a *easyConnectAuthenticator) requestAuth(ctx context.Context, path string,
 }
 
 func (a *easyConnectAuthenticator) handleAuthResponse(reply ecAuthResponse) error {
+	if reply.TwfID != "" {
+		a.twfID = reply.TwfID
+	}
+	// Detect forced password policy redirect before checking Result/ErrorCode,
+	// because gateways return ErrorCode=1 with Location=.../por/perinfo.csp?pwp_errorcode=<mask>.
+	if pwpCode, perinfoURL, required := extractECPerinfoPolicy(reply); required {
+		note := reply.Note
+		if strings.TrimSpace(note) == "" {
+			note = reply.Message
+		}
+		if strings.Contains(strings.ToLower(note), "perinfo.csp") {
+			note = ""
+		}
+		a.pendingPWP = &PasswordChangeRequiredError{
+			Code:    pwpCode,
+			Message: note,
+			URL:     perinfoURL,
+		}
+		return errECPasswordChangeRequired
+	}
 	// 20021 (relogin) is treated as success by the portal when Result is 1 or 2.
 	if reply.ErrorCode != "" && reply.ErrorCode != "1" && reply.ErrorCode != "20021" {
 		return reply.failure("EasyConnect 登录")
 	}
 	if reply.Result != "1" && reply.Result != "2" {
 		return reply.failure("EasyConnect 登录")
-	}
-	if reply.TwfID != "" {
-		a.twfID = reply.TwfID
 	}
 	service := strings.TrimSpace(reply.NextService)
 	next := strings.TrimSpace(reply.NextAuth)
@@ -671,6 +951,91 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 		Message:   message,
 		AdminHint: adminHint,
 	}
+}
+
+func (a *easyConnectAuthenticator) fetchPerinfoPolicy(ctx context.Context) (ecPerinfoPolicy, error) {
+	data, err := a.doRequest(ctx, "/por/perinfo.csp", nil)
+	if err != nil {
+		return ecPerinfoPolicy{}, fmt.Errorf("获取密码策略页面失败：%w", err)
+	}
+	return parseECPerinfo(data), nil
+}
+
+func (a *easyConnectAuthenticator) submitPasswordChange(ctx context.Context, oldPassword, newPassword, csrfCode string) error {
+	form := url.Values{
+		"pripsw":            {oldPassword},
+		"newpsw":            {newPassword},
+		"svpn_req_randcode": {csrfCode},
+	}
+	reply, err := a.requestAuth(ctx, "/por/changepwd.csp?cknote=0", form)
+	if err != nil {
+		return fmt.Errorf("提交修改密码失败：%w", err)
+	}
+	if reply.TwfID != "" {
+		a.twfID = reply.TwfID
+	}
+	if maskStr := strings.TrimSpace(reply.PswMask); maskStr != "" && maskStr != "0" {
+		if mask, parseErr := strconv.Atoi(maskStr); parseErr == nil && mask != 0 {
+			return errors.New(formatEasyConnectPswMask(mask))
+		}
+		return fmt.Errorf("密码不符合网关策略（PswMask=%s）", sanitizeDetail(maskStr, 32))
+	}
+	if reply.ErrorCode != "" && reply.ErrorCode != "1" {
+		return reply.failure("修改密码")
+	}
+	if reply.Result != "" && reply.Result != "1" {
+		return reply.failure("修改密码")
+	}
+	return nil
+}
+
+func (a *easyConnectAuthenticator) handleForcedPasswordChange(ctx context.Context) (string, error) {
+	pwpErr := a.pendingPWP
+	if pwpErr == nil {
+		pwpErr = &PasswordChangeRequiredError{}
+	}
+	if a.ask == nil {
+		return "", pwpErr
+	}
+	policy, _ := a.fetchPerinfoPolicy(ctx)
+	baseMsg := pwpErr.Error()
+	codeKind := "policy"
+	if pwpErr.Code&ecPWPInitial != 0 {
+		codeKind = "initial"
+	} else if pwpErr.Code&ecPWPExpired != 0 {
+		codeKind = "expired"
+	}
+
+	msg := baseMsg
+	for attempt := 0; attempt < easyConnectMaxPwdChangeAttempts; attempt++ {
+		ans, err := a.ask(ctx, Challenge{
+			Kind:               "password-change",
+			CodeKind:           codeKind,
+			Message:            msg,
+			Username:           a.username,
+			PolicyHint:         policy.hint(),
+			RequireOldPassword: false,
+		})
+		if err != nil {
+			return "", err
+		}
+		newPwd := ans.NewPassword
+		if newPwd == "" {
+			msg = "请输入新密码。"
+			continue
+		}
+		// Official EasyConnect forced-change omits the old password value in the authenticated session.
+		oldPwd := ans.OldPassword
+		if err := a.submitPasswordChange(ctx, oldPwd, newPwd, policy.CSRFRandCode); err != nil {
+			if attempt+1 < easyConnectMaxPwdChangeAttempts && ctx.Err() == nil {
+				msg = err.Error() + "，请重新设置。"
+				continue
+			}
+			return "", err
+		}
+		return newPwd, nil
+	}
+	return "", errors.New("修改密码失败次数过多，请稍后重试")
 }
 
 func (a *easyConnectAuthenticator) loginSMS(ctx context.Context) error {

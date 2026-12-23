@@ -32,20 +32,36 @@ type Settings struct {
 	HIDRegister                                        bool
 	Resume                                             []byte
 	Save                                               func([]byte) error
+	OnPasswordChanged                                  func(newPassword string)
+}
+
+// PasswordChangeRequest carries credentials for a voluntary in-app password change.
+type PasswordChangeRequest struct {
+	OldPassword string
+	NewPassword string
 }
 
 type Challenge struct {
 	Kind, CodeKind, Message, URL string
 	Image                        []byte
 	CanSkipSecondaryAuth         bool
+	Username                     string
+	PolicyHint                   string
+	CanSkipPasswordChange        bool
+	ShowNewUsername              bool
+	RequireOldPassword           bool
 }
 
 type Answer struct {
-	Text              string
-	Points            [][2]int
-	Width, Height     int
-	SkipSecondaryAuth bool
-	Confirm           bool
+	Text               string
+	Points             [][2]int
+	Width, Height      int
+	SkipSecondaryAuth  bool
+	Confirm            bool
+	OldPassword        string
+	NewPassword        string
+	NewUsername        string
+	SkipPasswordChange bool
 }
 
 type resource struct {
@@ -81,6 +97,19 @@ func localizeContextError(err error, timeoutMsg, canceledMsg string) error {
 		return contextMessageError{msg: canceledMsg, err: err}
 	}
 	return err
+}
+
+func ChangePassword(ctx context.Context, settings Settings, req PasswordChangeRequest, ask func(context.Context, Challenge) (Answer, error)) error {
+	if req.NewPassword == "" {
+		return errors.New("请输入新密码")
+	}
+	if req.OldPassword == "" {
+		return errors.New("请输入当前密码")
+	}
+	if strings.EqualFold(strings.TrimSpace(settings.Protocol), "easyconnect") {
+		return changePasswordEasyConnect(ctx, settings, req, ask)
+	}
+	return changePasswordATrust(ctx, settings, req, ask)
 }
 
 func Connect(ctx context.Context, settings Settings, ask func(context.Context, Challenge) (Answer, error)) (*Session, error) {
@@ -127,6 +156,39 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		ClientData: settings.Resume, ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
 		// The upstream refresh worker terminates the process when a session expires.
 	})
+	if err != nil && !settings.ResumeOnly && strings.Contains(err.Error(), "unsupported next authentication service: auth/modifyPwd") {
+		changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, gateway.Host, settings, transport.DialContext, ask)
+		if changeErr != nil {
+			_ = s.Close()
+			if loginCtx.Err() != nil {
+				return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
+			}
+			return nil, changeErr
+		}
+		if changed {
+			settings.Password = newPassword
+			if settings.OnPasswordChanged != nil {
+				settings.OnPasswordChanged(newPassword)
+			}
+		}
+		if changed || skipped {
+			method, err = auth.NewLoginMethod(auth.LoginMethodOptions{
+				AuthType: settings.Method, Username: settings.Username, Password: settings.Password,
+				Domain: settings.Domain, Phone: settings.Phone,
+			})
+			if err != nil {
+				_ = s.Close()
+				return nil, errors.New("无法创建认证会话")
+			}
+			c.Close()
+			c = atrust.NewClient(atrust.ClientOptions{UnderlayDialer: transport})
+			s.client = c
+			data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
+				ServerAddress: gateway.Hostname(), ServerPort: port, LoginMethod: method,
+				ClientData: StripSessionBytesForReauth(settings.Resume), ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+			})
+		}
+	}
 	if err != nil {
 		_ = s.Close()
 		if loginCtx.Err() != nil {
@@ -496,6 +558,19 @@ func (s *Session) Close() error {
 		return s.underlay.Close()
 	}
 	return nil
+}
+
+// StripSessionBytesForReauth removes any saved sid cookie from raw ClientAuthData
+// JSON bytes while preserving trust cookies and device identity.
+func StripSessionBytesForReauth(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	stripped := StripSessionSID(string(raw))
+	if stripped == "" {
+		return nil
+	}
+	return []byte(stripped)
 }
 
 // StripSessionSID parses serialized auth.ClientAuthData JSON, removes any "sid"

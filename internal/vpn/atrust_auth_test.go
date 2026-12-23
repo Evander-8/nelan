@@ -1,0 +1,197 @@
+package vpn
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func decryptATrustPwd(t *testing.T, key *rsa.PrivateKey, hexCipher string) string {
+	t.Helper()
+	raw, err := hex.DecodeString(hexCipher)
+	if err != nil {
+		t.Fatalf("decode cipher: %v", err)
+	}
+	block := key.Size()
+	var out []byte
+	for len(raw) > 0 {
+		chunk, err := rsa.DecryptPKCS1v15(rand.Reader, key, raw[:block])
+		if err != nil {
+			t.Fatalf("decrypt chunk: %v", err)
+		}
+		out = append(out, chunk...)
+		raw = raw[block:]
+	}
+	return string(out)
+}
+
+func TestATrustForcedPasswordChangeFlow(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	var skipSeen atomic.Bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/v1/public/authConfig":
+			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
+		case "/passport/v1/auth/psw":
+			var body struct {
+				Username string `json:"username"`
+				Password string `json:"password"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode auth/psw: %v", err)
+			}
+			if got := decryptATrustPwd(t, key, body.Password); got != "oldpass_rand-1" {
+				t.Errorf("unexpected auth/psw plaintext: %q", got)
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
+		case "/controller/v1/public/reportEnv":
+			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/auth/authCheck":
+			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/modifyPwd","modifyPwdCode":75500404,"modifyPwdMessage":"密码已过期，请修改密码","pswStrategy":"{\"enablePswLength\":{\"enable\":1,\"value\":8},\"enablePswCombination\":{\"enable\":true,\"value\":{\"enableNumber\":true,\"enableAllLetter\":true}}}"}}`)
+		case "/passport/v1/auth/modifyPwd":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse modifyPwd form: %v", err)
+			}
+			if r.FormValue("skip") == "true" {
+				skipSeen.Store(true)
+				fmt.Fprint(w, `{"code":0,"data":{"remainedSkipTimes":2}}`)
+				return
+			}
+			if r.FormValue("newUserName") != "alice2" {
+				t.Errorf("expected newUserName=alice2, got %q", r.FormValue("newUserName"))
+			}
+			if got := decryptATrustPwd(t, key, r.FormValue("oldPassword")); got != "oldpass_rand-2" {
+				t.Errorf("unexpected oldPassword plaintext: %q", got)
+			}
+			newPlain := decryptATrustPwd(t, key, r.FormValue("newPassword"))
+			if attempts.Add(1) == 1 {
+				if newPlain != "weak_rand-2" {
+					t.Errorf("expected weak_rand-2, got %q", newPlain)
+				}
+				fmt.Fprint(w, `{"code":75500409,"message":"密码长度不足 8 位"}`)
+				return
+			}
+			if newPlain != "Strong123!_rand-2" {
+				t.Errorf("expected Strong123!_rand-2, got %q", newPlain)
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-2"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+
+	var asked int
+	changed, newPwd, skipped, err := completeATrustForcedPasswordChange(
+		context.Background(),
+		u.Host,
+		Settings{Username: "alice", Password: "oldpass"},
+		nil,
+		func(_ context.Context, ch Challenge) (Answer, error) {
+			asked++
+			if ch.Kind != "password-change" || !ch.CanSkipPasswordChange || !ch.ShowNewUsername {
+				t.Fatalf("unexpected challenge: %+v", ch)
+			}
+			if asked == 1 {
+				if !strings.Contains(ch.PolicyHint, "至少 8 位") {
+					t.Errorf("expected policy hint, got %q", ch.PolicyHint)
+				}
+				return Answer{NewPassword: "weak", NewUsername: "alice2"}, nil
+			}
+			if !strings.Contains(ch.Message, "75500409") && !strings.Contains(ch.Message, "不足 8 位") {
+				t.Errorf("expected retry reason in message, got %q", ch.Message)
+			}
+			return Answer{NewPassword: "Strong123!", NewUsername: "alice2"}, nil
+		},
+	)
+	if err != nil || !changed || skipped || newPwd != "Strong123!" {
+		t.Fatalf("unexpected result: changed=%v skipped=%v newPwd=%q err=%v", changed, skipped, newPwd, err)
+	}
+
+	// Verify skip path on 75500404.
+	changed, _, skipped, err = completeATrustForcedPasswordChange(
+		context.Background(),
+		u.Host,
+		Settings{Username: "alice", Password: "oldpass"},
+		nil,
+		func(_ context.Context, ch Challenge) (Answer, error) {
+			return Answer{SkipPasswordChange: true}, nil
+		},
+	)
+	if err != nil || changed || !skipped || !skipSeen.Load() {
+		t.Fatalf("unexpected skip result: changed=%v skipped=%v skipSeen=%v err=%v", changed, skipped, skipSeen.Load(), err)
+	}
+}
+
+func TestATrustManualSecurityModifyPwdFlow(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var securityCalled atomic.Bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/v1/public/authConfig":
+			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
+		case "/passport/v1/auth/psw":
+			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
+		case "/controller/v1/public/reportEnv":
+			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/auth/authCheck":
+			fmt.Fprint(w, `{"code":0,"data":{"nextService":""}}`)
+		case "/passport/v1/security/modifyPwd":
+			securityCalled.Store(true)
+			var body struct {
+				OldPassword string `json:"oldPassword"`
+				NewPassword string `json:"newPassword"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode security/modifyPwd: %v", err)
+			}
+			if decryptATrustPwd(t, key, body.OldPassword) != "oldpass_rand-2" ||
+				decryptATrustPwd(t, key, body.NewPassword) != "NewStrong#1_rand-2" {
+				t.Errorf("unexpected encrypted passwords in security/modifyPwd")
+			}
+			fmt.Fprint(w, `{"code":0,"message":"ok"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var notified string
+	err = changePasswordATrust(
+		context.Background(),
+		Settings{
+			Gateway:  srv.URL,
+			Username: "alice",
+			OnPasswordChanged: func(next string) {
+				notified = next
+			},
+		},
+		PasswordChangeRequest{OldPassword: "oldpass", NewPassword: "NewStrong#1"},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("changePasswordATrust failed: %v", err)
+	}
+	if !securityCalled.Load() || notified != "NewStrong#1" {
+		t.Fatalf("expected security/modifyPwd and callback, called=%v notified=%q", securityCalled.Load(), notified)
+	}
+}

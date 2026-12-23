@@ -48,6 +48,17 @@ func challengeStepTitle(ch vpn.Challenge) string {
 			return "设备绑定确认"
 		}
 		return "操作确认"
+	case "password-change":
+		switch ch.CodeKind {
+		case "initial":
+			return "修改初始密码"
+		case "expired":
+			return "密码已过期"
+		case "rename":
+			return "修改账号与密码"
+		default:
+			return "修改密码"
+		}
 	case "code":
 		switch ch.CodeKind {
 		case "sms":
@@ -100,8 +111,13 @@ func (w *workspace) renderChallengeModal() {
 		renderFooter := func(submitDisabled func() bool, onSubmit func()) {
 			submitText := "提交验证"
 			if id := w.challengeProfileID.Peek(); id != "" {
-				if p := lookup(w.state.Peek(), id); p.Pending != nil && p.Pending.Challenge.Kind == "confirm" {
-					submitText = "提交申请"
+				if p := lookup(w.state.Peek(), id); p.Pending != nil {
+					switch p.Pending.Challenge.Kind {
+					case "confirm":
+						submitText = "提交申请"
+					case "password-change":
+						submitText = "修改并继续"
+					}
 				}
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
@@ -203,6 +219,11 @@ func (w *workspace) renderChallengeModal() {
 
 				if ch.Kind == "click-captcha" {
 					w.renderClickCaptchaStep(id, prompt, ch, waitingNext, errMsg, renderFooter)
+					return
+				}
+
+				if ch.Kind == "password-change" {
+					w.renderPasswordChangeStep(id, prompt, ch, waitingNext, errMsg, cancelChallenge)
 					return
 				}
 
@@ -496,4 +517,148 @@ func (w *workspace) renderCodeChallengeStep(
 	})
 
 	renderFooter(waitingNext.Get, submitCode)
+}
+
+func (w *workspace) renderPasswordChangeStep(
+	profileID string,
+	prompt app.Prompt,
+	ch vpn.Challenge,
+	waitingNext *ui.Signal[bool],
+	errMsg *ui.Signal[string],
+	onCancel func(),
+) {
+	oldPwd := ui.NewSignal("")
+	newPwd := ui.NewSignal("")
+	confirmPwd := ui.NewSignal("")
+	newUsername := ui.NewSignal("")
+
+	if strings.TrimSpace(ch.PolicyHint) != "" {
+		ui.Text(ch.PolicyHint).Style(kit.TextCaption, style.TextColor(kit.Tokens.TextMuted))
+	}
+
+	submit := func() {
+		if waitingNext.Peek() {
+			return
+		}
+		if ch.ShowNewUsername && strings.TrimSpace(newUsername.Peek()) == "" {
+			errMsg.Set("请输入新账号名")
+			return
+		}
+		if ch.RequireOldPassword && oldPwd.Peek() == "" {
+			errMsg.Set("请输入当前密码")
+			return
+		}
+		next := newPwd.Peek()
+		if next == "" {
+			errMsg.Set("请输入新密码")
+			return
+		}
+		if next != confirmPwd.Peek() {
+			errMsg.Set("两次输入的新密码不一致")
+			return
+		}
+		errMsg.Set("")
+		waitingNext.Set(true)
+		ans := vpn.Answer{
+			OldPassword: oldPwd.Peek(),
+			NewPassword: next,
+			NewUsername: strings.TrimSpace(newUsername.Peek()),
+		}
+		oldPwd.Set("")
+		newPwd.Set("")
+		confirmPwd.Set("")
+		w.service.Answer(profileID, prompt.ID, ans)
+	}
+
+	if ch.ShowNewUsername {
+		kit.TextField(newUsername,
+			kit.WithLabel("新账号名"),
+			kit.WithPlaceholder("输入新账号名"),
+			kit.WithKey("field-challenge-new-username"),
+			kit.WithFullWidth(),
+		)
+	}
+	if ch.RequireOldPassword {
+		kit.TextField(oldPwd,
+			kit.WithLabel("当前密码"),
+			kit.WithPassword(true),
+			kit.WithPlaceholder("输入当前密码"),
+			kit.WithKey("field-challenge-old-password"),
+			kit.WithFullWidth(),
+		)
+	}
+	kit.TextField(newPwd,
+		kit.WithLabel("新密码"),
+		kit.WithPassword(true),
+		kit.WithPlaceholder("输入新密码"),
+		kit.WithKey("field-challenge-new-password"),
+		kit.WithFullWidth(),
+	)
+	kit.TextField(confirmPwd,
+		kit.WithLabel("确认新密码"),
+		kit.WithPassword(true),
+		kit.WithPlaceholder("再次输入新密码"),
+		kit.WithKey("field-challenge-confirm-password"),
+		kit.WithFullWidth(),
+		kit.WithOnSubmit(submit),
+	)
+
+	ui.Show(func() bool { return errMsg.Get() != "" }, func() {
+		ui.Text(errMsg).Style(
+			kit.TextCaption,
+			style.TextColor(kit.Tokens.Danger),
+			style.NoShrink(true),
+			kit.CollapseTransition,
+			style.Enter(style.Collapse(true), style.Opacity(0)),
+			style.Exit(style.Collapse(true), style.Opacity(0)),
+		)
+	})
+
+	ui.Show(waitingNext, func() {
+		ui.Row().Style(
+			style.Align(style.Center),
+			style.Gap(6),
+			style.NoShrink(true),
+			kit.CollapseTransition,
+			style.Enter(style.Collapse(true), style.Opacity(0)),
+			style.Exit(style.Collapse(true), style.Opacity(0)),
+		).Children(func() {
+			kit.Spinner(12, kit.Tokens.AccentFg)
+			ui.Text("正在提交新密码…").Style(kit.TextCaption, style.TextColor(kit.Tokens.AccentFg))
+		})
+	})
+
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+		kit.Button("取消登录",
+			kit.WithVariant(kit.ButtonSecondary),
+			kit.WithSize(kit.SizeMD),
+			kit.WithKey("btn-cancel-challenge"),
+			kit.WithOnClick(onCancel),
+		)
+		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+			if ch.CanSkipPasswordChange {
+				kit.Button("暂不修改",
+					kit.WithVariant(kit.ButtonSecondary),
+					kit.WithSize(kit.SizeMD),
+					kit.WithKey("btn-skip-password-change"),
+					kit.WithDisabled(waitingNext),
+					kit.WithOnClick(func() {
+						if waitingNext.Peek() {
+							return
+						}
+						waitingNext.Set(true)
+						w.service.Answer(profileID, prompt.ID, vpn.Answer{SkipPasswordChange: true})
+					}),
+				)
+			}
+			kit.Button("修改并继续",
+				kit.WithVariant(kit.ButtonPrimary),
+				kit.WithSize(kit.SizeMD),
+				kit.WithLoading(waitingNext),
+				kit.WithKey("btn-submit-challenge"),
+				kit.WithDisabled(waitingNext),
+				kit.WithOnClick(submit),
+			)
+		})
+	})
 }
