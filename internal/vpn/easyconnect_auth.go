@@ -15,10 +15,13 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -84,33 +87,156 @@ type easyConnectHIDOptions struct {
 	Register   bool
 }
 
-func (o easyConnectHIDOptions) form() (url.Values, error) {
+// DetectLocalHIDDefaults returns a best-effort local MAC address (hyphen-separated)
+// and hostname for EasyConnect auth/hid. Empty strings mean detection was unavailable.
+func DetectLocalHIDDefaults() (mac, hostname string) {
+	mac = detectLocalMAC(nil)
+	if h, err := os.Hostname(); err == nil {
+		h = strings.TrimSpace(h)
+		if h != "" && len(h) <= 255 && utf8.ValidString(h) && !strings.ContainsFunc(h, unicode.IsControl) {
+			hostname = h
+		}
+	}
+	return mac, hostname
+}
+
+var virtualInterfaceTokens = []string{
+	"nelan", "wintun", "tun", "tap", "utun",
+	"vethernet", "hyper-v", "vmware", "vmnet", "vbox", "virtualbox",
+	"wsl", "docker", "podman", "tailscale", "zerotier", "wireguard",
+	"npcap", "bluetooth", "teredo", "isatap", "loopback",
+}
+
+func isLikelyVirtualInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, token := range virtualInterfaceTokens {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUsableMAC(hw net.HardwareAddr) bool {
+	if len(hw) != 6 {
+		return false
+	}
+	// Reject multicast addresses (LSB of first octet set).
+	if hw[0]&1 != 0 {
+		return false
+	}
+	allZero := true
+	for _, b := range hw {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	return !allZero
+}
+
+func formatHIDMAC(hw net.HardwareAddr) string {
+	return strings.ReplaceAll(hw.String(), ":", "-")
+}
+
+func detectLocalMAC(preferredIP net.IP) string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	return pickLocalMAC(ifaces, preferredIP)
+}
+
+func pickLocalMAC(ifaces []net.Interface, preferredIP net.IP) string {
+	type candidate struct {
+		iface net.Interface
+		score int
+	}
+	if preferredIP != nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 || !isUsableMAC(iface.HardwareAddr) {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, addr := range addrs {
+				var ip net.IP
+				switch v := addr.(type) {
+				case *net.IPNet:
+					ip = v.IP
+				case *net.IPAddr:
+					ip = v.IP
+				}
+				if ip != nil && ip.Equal(preferredIP) {
+					return formatHIDMAC(iface.HardwareAddr)
+				}
+			}
+		}
+	}
+
+	var candidates []candidate
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 || !isUsableMAC(iface.HardwareAddr) {
+			continue
+		}
+		score := 0
+		if !isLikelyVirtualInterface(iface.Name) {
+			score += 2
+		}
+		// Prefer globally administered MAC over locally administered random MAC.
+		if iface.HardwareAddr[0]&2 == 0 {
+			score += 1
+		}
+		candidates = append(candidates, candidate{iface: iface, score: score})
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		if a.iface.Index != b.iface.Index {
+			return a.iface.Index - b.iface.Index
+		}
+		return strings.Compare(a.iface.Name, b.iface.Name)
+	})
+	return formatHIDMAC(candidates[0].iface.HardwareAddr)
+}
+
+func (o easyConnectHIDOptions) form(preferredIP net.IP) (url.Values, string, error) {
 	macAddress := strings.TrimSpace(o.MACAddress)
 	if macAddress == "" {
-		return nil, errors.New("EasyConnect 网关要求硬件特征码认证，请在接入点设置中填写 MAC 地址；如需首次申请绑定，可同时开启「自动提交设备绑定申请」")
+		macAddress = detectLocalMAC(preferredIP)
+		if macAddress == "" {
+			return nil, "", errors.New("EasyConnect 网关要求硬件认证（auth/hid），但无法自动获取本机网卡 MAC，请在接入点「硬件认证」中手动填写")
+		}
 	}
 	mac, err := net.ParseMAC(macAddress)
 	if err != nil || len(mac) != 6 {
-		return nil, errors.New("硬件特征码认证需要有效的 6 字节 MAC 地址（如 AA-BB-CC-DD-EE-FF 或 AA:BB:CC:DD:EE:FF）")
+		return nil, "", errors.New("硬件特征码认证需要有效的 6 字节 MAC 地址（如 AA-BB-CC-DD-EE-FF 或 AA:BB:CC:DD:EE:FF）")
 	}
 	hostname := strings.TrimSpace(o.Hostname)
 	if hostname == "" {
 		hostname, err = os.Hostname()
 		if err != nil {
-			return nil, fmt.Errorf("无法获取本机主机名用于硬件特征码认证：%w", err)
+			return nil, "", fmt.Errorf("无法获取本机主机名用于硬件特征码认证：%w", err)
 		}
 	}
 	if hostname == "" || len(hostname) > 255 || !utf8.ValidString(hostname) || strings.ContainsFunc(hostname, unicode.IsControl) {
-		return nil, errors.New("硬件认证主机名须为 1 至 255 字节的有效 UTF-8 文本，且不能包含控制字符")
+		return nil, "", errors.New("硬件认证主机名须为 1 至 255 字节的有效 UTF-8 文本，且不能包含控制字符")
 	}
 	// Matches EasyConnect M7.6.8R2's MAC branch (Mythologyli/zju-connect#170):
 	// MD5 of raw 6 address bytes, uppercased hex. Used strictly for wire compatibility.
 	digest := md5.Sum(mac)
+	formattedMAC := formatHIDMAC(mac)
 	return url.Values{
 		"hid":        {strings.ToUpper(hex.EncodeToString(digest[:]))},
 		"hostname":   {base64.StdEncoding.EncodeToString([]byte(hostname))},
-		"macaddress": {strings.ReplaceAll(mac.String(), ":", "-")},
-	}, nil
+		"macaddress": {formattedMAC},
+	}, formattedMAC, nil
 }
 
 // Structured XML reply keeps session tokens out of error messages.
@@ -161,6 +287,33 @@ type easyConnectAuthenticator struct {
 	httpClient *http.Client
 	ask        func(context.Context, Challenge) (Answer, error)
 	twfID      string
+	localIPMu  sync.Mutex
+	localIP    net.IP
+}
+
+func (a *easyConnectAuthenticator) recordLocalAddr(addr net.Addr) {
+	if addr == nil {
+		return
+	}
+	var ip net.IP
+	switch v := addr.(type) {
+	case *net.TCPAddr:
+		ip = v.IP
+	case *net.UDPAddr:
+		ip = v.IP
+	}
+	if ip == nil {
+		return
+	}
+	a.localIPMu.Lock()
+	a.localIP = ip
+	a.localIPMu.Unlock()
+}
+
+func (a *easyConnectAuthenticator) lastLocalIP() net.IP {
+	a.localIPMu.Lock()
+	defer a.localIPMu.Unlock()
+	return a.localIP
 }
 
 func newEasyConnectHTTPClient(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
@@ -236,7 +389,14 @@ func (a *easyConnectAuthenticator) doRequest(ctx context.Context, path string, f
 		method = http.MethodPost
 		body = strings.NewReader(form.Encode())
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+a.server+path, body)
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn != nil {
+				a.recordLocalAddr(info.Conn.LocalAddr())
+			}
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, "https://"+a.server+path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +570,7 @@ func (a *easyConnectAuthenticator) loginAuthAndPassword(ctx context.Context) err
 }
 
 func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAttempted *bool) error {
-	form, err := a.hid.form()
+	form, macUsed, err := a.hid.form(a.lastLocalIP())
 	if err != nil {
 		return err
 	}
@@ -430,7 +590,7 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	case "1":
 		// Gateway requests binding registration directly; still require explicit opt-in.
 		if !a.hid.Register {
-			return fmt.Errorf("%w：请在接入点设置中开启「自动提交设备绑定申请」后重试", ErrHIDRegistrationRequired)
+			return fmt.Errorf("%w（MAC %s）：请在接入点「硬件认证」中开启「未绑定时自动提交绑定申请」后重试", ErrHIDRegistrationRequired, macUsed)
 		}
 		if !*registrationAttempted {
 			path = "/por/submithid.csp?apiversion=1"
@@ -454,7 +614,7 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 
 	if reply.ErrorCode == ecHIDCodeVerificationFailed && !*registrationAttempted {
 		if !a.hid.Register {
-			return fmt.Errorf("%w（错误码 %s）：请在接入点设置中开启「自动提交设备绑定申请」后重试", ErrHIDRegistrationRequired, reply.ErrorCode)
+			return fmt.Errorf("%w（MAC %s，错误码 %s）：请在接入点「硬件认证」中开启「未绑定时自动提交绑定申请」后重试", ErrHIDRegistrationRequired, macUsed, reply.ErrorCode)
 		}
 		*registrationAttempted = true
 		// submithid.csp accepts only hid, hostname and macaddress (no ignore or manual_submit).

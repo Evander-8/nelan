@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,15 +20,16 @@ import (
 func TestHIDFormFromMAC(t *testing.T) {
 	for _, mac := range []string{"02:ab:00:00:00:01", "02-AB-00-00-00-01", "02ab.0000.0001"} {
 		t.Run(mac, func(t *testing.T) {
-			form, err := (easyConnectHIDOptions{MACAddress: mac, Hostname: "TEST-PC"}).form()
+			form, macUsed, err := (easyConnectHIDOptions{MACAddress: mac, Hostname: "TEST-PC"}).form(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			// MD5 of raw 6 address bytes, uppercased hex (not MD5 of formatted text).
-			if form.Get("hid") != "3EF96F2439D01059F419D5256CA4F037" ||
+			if macUsed != "02-ab-00-00-00-01" ||
+				form.Get("hid") != "3EF96F2439D01059F419D5256CA4F037" ||
 				form.Get("macaddress") != "02-ab-00-00-00-01" ||
 				form.Get("hostname") != "VEVTVC1QQw==" {
-				t.Fatalf("unexpected HID form: %v", form)
+				t.Fatalf("unexpected HID form: macUsed=%q form=%v", macUsed, form)
 			}
 		})
 	}
@@ -36,7 +38,7 @@ func TestHIDFormFromMAC(t *testing.T) {
 	if err != nil {
 		t.Skip("cannot read local hostname")
 	}
-	form, err := (easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01"}).form()
+	form, _, err := (easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01"}).form(nil)
 	if err != nil {
 		t.Fatalf("default hostname form failed: %v", err)
 	}
@@ -45,15 +47,39 @@ func TestHIDFormFromMAC(t *testing.T) {
 	}
 
 	for _, bad := range []easyConnectHIDOptions{
-		{},
 		{MACAddress: "not-a-mac"},
 		{MACAddress: "02:ab:00:00:00:01:02:03"},
 		{MACAddress: "02:ab:00:00:00:01", Hostname: "bad\nhost"},
 		{MACAddress: "02:ab:00:00:00:01", Hostname: strings.Repeat("a", 256)},
 	} {
-		if _, err := bad.form(); err == nil {
+		if _, _, err := bad.form(nil); err == nil {
 			t.Fatalf("expected error for %+v", bad)
 		}
+	}
+}
+
+func TestPickLocalMAC(t *testing.T) {
+	mustMAC := func(s string) net.HardwareAddr {
+		m, err := net.ParseMAC(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ifaces := []net.Interface{
+		{Index: 1, Name: "Loopback", Flags: net.FlagUp | net.FlagLoopback, HardwareAddr: mustMAC("00:00:00:00:00:00")},
+		{Index: 2, Name: "Ethernet-Down", Flags: 0, HardwareAddr: mustMAC("00:11:22:33:44:55")},
+		{Index: 3, Name: "vEthernet (WSL)", Flags: net.FlagUp, HardwareAddr: mustMAC("00:15:5d:00:00:01")},
+		{Index: 4, Name: "Local-MAC", Flags: net.FlagUp, HardwareAddr: mustMAC("02:aa:bb:cc:dd:ee")},
+		{Index: 5, Name: "Multicast", Flags: net.FlagUp, HardwareAddr: mustMAC("01:aa:bb:cc:dd:ee")},
+		{Index: 6, Name: "Wi-Fi", Flags: net.FlagUp, HardwareAddr: mustMAC("a4:5e:60:11:22:33")},
+		{Index: 7, Name: "nelan-tun", Flags: net.FlagUp, HardwareAddr: mustMAC("00:ff:11:22:33:44")},
+	}
+	if got := pickLocalMAC(ifaces, nil); got != "a4-5e-60-11-22-33" {
+		t.Fatalf("pickLocalMAC = %q, want a4-5e-60-11-22-33", got)
+	}
+	if got := pickLocalMAC(ifaces[:2], nil); got != "" {
+		t.Fatalf("expected empty MAC when no active physical NIC, got %q", got)
 	}
 }
 

@@ -42,6 +42,16 @@ func (w *workspace) renderProfileModal() {
 		hidMAC := ui.NewSignal(profile.HIDMAC)
 		hidHostname := ui.NewSignal(profile.HIDHostname)
 		hidRegister := ui.NewSignal(profile.HIDRegister)
+		hidExpanded := ui.NewSignal(profile.HIDMAC != "" || profile.HIDHostname != "" || profile.HIDRegister)
+		defaultHIDMAC, defaultHIDHost := vpn.DetectLocalHIDDefaults()
+		hidMACPlaceholder := "AA-BB-CC-DD-EE-FF"
+		if defaultHIDMAC != "" {
+			hidMACPlaceholder = "默认 " + defaultHIDMAC
+		}
+		hidHostPlaceholder := "留空使用本机名"
+		if defaultHIDHost != "" {
+			hidHostPlaceholder = "默认 " + defaultHIDHost
+		}
 		autoLogin := ui.NewSignal(profile.AutoLogin)
 		remember := ui.NewSignal(profile.Remember)
 
@@ -285,26 +295,82 @@ func (w *workspace) renderProfileModal() {
 									)
 								})
 							})
-							ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
-								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-									kit.TextField(hidMAC,
-										kit.WithLabel("硬件认证 MAC（可选）"),
-										kit.WithPlaceholder("AA-BB-CC-DD-EE-FF"),
-										kit.WithKey("field-profile-hid-mac"),
-										kit.WithFullWidth(),
-									)
-								})
-								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-									kit.TextField(hidHostname,
-										kit.WithLabel("设备主机名（可选）"),
-										kit.WithPlaceholder("留空使用本机名"),
-										kit.WithKey("field-profile-hid-hostname"),
-										kit.WithFullWidth(),
-									)
+							ui.Column().Style(
+								style.Width(style.Fill),
+								style.Gap(8),
+								style.NoShrink(true),
+								style.Padding(8, 10),
+								style.Radius(8),
+								style.Background(kit.Tokens.SubCardBg),
+								style.BorderWidth(1),
+								style.BorderColor(kit.Tokens.Border),
+							).Children(func() {
+								ui.Row().
+									Key("toggle-profile-hid").
+									Label("硬件认证（auth/hid）").
+									Role(ui.RoleButton).
+									Style(
+										style.Width(style.Fill),
+										style.Align(style.Center),
+										style.Justify(style.SpaceBetween),
+										style.Cursor(style.CursorPointer),
+									).
+									OnClick(func() {
+										hidExpanded.Set(!hidExpanded.Peek())
+									}).
+									Children(func() {
+										ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+											ui.Text("硬件认证（auth/hid）").Style(
+												style.FontSize(12.5),
+												style.FontWeight(style.Medium),
+												style.TextColor(kit.Tokens.TextSecondary),
+											)
+											ui.Text(func() string {
+												if strings.TrimSpace(hidMAC.Get()) != "" || strings.TrimSpace(hidHostname.Get()) != "" || hidRegister.Get() {
+													return "已自定义"
+												}
+												return "自动获取本机"
+											}).Style(kit.TextCaption)
+										})
+										kit.Icon(kit.IconChevronDown, 14, kit.Tokens.TextMuted).Style(
+											thanksChevronRotateTransition,
+											style.When(hidExpanded, style.Rotate(180)),
+										)
+									})
+
+								ui.Show(hidExpanded, func() {
+									ui.Column().Style(
+										style.Width(style.Fill),
+										style.Gap(8),
+										style.PaddingTop(2),
+										style.NoShrink(true),
+										kit.CollapseTransition,
+										style.Enter(style.Collapse(true), style.Opacity(0)),
+										style.Exit(style.Collapse(true), style.Opacity(0)),
+									).Children(func() {
+										ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+											ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+												kit.TextField(hidMAC,
+													kit.WithLabel("设备 MAC"),
+													kit.WithPlaceholder(hidMACPlaceholder),
+													kit.WithKey("field-profile-hid-mac"),
+													kit.WithFullWidth(),
+												)
+											})
+											ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+												kit.TextField(hidHostname,
+													kit.WithLabel("设备主机名"),
+													kit.WithPlaceholder(hidHostPlaceholder),
+													kit.WithKey("field-profile-hid-hostname"),
+													kit.WithFullWidth(),
+												)
+											})
+										})
+										kit.Checkbox(hidRegister, "未绑定时自动提交绑定申请（需管理员审批）", "field-profile-hid-register")
+										ui.Text("留空时自动读取本机网卡 MAC 与主机名；仅在网关要求 auth/hid 时使用。").Style(kit.TextCaption)
+									})
 								})
 							})
-							kit.Checkbox(hidRegister, "未绑定时自动提交设备绑定申请（需管理员审批）", "field-profile-hid-register")
-							ui.Text("登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证；仅网关开启硬件认证（auth/hid）时需填写 MAC。").Style(kit.TextCaption)
 						})
 					})
 
