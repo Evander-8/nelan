@@ -468,15 +468,14 @@ func encodeATrustClickCaptcha(ans Answer, img []byte) (string, error) {
 
 func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	path := "/controller/v1/public/reportEnv?" + auth.WithSharedParams(nil).Encode()
+	env, failure := atrustReportEnv(s.deviceID)
 	payload := map[string]any{
 		"ticket":   s.ticket,
 		"deviceId": s.deviceID,
-		"env": map[string]any{
-			"endpoint": map[string]any{
-				"device_id": s.deviceID,
-				"device":    map[string]any{"type": "browser"},
-			},
-		},
+		"accessIp": "",
+		"env":      env,
+		"failure":  failure,
+		"timing":   "pre-login",
 	}
 	rawReq, err := json.Marshal(payload)
 	if err != nil {
@@ -488,7 +487,9 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	}
 	s.setHeaders(req, "application/json;charset=utf-8")
 	if len(s.signKey) > 0 {
-		req.Header.Set("X-Request-Sig", atrustHMAC(s.signKey, append([]byte(path), rawReq...)))
+		sig := atrustHMAC(s.signKey, append([]byte(path), rawReq...))
+		req.Header.Set("X-Request-Sig", sig)
+		req.Header.Set("x-sdp-signature", sig)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

@@ -59,6 +59,30 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
 		case "/controller/v1/public/reportEnv":
+			var payload struct {
+				Env      map[string]any `json:"env"`
+				Failure  []string       `json:"failure"`
+				Timing   string         `json:"timing"`
+				Ticket   string         `json:"ticket"`
+				DeviceID string         `json:"deviceId"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode reportEnv: %v", err)
+			}
+			if payload.Env["endpoint.uem_client.version"] != atrustUEMClientVersion {
+				t.Errorf("missing virtual network domain component version: %v", payload.Env["endpoint.uem_client.version"])
+			}
+			if payload.Env["endpoint.device.type"] != "client" {
+				t.Errorf("endpoint.device.type = %v, want client", payload.Env["endpoint.device.type"])
+			}
+			for _, field := range payload.Failure {
+				if field == "endpoint.uem_client.version" {
+					t.Errorf("endpoint.uem_client.version must not be reported as failed: %v", payload.Failure)
+				}
+			}
+			if payload.Timing != "pre-login" || payload.Ticket != "tk-1" || payload.DeviceID == "" {
+				t.Errorf("unexpected reportEnv envelope: %+v", payload)
+			}
 			fmt.Fprint(w, `{"code":0}`)
 		case "/passport/v1/auth/authCheck":
 			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/modifyPwd","modifyPwdCode":75500404,"modifyPwdMessage":"密码已过期，请修改密码","pswStrategy":"{\"enablePswLength\":{\"enable\":1,\"value\":8},\"enablePswCombination\":{\"enable\":true,\"value\":{\"enableNumber\":true,\"enableAllLetter\":true}}}"}}`)
