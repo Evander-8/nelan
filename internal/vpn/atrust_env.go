@@ -1,11 +1,21 @@
 package vpn
 
 import (
+	"crypto/rand"
 	"net"
 	"os"
 	"runtime"
 	"strings"
 )
+
+func atrustRandMAC() string {
+	raw := make([]byte, 6)
+	if _, err := rand.Read(raw); err != nil {
+		return "02:00:00:00:00:01"
+	}
+	raw[0] = raw[0]&0xfe | 0x02
+	return net.HardwareAddr(raw).String()
+}
 
 const (
 	atrustClientVersion    = "2.5.10.21"
@@ -16,7 +26,7 @@ const (
 // gateways. Gateways with a virtual network domain login policy check the
 // endpoint.uem_client.version variable; older gateways tolerate the extra
 // fields and still read the nested endpoint object.
-func atrustReportEnv(deviceID string) (env map[string]any, failure []string) {
+func atrustReportEnv(deviceID string, macAddresses []string) (env map[string]any, failure []string) {
 	hostname, _ := os.Hostname()
 	family := atrustOSFamily()
 	env = map[string]any{
@@ -25,11 +35,13 @@ func atrustReportEnv(deviceID string) (env map[string]any, failure []string) {
 			"device": map[string]any{
 				"type": "client",
 			},
+			"mac_addresses": macAddresses,
 		},
 		"endpoint.os.hostname":                   hostname,
 		"endpoint.device_model":                  hostname,
 		"endpoint.device_id":                     deviceID,
 		"endpoint.atrust_client.version":         atrustClientVersion,
+		"endpoint.mac_addresses":                 macAddresses,
 		"endpoint.client_ips":                    atrustLocalIPs(),
 		"endpoint.domain_name":                   "",
 		"endpoint.os.family":                     family,

@@ -3,7 +3,7 @@ package vpn
 import "testing"
 
 func TestATrustReportEnvReportsVirtualNetworkDomainComponent(t *testing.T) {
-	env, failure := atrustReportEnv("dev-1")
+	env, failure := atrustReportEnv("dev-1", []string{"02:11:22:33:44:55"})
 	if got := env["endpoint.uem_client.version"]; got != atrustUEMClientVersion {
 		t.Fatalf("endpoint.uem_client.version = %v, want %q", got, atrustUEMClientVersion)
 	}

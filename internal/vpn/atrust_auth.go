@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
+	"github.com/mythologyli/zju-connect/client/authchallenge"
 )
 
 const (
@@ -148,29 +149,35 @@ func (s atrustPasswordStrategy) hint() string {
 }
 
 type atrustModifyPwdData struct {
-	NextService      string          `json:"nextService"`
-	ModifyPwdCode    atrustFlexInt   `json:"modifyPwdCode"`
-	ModifyPwdMessage string          `json:"modifyPwdMessage"`
-	PswStrategy      json.RawMessage `json:"pswStrategy"`
-	Username         string          `json:"username"`
-	Domain           string          `json:"domain"`
-	PwdRulePrompt    string          `json:"pwdRulePrompt"`
+	NextService      string                  `json:"nextService"`
+	NextServiceList  []atrustAuthServiceInfo `json:"nextServiceList"`
+	ModifyPwdCode    atrustFlexInt           `json:"modifyPwdCode"`
+	ModifyPwdMessage string                  `json:"modifyPwdMessage"`
+	PswStrategy      json.RawMessage         `json:"pswStrategy"`
+	Username         string                  `json:"username"`
+	Domain           string                  `json:"domain"`
+	PwdRulePrompt    string                  `json:"pwdRulePrompt"`
 }
 
 type atrustPwdSession struct {
-	baseHost       string
-	baseURL        string
-	rid            string
-	env            string
-	deviceID       string
-	csrfToken      string
-	pubKey         string
-	pubKeyExp      string
-	antiReplayRand string
-	signKey        []byte
-	ticket         string
-	httpClient     *http.Client
-	ask            func(context.Context, Challenge) (Answer, error)
+	baseHost          string
+	baseURL           string
+	rid               string
+	env               string
+	deviceID          string
+	macAddresses      []string
+	username          string
+	nextService       string
+	csrfToken         string
+	pubKey            string
+	pubKeyExp         string
+	antiReplayRand    string
+	signKey           []byte
+	ticket            string
+	serverVersionInfo json.RawMessage
+	httpClient        *http.Client
+	ask               func(context.Context, Challenge) (Answer, error)
+	challenges        authchallenge.Handler
 }
 
 func newATrustPwdSession(baseHost string, dial func(context.Context, string, string) (net.Conn, error), ask func(context.Context, Challenge) (Answer, error)) *atrustPwdSession {
@@ -188,10 +195,44 @@ func newATrustPwdSession(baseHost string, dial func(context.Context, string, str
 		baseURL:    "https://" + baseHost,
 		rid:        base64.StdEncoding.EncodeToString([]byte(baseHost)),
 		deviceID:   deviceID,
-		env:        base64.StdEncoding.EncodeToString([]byte(`{"deviceId":"` + deviceID + `"}`)),
+		env:        atrustEnvHeader(deviceID),
 		httpClient: &http.Client{Transport: tr, Jar: jar, Timeout: 25 * time.Second},
 		ask:        ask,
 	}
+}
+
+func atrustEnvHeader(deviceID string) string {
+	return base64.StdEncoding.EncodeToString([]byte(`{"deviceId":"` + deviceID + `"}`))
+}
+
+func newATrustLoginSession(
+	baseHost string,
+	data auth.ClientAuthData,
+	dial func(context.Context, string, string) (net.Conn, error),
+	ask func(context.Context, Challenge) (Answer, error),
+	challenges authchallenge.Handler,
+) *atrustPwdSession {
+	s := newATrustPwdSession(baseHost, dial, ask)
+	if strings.TrimSpace(data.DeviceID) != "" {
+		s.deviceID = strings.TrimSpace(data.DeviceID)
+		s.env = atrustEnvHeader(s.deviceID)
+	}
+	if len(data.MACAddresses) == 0 {
+		data.MACAddresses = []string{atrustRandMAC()}
+	}
+	s.macAddresses = append([]string(nil), data.MACAddresses...)
+	s.challenges = challenges
+	for _, cookie := range data.Cookies {
+		if cookie.Name == "" || cookie.Host == "" {
+			continue
+		}
+		scheme := cookie.Scheme
+		if scheme == "" {
+			scheme = "https"
+		}
+		s.httpClient.Jar.SetCookies(&url.URL{Host: cookie.Host, Scheme: scheme}, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/"}})
+	}
+	return s
 }
 
 func atrustRandHex(n int) string {
@@ -264,26 +305,40 @@ func atrustHMAC(key, msg []byte) string {
 }
 
 func (s *atrustPwdSession) authConfig(ctx context.Context) ([]auth.AuthInfo, error) {
-	u := s.baseURL + "/passport/v1/public/authConfig?" + auth.WithSharedParams(url.Values{"needTicket": {"1"}}).Encode()
+	_, infos, err := s.authConfigWith(ctx, false, true)
+	return infos, err
+}
+
+func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket bool) (int, []auth.AuthInfo, error) {
+	params := auth.WithSharedParams(nil)
+	if mod {
+		params.Set("mod", "1")
+	}
+	if needTicket {
+		params.Set("needTicket", "1")
+	}
+	u := s.baseURL + "/passport/v1/public/authConfig?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	s.setHeaders(req, "")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	body, err := s.readBody(resp, "authConfig")
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	var re struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
 			AuthServerInfoList []auth.AuthInfo `json:"authServerInfoList"`
+			IsLogin            int             `json:"isLogin"`
 			CSRF               string          `json:"csrfToken"`
+			Ticket             string          `json:"ticket"`
 			Security           struct {
 				CSRF string `json:"csrfToken"`
 			} `json:"security"`
@@ -291,17 +346,24 @@ func (s *atrustPwdSession) authConfig(ctx context.Context) ([]auth.AuthInfo, err
 			PubKeyExp      string `json:"pubKeyExp"`
 			AntiReplayRand string `json:"antiReplayRand"`
 			AntiMITM       struct {
-				DevicePubKeyMod string `json:"devicePubKeyMod"`
-				DevicePubKeyExp string `json:"devicePubKeyExp"`
-				Challenge       string `json:"challenge"`
+				Enable             int    `json:"enable"`
+				DevicePubKeyMod    string `json:"devicePubKeyMod"`
+				DevicePubKeyExp    string `json:"devicePubKeyExp"`
+				RSACert            string `json:"rsaCert"`
+				SM2EncCert         string `json:"sm2encCert"`
+				Challenge          string `json:"challenge"`
+				EncryptedChallenge string `json:"encryptedChallenge"`
+				Ticket             string `json:"ticket"`
+				AntiMITMRequest    bool   `json:"antiMITMRequest"`
+				MITMSignature      string `json:"mitmSig"`
 			} `json:"antiMITMAttackData"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &re); err != nil {
-		return nil, fmt.Errorf("解析 authConfig 响应失败：%w", err)
+		return 0, nil, fmt.Errorf("解析 authConfig 响应失败：%w", err)
 	}
 	if re.Code != 0 {
-		return nil, fmt.Errorf("authConfig failed with code %d: %s", re.Code, re.Message)
+		return 0, nil, fmt.Errorf("authConfig failed with code %d: %s", re.Code, re.Message)
 	}
 	s.csrfToken = re.Data.CSRF
 	if s.csrfToken == "" {
@@ -309,17 +371,23 @@ func (s *atrustPwdSession) authConfig(ctx context.Context) ([]auth.AuthInfo, err
 	}
 	s.pubKey = re.Data.PubKey
 	s.pubKeyExp = re.Data.PubKeyExp
-	s.antiReplayRand = re.Data.AntiReplayRand
-	if re.Data.AntiMITM.DevicePubKeyMod != "" || re.Data.AntiMITM.Challenge != "" {
-		first := sha256.Sum256([]byte(re.Data.AntiMITM.DevicePubKeyMod + re.Data.AntiMITM.DevicePubKeyExp + atrustSignatureSalt))
-		second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + re.Data.AntiMITM.Challenge))
-		key := make([]byte, sha256.Size)
-		for i := range key {
-			key[i] = first[i] ^ second[i]
-		}
-		s.signKey = key
+	if re.Data.AntiReplayRand != "" {
+		s.antiReplayRand = re.Data.AntiReplayRand
 	}
-	return re.Data.AuthServerInfoList, nil
+	if re.Data.Ticket != "" {
+		s.ticket = re.Data.Ticket
+	}
+	anti := re.Data.AntiMITM
+	first := sha256.Sum256([]byte(anti.DevicePubKeyMod + anti.DevicePubKeyExp + atrustSignatureSalt))
+	second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + anti.Challenge))
+	s.signKey = make([]byte, sha256.Size)
+	for i := range s.signKey {
+		s.signKey[i] = first[i] ^ second[i]
+	}
+	if anti.Enable == 1 && !anti.AntiMITMRequest && len(s.signKey) > 0 && anti.Ticket != "" {
+		_ = s.performAntiMITMRequest(ctx, anti.Ticket)
+	}
+	return re.Data.IsLogin, re.Data.AuthServerInfoList, nil
 }
 
 func (s *atrustPwdSession) fetchCheckCode(ctx context.Context) ([]byte, error) {
@@ -338,7 +406,7 @@ func (s *atrustPwdSession) fetchCheckCode(ctx context.Context) ([]byte, error) {
 
 func (s *atrustPwdSession) loginPassword(ctx context.Context, username, password, domain string) (atrustModifyPwdData, error) {
 	fullUser := username
-	if domain != "" && !strings.Contains(username, "@") {
+	if domain != "" {
 		fullUser = username + "@" + domain
 	}
 	graphCode := ""
@@ -426,6 +494,8 @@ func (s *atrustPwdSession) loginPassword(ctx context.Context, username, password
 			return atrustModifyPwdData{}, errors.New("密码认证成功但未返回有效凭证")
 		}
 		s.ticket = re.Data.Ticket
+		s.username = fullUser
+		s.nextService = re.Data.NextService
 		return atrustModifyPwdData{
 			NextService:      re.Data.NextService,
 			ModifyPwdCode:    re.Data.ModifyPwdCode,
@@ -467,8 +537,11 @@ func encodeATrustClickCaptcha(ans Answer, img []byte) (string, error) {
 }
 
 func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
+	if s.ticket != "" {
+		_ = s.endpointStrategy(ctx)
+	}
 	path := "/controller/v1/public/reportEnv?" + auth.WithSharedParams(nil).Encode()
-	env, failure := atrustReportEnv(s.deviceID)
+	env, failure := atrustReportEnv(s.deviceID, s.macAddresses)
 	payload := map[string]any{
 		"ticket":   s.ticket,
 		"deviceId": s.deviceID,
@@ -755,7 +828,8 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
 		return errors.New("网关地址无效")
 	}
-	if _, err := parseGatewayPort(gateway); err != nil {
+	port, err := parseGatewayPort(gateway)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(settings.Username) == "" {
@@ -765,7 +839,7 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 	changeCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	sess := newATrustPwdSession(gateway.Host, nil, ask)
+	sess := newATrustPwdSession(atrustAuthHost(gateway, port), nil, ask)
 	defer sess.httpClient.CloseIdleConnections()
 
 	infos, err := sess.authConfig(changeCtx)

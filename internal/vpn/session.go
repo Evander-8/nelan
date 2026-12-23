@@ -127,16 +127,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if !isSupportedMethod(settings.Method) {
 		return nil, errors.New("此接入点配置的认证方式不受支持")
 	}
-	var method auth.LoginMethod
-	if !settings.ResumeOnly {
-		method, err = auth.NewLoginMethod(auth.LoginMethodOptions{
-			AuthType: settings.Method, Username: settings.Username, Password: settings.Password,
-			Domain: settings.Domain, Phone: settings.Phone,
-		})
-		if err != nil {
-			return nil, errors.New("无法创建认证会话")
-		}
-	} else if len(settings.Resume) == 0 {
+	if settings.ResumeOnly && len(settings.Resume) == 0 {
 		return nil, ErrSessionExpired
 	}
 	autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
@@ -147,47 +138,70 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if tun.Supported() {
 		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
 	}
-	c := atrust.NewClient(atrust.ClientOptions{UnderlayDialer: transport})
-	s := &Session{client: c, underlay: transport, dialUnderlay: transport.DialContext}
+	s := &Session{underlay: transport, dialUnderlay: transport.DialContext}
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
-		ServerAddress: gateway.Hostname(), ServerPort: port, LoginMethod: method,
-		ClientData: settings.Resume, ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
-		// The upstream refresh worker terminates the process when a session expires.
-	})
-	if err != nil && !settings.ResumeOnly && strings.Contains(err.Error(), "unsupported next authentication service: auth/modifyPwd") {
-		changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, gateway.Host, settings, transport.DialContext, ask)
-		if changeErr != nil {
+
+	authHost := atrustAuthHost(gateway, port)
+	var data []byte
+	var c *atrust.Client
+	if settings.ResumeOnly {
+		c = atrust.NewClient(atrust.ClientOptions{UnderlayDialer: transport})
+		s.client = c
+		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
+			ServerAddress: gateway.Hostname(), ServerPort: port,
+			ClientData: settings.Resume, ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+		})
+	} else {
+		loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, settings, transport.DialContext, ask)
+		if authErr != nil && strings.Contains(authErr.Error(), "unsupported next authentication service: auth/modifyPwd") {
+			changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, settings, transport.DialContext, ask)
+			if changeErr != nil {
+				_ = s.Close()
+				if loginCtx.Err() != nil {
+					return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
+				}
+				return nil, changeErr
+			}
+			if changed {
+				settings.Password = newPassword
+				if settings.OnPasswordChanged != nil {
+					settings.OnPasswordChanged(newPassword)
+				}
+			}
+			if changed || skipped {
+				retrySettings := settings
+				retrySettings.Resume = StripSessionBytesForReauth(settings.Resume)
+				loginResult, authErr = authenticateATrust(loginCtx, gateway, authHost, retrySettings, transport.DialContext, ask)
+			}
+		}
+		if authErr != nil {
 			_ = s.Close()
 			if loginCtx.Err() != nil {
 				return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
 			}
-			return nil, changeErr
+			return nil, localizeATrustError(authErr)
 		}
-		if changed {
-			settings.Password = newPassword
-			if settings.OnPasswordChanged != nil {
-				settings.OnPasswordChanged(newPassword)
-			}
+		clientData, marshalErr := json.Marshal(loginResult.ClientData)
+		if marshalErr != nil {
+			_ = s.Close()
+			return nil, errors.New("无法序列化登录会话")
 		}
-		if changed || skipped {
-			method, err = auth.NewLoginMethod(auth.LoginMethodOptions{
-				AuthType: settings.Method, Username: settings.Username, Password: settings.Password,
-				Domain: settings.Domain, Phone: settings.Phone,
-			})
-			if err != nil {
-				_ = s.Close()
-				return nil, errors.New("无法创建认证会话")
-			}
-			c.Close()
-			c = atrust.NewClient(atrust.ClientOptions{UnderlayDialer: transport})
-			s.client = c
-			data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
-				ServerAddress: gateway.Hostname(), ServerPort: port, LoginMethod: method,
-				ClientData: StripSessionBytesForReauth(settings.Resume), ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
-			})
-		}
+		c = atrust.NewClient(atrust.ClientOptions{
+			Session: atrust.SessionOptions{
+				Username:     loginResult.Username,
+				SID:          loginResult.SID,
+				DeviceID:     loginResult.ClientData.DeviceID,
+				MACAddresses: loginResult.ClientData.MACAddresses,
+			},
+			UnderlayDialer: transport,
+		})
+		s.client = c
+		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
+			ServerAddress: gateway.Hostname(), ServerPort: port,
+			ClientData: clientData, ResourceData: loginResult.ResourceData,
+			ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+		})
 	}
 	if err != nil {
 		_ = s.Close()
@@ -226,7 +240,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 			return nil, errors.New("接入点的 DNS 服务器无法通过 TCP 隧道访问")
 		}}
 	}
-	s.health.gateway = gateway.Host
+	s.health.gateway = authHost
 	s.health.sid = c.SID
 	s.health.dial = transport.DialContext
 	s.health.save = settings.Save
@@ -237,7 +251,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if info, parseErr := auth.ParseServerVersionInfo(s.health.data.ServerVersionInfo); parseErr == nil {
 		s.zeroRTT = info.TCPTunnelZeroRTT()
 	}
-	if names := fetchAppNames(ctx, gateway.Host, transport.DialContext, c.SID, s.health.data); len(names) > 0 {
+	if names := fetchAppNames(ctx, authHost, transport.DialContext, c.SID, s.health.data); len(names) > 0 {
 		applyAppNames(s.resources, names)
 	}
 	if settings.Save != nil {
@@ -251,6 +265,13 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 
 func isHTTPS(address *url.URL) bool {
 	return address != nil && address.Scheme == "https" && address.Host != "" && address.User == nil && address.Opaque == ""
+}
+
+func atrustAuthHost(gateway *url.URL, port int) string {
+	if port == 443 {
+		return gateway.Hostname()
+	}
+	return net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port))
 }
 
 func parseGatewayPort(gateway *url.URL) (int, error) {

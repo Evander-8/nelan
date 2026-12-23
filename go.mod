@@ -52,5 +52,3 @@ require (
 )
 
 replace inet.af/netaddr => github.com/inetaf/netaddr v0.0.0-20230525184311-b8eac61e914a
-
-replace github.com/mythologyli/zju-connect => ./third_party/zju-connect
