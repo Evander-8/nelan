@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ var (
 	errECTOTPRequired           = errors.New("TOTP required")
 	errECCertRequired           = errors.New("cert required")
 	errECPasswordChangeRequired = errors.New("password change required")
+	errECUnparsedResponse       = errors.New("unparsed gateway response")
 
 	// ErrHIDApprovalPending indicates the gateway has not approved this device yet.
 	ErrHIDApprovalPending = errors.New("硬件特征码等待管理员审批")
@@ -74,7 +76,18 @@ var (
 	ecJSAlertPattern         = regexp.MustCompile(`(?is)alert\s*\(\s*["']([^"']+)["']\s*\)`)
 	ecHTMLTitlePattern       = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	ecPswMaskPattern         = regexp.MustCompile(`(?is)<\s*PswMask\s*>(.*?)</\s*PswMask\s*>`)
+	ecTagNamePattern         = regexp.MustCompile(`<([A-Za-z][A-Za-z0-9_:-]{0,31})(?:[\s/>]|$)`)
+	ecScriptStylePattern     = regexp.MustCompile(`(?is)<(script|style)\b[^>]*>.*?</(script|style)>`)
+	ecAnyTagPattern          = regexp.MustCompile(`<[^>]+>`)
+	ecSensitiveElemPattern   = regexp.MustCompile(`(?is)<(TwfID|RSA_ENCRYPT_KEY|RSA_ENCRYPT_EXP|CSRF_RAND_CODE|Cookie|Set-Cookie|Password|svpn_password|pripsw|newpsw|token|sid)\b[^>]*>.*?</(TwfID|RSA_ENCRYPT_KEY|RSA_ENCRYPT_EXP|CSRF_RAND_CODE|Cookie|Set-Cookie|Password|svpn_password|pripsw|newpsw|token|sid)>`)
 )
+
+type ecUnparsedError struct {
+	msg string
+}
+
+func (e ecUnparsedError) Error() string { return e.msg }
+func (e ecUnparsedError) Unwrap() error { return errECUnparsedResponse }
 
 // PasswordChangeRequiredError carries a structured policy hint when a forced
 // password change cannot be completed interactively (or is cancelled).
@@ -799,22 +812,60 @@ func parseECAuthResponseLenient(data []byte) (ecAuthResponse, bool) {
 
 	dec := xml.NewDecoder(bytes.NewReader(trimmed))
 	dec.Strict = false
+	type xmlFrame struct {
+		name string
+		buf  strings.Builder
+	}
+	var stack []xmlFrame
 	for {
 		tok, err := dec.Token()
 		if err != nil {
 			break
 		}
-		se, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		var text string
-		if dec.DecodeElement(&text, &se) == nil {
-			assign(se.Name.Local, text)
+		switch t := tok.(type) {
+		case xml.StartElement:
+			for _, attr := range t.Attr {
+				assign(attr.Name.Local, attr.Value)
+			}
+			stack = append(stack, xmlFrame{name: t.Name.Local})
+		case xml.CharData:
+			if len(stack) > 0 {
+				stack[len(stack)-1].buf.Write(t)
+			}
+		case xml.EndElement:
+			if len(stack) > 0 {
+				top := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				assign(top.name, top.buf.String())
+			}
 		}
 	}
 	if found && (reply.ErrorCode != "" || reply.Result != "" || reply.PswMask != "") {
 		return reply, true
+	}
+
+	// JSON response support (some newer gateways answer .csp endpoints with JSON).
+	if trimmed[0] == '{' {
+		var obj map[string]any
+		if json.Unmarshal(trimmed, &obj) == nil {
+			for k, v := range obj {
+				switch val := v.(type) {
+				case string:
+					assign(k, val)
+				case float64:
+					assign(k, strconv.FormatInt(int64(val), 10))
+				case bool:
+					if val {
+						assign(k, "1")
+					} else {
+						assign(k, "0")
+					}
+				}
+			}
+			if found && (reply.ErrorCode != "" || reply.Result != "" || reply.PswMask != "") {
+				return reply, true
+			}
+		}
 	}
 
 	// Fallback to tag regexes for malformed XML / non-UTF-8 declarations.
@@ -837,8 +888,46 @@ func parseECAuthResponseLenient(data []byte) (ecAuthResponse, bool) {
 	return reply, false
 }
 
+func extractSafeTagNames(raw string, limit int) []string {
+	matches := ecTagNamePattern.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, limit)
+	var out []string
+	for _, m := range matches {
+		name := strings.ToLower(m[1])
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func extractSafeJSONKeys(data []byte, limit int) []string {
+	var obj map[string]any
+	if json.Unmarshal(data, &obj) != nil || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys
+}
+
 func formatUnparsedECResponseError(prefix string, res ecHTTPResult) error {
-	raw := string(bytes.TrimSpace(res.data))
+	trimmed := bytes.TrimPrefix(bytes.TrimSpace(res.data), []byte("\xef\xbb\xbf"))
+	raw := string(trimmed)
 	var details []string
 	if res.finalPath != "" {
 		details = append(details, "path="+sanitizeDetail(res.finalPath, 80))
@@ -849,23 +938,42 @@ func formatUnparsedECResponseError(prefix string, res ecHTTPResult) error {
 			details = append(details, "type="+sanitizeDetail(ct, 40))
 		}
 	}
-	if m := ecJSAlertPattern.FindStringSubmatch(raw); len(m) == 2 {
-		if alert := sanitizeDetail(m[1], 120); alert != "" {
-			details = append(details, alert)
-		}
-	} else if m := ecHTMLTitlePattern.FindStringSubmatch(raw); len(m) == 2 {
-		if title := sanitizeDetail(m[1], 80); title != "" {
-			details = append(details, "title="+title)
-		}
-	} else if raw != "" && !strings.Contains(raw, "<") {
-		if plain := sanitizeDetail(raw, 120); plain != "" {
-			details = append(details, plain)
+	details = append(details, fmt.Sprintf("len=%d", len(trimmed)))
+
+	if len(trimmed) > 0 {
+		if m := ecJSAlertPattern.FindStringSubmatch(raw); len(m) == 2 {
+			if alert := sanitizeDetail(m[1], 120); alert != "" {
+				details = append(details, alert)
+			}
+		} else if m := ecHTMLTitlePattern.FindStringSubmatch(raw); len(m) == 2 {
+			if title := sanitizeDetail(m[1], 80); title != "" {
+				details = append(details, "title="+title)
+			}
+		} else if trimmed[0] == '{' {
+			if keys := extractSafeJSONKeys(trimmed, 12); len(keys) > 0 {
+				details = append(details, "keys="+strings.Join(keys, ","))
+			}
+		} else if strings.Contains(raw, "<") {
+			if xmlDetail := formatEasyConnectXMLDetail("", raw); xmlDetail != "" {
+				details = append(details, strings.TrimPrefix(xmlDetail, "："))
+			} else {
+				if tags := extractSafeTagNames(raw, 12); len(tags) > 0 {
+					details = append(details, "tags="+strings.Join(tags, ","))
+				}
+				stripped := ecSensitiveElemPattern.ReplaceAllString(raw, " ")
+				stripped = ecScriptStylePattern.ReplaceAllString(stripped, " ")
+				stripped = ecAnyTagPattern.ReplaceAllString(stripped, " ")
+				if preview := sanitizeDetail(stripped, 100); preview != "" {
+					details = append(details, "text="+preview)
+				}
+			}
+		} else {
+			if plain := sanitizeDetail(raw, 120); plain != "" {
+				details = append(details, plain)
+			}
 		}
 	}
-	if len(details) == 0 {
-		return errors.New(prefix)
-	}
-	return fmt.Errorf("%s（%s）", prefix, strings.Join(details, "，"))
+	return ecUnparsedError{msg: fmt.Sprintf("%s（%s）", prefix, strings.Join(details, "，"))}
 }
 
 func (a *easyConnectAuthenticator) handleAuthResponse(reply ecAuthResponse) error {
@@ -1164,6 +1272,9 @@ func (a *easyConnectAuthenticator) submitPasswordChange(ctx context.Context, old
 		}
 		return fmt.Errorf("密码不符合网关策略（PswMask=%s）", sanitizeDetail(maskStr, 32))
 	}
+	if reply.ErrorCode == "" && reply.Result == "" {
+		return reply.failure("修改密码")
+	}
 	if reply.ErrorCode != "" && reply.ErrorCode != "1" {
 		return reply.failure("修改密码")
 	}
@@ -1211,6 +1322,9 @@ func (a *easyConnectAuthenticator) handleForcedPasswordChange(ctx context.Contex
 		// Official EasyConnect forced-change omits the old password value in the authenticated session.
 		oldPwd := ans.OldPassword
 		if err := a.submitPasswordChange(ctx, oldPwd, newPwd, policy.CSRFRandCode); err != nil {
+			if errors.Is(err, errECUnparsedResponse) {
+				return "", err
+			}
 			if attempt+1 < easyConnectMaxPwdChangeAttempts && ctx.Err() == nil {
 				msg = err.Error() + "，请重新设置。"
 				continue

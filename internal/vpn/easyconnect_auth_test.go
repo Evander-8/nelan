@@ -631,4 +631,35 @@ func TestEasyConnectChangePasswordNonStandardResponses(t *testing.T) {
 		strings.Contains(err.Error(), "secret123") {
 		t.Fatalf("unexpected diagnostic error: %v", err)
 	}
+
+	// XML attributes on arbitrary root tag succeed.
+	contentType.Store("text/plain")
+	body.Store(`<ChangePwd ErrorCode="1" Result="1"/>`)
+	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err != nil {
+		t.Fatalf("expected attribute-based XML success, got %v", err)
+	}
+
+	// JSON response succeeds and surfaces PswMask.
+	body.Store(`{"ErrorCode":1,"Result":0,"PswMask":64}`)
+	if err := a.submitPasswordChange(context.Background(), "old", "weak", "csrf"); err == nil || !strings.Contains(err.Error(), "需包含数字") {
+		t.Fatalf("expected JSON PswMask error, got %v", err)
+	}
+
+	// Empty text/plain response includes len=0 diagnostic and wraps errECUnparsedResponse without English prefix.
+	body.Store(``)
+	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err == nil ||
+		!errors.Is(err, errECUnparsedResponse) ||
+		!strings.Contains(err.Error(), "len=0") ||
+		strings.Contains(err.Error(), "unparsed gateway response") {
+		t.Fatalf("unexpected empty response error: %v", err)
+	}
+
+	// Unknown XML tags surface safe tag names and redacted text without leaking secrets.
+	body.Store(`<Custom><TwfID>secret-twf</TwfID><Info>denied</Info></Custom>`)
+	if err := a.submitPasswordChange(context.Background(), "old", "new", "csrf"); err == nil ||
+		!strings.Contains(err.Error(), "tags=custom,twfid,info") ||
+		!strings.Contains(err.Error(), "text=denied") ||
+		strings.Contains(err.Error(), "secret-twf") {
+		t.Fatalf("unexpected unknown XML error: %v", err)
+	}
 }
