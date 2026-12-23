@@ -4,13 +4,14 @@
 
 # nelan · 匿连
 
-nelan 是一个面向 Windows 与 macOS 的多接入点 aTrust 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源执行分流。
+nelan 是一个面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面客户端，使用纯 Go 与 [MyGo](https://github.com/egoist/mygo) 原生界面构建。它基于 [zju-connect](https://github.com/Mythologyli/zju-connect) 的公开协议接口同时维护多个接入点会话，并按网关下发的应用资源执行分流。
 
 ## 核心能力
 
 nelan 将多接入点连接、分流控制、覆写导出和运行观测集中在同一桌面窗口内，提供以下能力。
 
-- **多接入点并发管理**。在同一窗口保存并同时连接多个 aTrust 接入点，支持网关认证方式自动探测、启动自动登录、会话保活，以及图形点选、图形验证码、短信、TOTP、RADIUS、信任设备与外部浏览器认证。
+- **双协议多接入点并发管理**。在同一窗口保存并同时连接多个 aTrust 或 EasyConnect 接入点，支持启动自动登录、会话保活、断线自动重连与独立通知开关；登录失败时解析并透传脱敏后的网关具体错误原因与错误码。
+- **完整的认证与硬件特征码支持**。aTrust 支持网关认证方式自动探测、图形点选、图形验证码、短信、TOTP、RADIUS、信任设备与外部浏览器认证；EasyConnect 支持 TCP 隧道与自建 L3 协议栈（含 TCP/UDP DNS）两种模式，内置图形验证码、短信、TOTP 与 `auth/hid` 硬件特征码认证（默认读取本机出口网卡 MAC 与主机名，未绑定时按需弹窗确认申请，也支持折叠区自定义）。
 - **按应用资源分流**。按网关下发的应用列表逐项启用或停用分流规则，检测多接入点之间的路由归属冲突并在首页指定目标接入点。
 - **统一 SOCKS5 入口**。默认监听回环地址 `127.0.0.1:1080`（可在 **设置** 中修改回环地址与端口），保留原始域名用于域名规则匹配，未匹配目标默认拒绝。
 - **系统代理接管**。在 Windows 与 macOS 上按需接管系统 HTTP 与 HTTPS CONNECT 代理，命中启用应用的流量进入对应隧道，未命中流量直连，已停用或离线应用不静默回退直连。
@@ -48,8 +49,8 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 完成安装后，按以下步骤连接第一个接入点并启用分流。
 
 1. 打开 nelan，在 **首页** 点击 **添加接入点**。
-2. 填写接入点名称与网关地址（支持域名或 IPv4），点击 **探测认证方式** 获取网关支持的登录方式。
-3. 填写凭据并保存，点击该接入点卡片上的 **连接**，按提示完成二次验证。
+2. 选择协议类型（**aTrust** 或 **EasyConnect**），填写接入点名称与网关地址（支持域名或 IPv4）；使用 aTrust 时可点击 **检测** 自动获取网关支持的认证方式，使用 EasyConnect 时可按需展开 **硬件认证（auth/hid）** 自定义身份信息。
+3. 填写凭据并保存，点击该接入点卡片上的 **登录**，按提示完成二次验证或设备绑定确认。
 4. 切换到 **应用** 页，核对已下发的应用列表，按需开关单个应用的分流状态。
 5. 返回 **首页** 选择流量接入方式。若使用第三方代理客户端（如 Mihomo），保持 **统一入口 (SOCKS5)** 开启，并前往 **覆写** 页复制对应配置。若需要直接接管本机流量，打开 **系统代理** 或 **TUN 模式**。
 
@@ -64,7 +65,7 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 | TUN 模式 | IPv4 TCP | 与系统代理互斥 | 需要管理员权限，修改前写入 `tun-routes.json`，冲突路由拒绝接管 |
 
 - **非破坏性恢复**。系统代理与 TUN 路由在修改系统配置前会先写入预写式恢复日志，正常退出或异常崩溃重启后自动还原原有系统设置。
-- **凭据隔离存储**。配置文件 `config.json` 采用同目录临时文件同步后原子重命名写入，密码与会话凭据统一存入系统凭据库（`mygo.Secrets`），不写入明文配置。
+- **凭据隔离存储**。配置文件 `config.json` 采用同目录临时文件同步后原子重命名写入，密码与会话凭据统一存入系统凭据库（`mygo.Secrets`）；超过系统凭据库大小限制的会话数据使用主密钥以 AES-256-GCM 加密写入 `<appDir>/secrets`，不写入明文配置。
 - **当前限制**。TUN 模式仅转发 IPv4 TCP，不转发 UDP、IPv6 与内网 DNS。网关校验仅接受域名或 IPv4 地址。
 
 ## 从源码构建与验证
@@ -130,7 +131,7 @@ go test -tags e2e -v .
 ├── internal/
 │   ├── app/                # 核心服务、多接入点会话、路由诊断、网络模式与日志存储
 │   ├── assets/             # 内嵌图标与字标资源
-│   ├── atrust/             # zju-connect 协议适配、认证探测、二次验证与会话保活
+│   ├── vpn/                # aTrust / EasyConnect 协议适配、认证探测、二次验证、auth/hid 与会话保活
 │   ├── network/            # 回环 SOCKS5 与 HTTP CONNECT 代理监听
 │   ├── platform/           # Windows 与 macOS 系统代理及路由管理（含预写恢复日志）
 │   ├── routing/            # 应用规则编译、目标匹配与多接入点冲突检测
@@ -148,7 +149,11 @@ nelan 采用 [GNU Affero General Public License v3.0](LICENSE) 开源许可。
 项目的实现依托或参考了以下开源项目。
 
 - [MyGo](https://github.com/egoist/mygo)，纯 Go 跨平台桌面 GUI 框架与签名更新工具链。
-- [zju-connect](https://github.com/Mythologyli/zju-connect)，aTrust 协议与隧道底层实现。
+- [zju-connect](https://github.com/Mythologyli/zju-connect)，aTrust / EasyConnect 协议与隧道底层实现。
 - [sing-tun](https://github.com/SagerNet/sing-tun)，跨平台 TUN 虚拟网卡实现。
 - [gVisor](https://github.com/google/gvisor)，用户态网络协议栈（netstack）。
 - [aTrustHub](https://github.com/weigram/aTrustHub)，多接入点管理与按应用分流的产品设计参考。
+
+## 社区
+
+项目也在 [LINUX DO](https://linux.do/) 社区分享与交流，欢迎前往反馈使用体验或通过 [GitHub Issues](https://github.com/Voemp/nelan/issues) 提交问题与建议。
