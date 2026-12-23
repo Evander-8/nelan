@@ -13,7 +13,7 @@ import (
 
 const (
 	// DefaultVersion is the fallback version when the executable has no embedded version.
-	DefaultVersion = "0.2.0"
+	DefaultVersion = "0.3.0"
 
 	errUpdatesDisabledMessage = "当前构建不支持自动更新（仅正式安装包且目录可写时可用）"
 )
