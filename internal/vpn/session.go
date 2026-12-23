@@ -28,6 +28,8 @@ type Settings struct {
 	Protocol                                           string
 	ResumeOnly                                         bool
 	Gateway, Method, Username, Password, Domain, Phone string
+	HIDMAC, HIDHostname                                string
+	HIDRegister                                        bool
 	Resume                                             []byte
 	Save                                               func([]byte) error
 }

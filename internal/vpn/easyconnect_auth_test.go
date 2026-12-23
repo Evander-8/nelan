@@ -1,0 +1,386 @@
+package vpn
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestHIDFormFromMAC(t *testing.T) {
+	for _, mac := range []string{"02:ab:00:00:00:01", "02-AB-00-00-00-01", "02ab.0000.0001"} {
+		t.Run(mac, func(t *testing.T) {
+			form, err := (easyConnectHIDOptions{MACAddress: mac, Hostname: "TEST-PC"}).form()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// MD5 of raw 6 address bytes, uppercased hex (not MD5 of formatted text).
+			if form.Get("hid") != "3EF96F2439D01059F419D5256CA4F037" ||
+				form.Get("macaddress") != "02-ab-00-00-00-01" ||
+				form.Get("hostname") != "VEVTVC1QQw==" {
+				t.Fatalf("unexpected HID form: %v", form)
+			}
+		})
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip("cannot read local hostname")
+	}
+	form, err := (easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01"}).form()
+	if err != nil {
+		t.Fatalf("default hostname form failed: %v", err)
+	}
+	if form.Get("hostname") == "" && host != "" {
+		t.Fatal("expected base64 local hostname")
+	}
+
+	for _, bad := range []easyConnectHIDOptions{
+		{},
+		{MACAddress: "not-a-mac"},
+		{MACAddress: "02:ab:00:00:00:01:02:03"},
+		{MACAddress: "02:ab:00:00:00:01", Hostname: "bad\nhost"},
+		{MACAddress: "02:ab:00:00:00:01", Hostname: strings.Repeat("a", 256)},
+	} {
+		if _, err := bad.form(); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+}
+
+func TestEasyConnectAuthFactorDispatch(t *testing.T) {
+	for _, tt := range []struct {
+		name, result, service, next, code string
+		want                              error
+	}{
+		{"HID service", "2", "auth/hid", "", "1", errECHIDRequired},
+		{"HID number", "2", "", "4", "1", errECHIDRequired},
+		{"SMS", "2", "auth/sms", "2", "1", errECSMSRequired},
+		{"TOTP", "2", "auth/token", "7", "1", errECTOTPRequired},
+		{"cert", "2", "", "0", "1", errECCertRequired},
+		{"finished", "1", "", "-1", "1", nil},
+		{"legacy finished", "1", "", "", "", nil},
+		{"relogin finished", "1", "", "-1", "20021", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &easyConnectAuthenticator{}
+			err := a.handleAuthResponse(ecAuthResponse{
+				Result: tt.result, ErrorCode: tt.code, NextService: tt.service, NextAuth: tt.next,
+			})
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("got err %v, want %v", err, tt.want)
+			}
+		})
+	}
+
+	for _, bad := range []ecAuthResponse{
+		{Result: "0", NextService: "auth/hid", ErrorCode: "20046"},
+		{Result: "0", ErrorCode: "20021"},
+		{Result: "1", NextService: "auth/unknown", ErrorCode: "1"},
+		{Result: "2", NextAuth: "-1", ErrorCode: "1"},
+		{},
+	} {
+		a := &easyConnectAuthenticator{}
+		if err := a.handleAuthResponse(bad); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+}
+
+func newTestECAuthServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string) {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, u.Host
+}
+
+func TestEasyConnectAuthHIDAndSMSFlow(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modulusHex := key.N.Text(16)
+
+	var approve atomic.Bool
+	var hidCode atomic.Value
+	hidCode.Store("20046")
+	var submitCount atomic.Int32
+	var captchaAsked atomic.Bool
+	var smsAsked atomic.Bool
+
+	srv, serverHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != easyConnectUserAgent {
+			t.Errorf("unexpected User-Agent: %q", r.Header.Get("User-Agent"))
+		}
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>init-sid</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP><CSRF_RAND_CODE>csrf123</CSRF_RAND_CODE><RndImg>1</RndImg></Auth>`, modulusHex, key.E)
+		case "/por/rand_code.csp":
+			if r.Header.Get("Cookie") != "TWFID=init-sid" {
+				t.Errorf("captcha cookie = %q", r.Header.Get("Cookie"))
+			}
+			_, _ = w.Write([]byte("PNGDATA"))
+		case "/por/login_psw.csp":
+			if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+				t.Errorf("login_psw content-type = %q", r.Header.Get("Content-Type"))
+			}
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse login_psw form: %v", err)
+			}
+			if r.FormValue("svpn_rand_code") != "ABCD" || r.FormValue("svpn_req_randcode") != "csrf123" {
+				t.Errorf("unexpected login_psw fields: %v", r.Form)
+			}
+			cipher, decErr := hex.DecodeString(r.FormValue("svpn_password"))
+			if decErr != nil {
+				t.Errorf("decode password hex: %v", decErr)
+			}
+			plain, decErr := rsa.DecryptPKCS1v15(rand.Reader, key, cipher)
+			if decErr != nil || string(plain) != "secret_csrf123" {
+				t.Errorf("decrypted password = %q, err = %v", string(plain), decErr)
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextAuth>4</NextAuth><NextService><![CDATA[auth/hid]]></NextService><TwfID>hid-sid</TwfID></Auth>`)
+		case "/por/hardid.csp":
+			if r.Header.Get("Cookie") != "TWFID=hid-sid" {
+				t.Errorf("hardid cookie = %q", r.Header.Get("Cookie"))
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result></Auth>`)
+		case "/por/login_hid.csp":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse login_hid form: %v", err)
+			}
+			if r.FormValue("ignore") != "0" || r.FormValue("hid") != "3EF96F2439D01059F419D5256CA4F037" || r.FormValue("macaddress") != "02-ab-00-00-00-01" || r.FormValue("hostname") != "VEVTVC1QQw==" {
+				t.Errorf("unexpected login_hid form: %v", r.Form)
+			}
+			if approve.Load() {
+				fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextService>auth/sms</NextService><TwfID>sms-sid</TwfID></Auth>`)
+				return
+			}
+			fmt.Fprintf(w, `<Auth><ErrorCode>%s</ErrorCode><Result>0</Result><Note>device pending</Note><ADMIN_HINT>contact IT</ADMIN_HINT></Auth>`, hidCode.Load().(string))
+		case "/por/submithid.csp":
+			submitCount.Add(1)
+			if r.URL.Query().Get("manual_submit") != "" {
+				t.Errorf("submithid must not include manual_submit query: %s", r.URL.RawQuery)
+			}
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse submithid form: %v", err)
+			}
+			if r.Form.Has("ignore") {
+				t.Errorf("submithid must not include ignore field: %v", r.Form)
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>20200</ErrorCode><Result>0</Result><Note>submitted</Note></Auth>`)
+		case "/por/login_sms.csp":
+			if r.Header.Get("Cookie") != "TWFID=sms-sid" {
+				t.Errorf("login_sms cookie = %q", r.Header.Get("Cookie"))
+			}
+			fmt.Fprint(w, `<Auth><USER_PHONE>138****8000</USER_PHONE></Auth>`)
+		case "/por/login_sms1.csp":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse login_sms1 form: %v", err)
+			}
+			if r.FormValue("svpn_inputsms") != "654321" {
+				t.Errorf("unexpected sms code: %q", r.FormValue("svpn_inputsms"))
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><NextAuth>-1</NextAuth><TwfID>final-sid</TwfID></Auth>`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+
+	ask := func(_ context.Context, ch Challenge) (Answer, error) {
+		switch ch.Kind {
+		case "text-captcha":
+			captchaAsked.Store(true)
+			return Answer{Text: "ABCD"}, nil
+		case "code":
+			if ch.CodeKind == "sms" {
+				smsAsked.Store(true)
+				if !strings.Contains(ch.Message, "138****8000") {
+					t.Errorf("expected masked phone in SMS challenge message, got %q", ch.Message)
+				}
+				return Answer{Text: "654321"}, nil
+			}
+		}
+		return Answer{}, fmt.Errorf("unexpected challenge: %+v", ch)
+	}
+
+	makeAuth := func(register bool) *easyConnectAuthenticator {
+		return &easyConnectAuthenticator{
+			server:   serverHost,
+			username: "alice",
+			password: "secret",
+			hid: easyConnectHIDOptions{
+				MACAddress: "02:ab:00:00:00:01",
+				Hostname:   "TEST-PC",
+				Register:   register,
+			},
+			httpClient: srv.Client(),
+			ask:        ask,
+		}
+	}
+
+	// 1. Unregistered device with Register=false returns ErrHIDRegistrationRequired and clears twfID.
+	a1 := makeAuth(false)
+	if sid, err := a1.authenticate(context.Background()); !errors.Is(err, ErrHIDRegistrationRequired) || sid != "" || a1.twfID != "" {
+		t.Fatalf("expected ErrHIDRegistrationRequired with empty sid, got sid=%q err=%v", sid, err)
+	}
+	if !captchaAsked.Load() {
+		t.Fatal("expected captcha challenge to be requested")
+	}
+
+	// 2. Register=true submits binding application and returns ErrHIDApprovalPending (20200).
+	a2 := makeAuth(true)
+	if sid, err := a2.authenticate(context.Background()); !errors.Is(err, ErrHIDApprovalPending) || sid != "" || a2.twfID != "" {
+		t.Fatalf("expected ErrHIDApprovalPending (20200), got sid=%q err=%v", sid, err)
+	}
+	if submitCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 submithid call, got %d", submitCount.Load())
+	}
+
+	// 3. Pending approval (20202) returns ErrHIDApprovalPending without re-submitting.
+	hidCode.Store("20202")
+	a3 := makeAuth(true)
+	sid, err := a3.authenticate(context.Background())
+	if !errors.Is(err, ErrHIDApprovalPending) || sid != "" || !strings.Contains(err.Error(), "20202") || !strings.Contains(err.Error(), "contact IT") {
+		t.Fatalf("expected pending 20202 with admin hint, got sid=%q err=%v", sid, err)
+	}
+	if submitCount.Load() != 1 {
+		t.Fatalf("expected no additional submithid call for 20202, got %d", submitCount.Load())
+	}
+
+	// 4. Approved device continues to SMS and returns the fully authorized session ID.
+	approve.Store(true)
+	a4 := makeAuth(false)
+	sid, err = a4.authenticate(context.Background())
+	if err != nil || sid != "final-sid" || !smsAsked.Load() {
+		t.Fatalf("expected final-sid after HID->SMS, got sid=%q err=%v smsAsked=%t", sid, err, smsAsked.Load())
+	}
+}
+
+func TestEasyConnectAuthHIDDirectRegistration(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submitHits atomic.Int32
+	srv, serverHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>s1</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP></Auth>`, key.N.Text(16), key.E)
+		case "/por/login_psw.csp":
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextService>auth/hid</NextService><TwfID>s2</TwfID></Auth>`)
+		case "/por/hardid.csp":
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result></Auth>`)
+		case "/por/submithid.csp":
+			submitHits.Add(1)
+			fmt.Fprint(w, `<Auth><ErrorCode>20200</ErrorCode><Result>0</Result><Note>awaiting approval</Note></Auth>`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+
+	aNoReg := &easyConnectAuthenticator{
+		server:     serverHost,
+		username:   "alice",
+		password:   "secret",
+		hid:        easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01", Hostname: "PC", Register: false},
+		httpClient: srv.Client(),
+	}
+	if _, err := aNoReg.authenticate(context.Background()); !errors.Is(err, ErrHIDRegistrationRequired) {
+		t.Fatalf("expected ErrHIDRegistrationRequired, got %v", err)
+	}
+	if submitHits.Load() != 0 {
+		t.Fatal("must not call submithid when Register=false")
+	}
+
+	aReg := &easyConnectAuthenticator{
+		server:     serverHost,
+		username:   "alice",
+		password:   "secret",
+		hid:        easyConnectHIDOptions{MACAddress: "02:ab:00:00:00:01", Hostname: "PC", Register: true},
+		httpClient: srv.Client(),
+	}
+	if _, err := aReg.authenticate(context.Background()); !errors.Is(err, ErrHIDApprovalPending) {
+		t.Fatalf("expected ErrHIDApprovalPending, got %v", err)
+	}
+	if submitHits.Load() != 1 {
+		t.Fatalf("expected 1 submithid hit, got %d", submitHits.Load())
+	}
+}
+
+func TestEasyConnectAuthDisabledAndTOTPFallback(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode atomic.Value
+	mode.Store("disabled")
+	srv, serverHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>secret-twf-1</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP></Auth>`, key.N.Text(16), key.E)
+		case "/por/login_psw.csp":
+			switch mode.Load().(string) {
+			case "disabled":
+				fmt.Fprint(w, `<Auth><ErrorCode>20007</ErrorCode><Result>0</Result><Message>User account is disabled!</Message><TwfID>secret-twf-leak</TwfID></Auth>`)
+			case "totp":
+				fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextService>auth/token</NextService><TwfID>totp-sid</TwfID></Auth>`)
+			case "cert":
+				fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextAuth>0</NextAuth></Auth>`)
+			}
+		case "/por/login_token.csp":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse login_token form: %v", err)
+			}
+			if r.FormValue("svpn_inputtoken") != "112233" {
+				t.Errorf("unexpected totp: %q", r.FormValue("svpn_inputtoken"))
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><NextAuth>-1</NextAuth><TwfID>totp-final</TwfID></Auth>`)
+		}
+	})
+
+	a := &easyConnectAuthenticator{
+		server:     serverHost,
+		username:   "alice",
+		password:   "secret",
+		httpClient: srv.Client(),
+		ask: func(_ context.Context, ch Challenge) (Answer, error) {
+			if ch.CodeKind != "totp" {
+				t.Fatalf("unexpected challenge: %+v", ch)
+			}
+			return Answer{Text: "112233"}, nil
+		},
+	}
+
+	if _, err := a.authenticate(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "User account is disabled!") ||
+		!strings.Contains(err.Error(), "20007") ||
+		strings.Contains(err.Error(), "secret-twf") {
+		t.Fatalf("unexpected disabled account error: %v", err)
+	}
+
+	mode.Store("totp")
+	sid, err := a.authenticate(context.Background())
+	if err != nil || sid != "totp-final" {
+		t.Fatalf("expected totp-final, got sid=%q err=%v", sid, err)
+	}
+
+	mode.Store("cert")
+	if _, err := a.authenticate(context.Background()); err == nil || !strings.Contains(err.Error(), "客户端证书") {
+		t.Fatalf("expected cert unsupported error, got %v", err)
+	}
+}

@@ -371,8 +371,22 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 		profile.Method = "auth/psw"
 		profile.Phone = ""
 		profile.Domain = ""
-	} else if profile.Method == "" {
-		profile.Method = "auth/psw"
+		profile.HIDMAC = strings.TrimSpace(profile.HIDMAC)
+		profile.HIDHostname = strings.TrimSpace(profile.HIDHostname)
+		if profile.HIDMAC != "" {
+			mac, macErr := net.ParseMAC(profile.HIDMAC)
+			if macErr != nil || len(mac) != 6 {
+				return errors.New("硬件认证 MAC 地址无效，请输入 6 字节 MAC（如 AA-BB-CC-DD-EE-FF）")
+			}
+			profile.HIDMAC = strings.ReplaceAll(mac.String(), ":", "-")
+		}
+	} else {
+		if profile.Method == "" {
+			profile.Method = "auth/psw"
+		}
+		profile.HIDMAC = ""
+		profile.HIDHostname = ""
+		profile.HIDRegister = false
 	}
 	if profile.ID == "" || profile.Name == "" {
 		return errors.New("请填写接入点名称")

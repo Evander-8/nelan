@@ -160,9 +160,17 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		resume = stripSessionBytes(resume)
 	}
 	settings := vpn.Settings{
-		Protocol: profile.NormalizedProtocol(),
-		Gateway:  profile.Gateway, Method: profile.Method, Username: profile.Username,
-		Password: passphrase, Domain: profile.Domain, Phone: profile.Phone, Resume: resume,
+		Protocol:    profile.NormalizedProtocol(),
+		Gateway:     profile.Gateway,
+		Method:      profile.Method,
+		Username:    profile.Username,
+		Password:    passphrase,
+		Domain:      profile.Domain,
+		Phone:       profile.Phone,
+		HIDMAC:      profile.HIDMAC,
+		HIDHostname: profile.HIDHostname,
+		HIDRegister: profile.HIDRegister,
+		Resume:      resume,
 	}
 	if renewing {
 		settings.Password = ""

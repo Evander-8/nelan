@@ -1258,7 +1258,10 @@ func TestProfileModalEasyConnectSwitchAndSummary(t *testing.T) {
 	if tt.HasText("检测") || tt.HasText("认证方式") {
 		t.Fatalf("aTrust-only controls should be hidden in EasyConnect mode, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("EasyConnect 登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证。") {
+	if !tt.HasText("硬件认证 MAC（可选）") || !tt.HasText("设备主机名（可选）") || !tt.HasText("未绑定时自动提交设备绑定申请（需管理员审批）") {
+		t.Fatalf("expected EasyConnect HID controls, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证；仅网关开启硬件认证（auth/hid）时需填写 MAC。") {
 		t.Fatalf("expected EasyConnect helper hint, texts=%v", tt.Texts())
 	}
 	assertCleanUI(t, tt)

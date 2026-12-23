@@ -39,6 +39,9 @@ func (w *workspace) renderProfileModal() {
 		password := ui.NewSignal("")
 		phone := ui.NewSignal(profile.Phone)
 		domain := ui.NewSignal(profile.Domain)
+		hidMAC := ui.NewSignal(profile.HIDMAC)
+		hidHostname := ui.NewSignal(profile.HIDHostname)
+		hidRegister := ui.NewSignal(profile.HIDRegister)
 		autoLogin := ui.NewSignal(profile.AutoLogin)
 		remember := ui.NewSignal(profile.Remember)
 
@@ -133,22 +136,29 @@ func (w *workspace) renderProfileModal() {
 			errMsg.Set("")
 			proto := protocolIDFor(protocolLabel.Peek())
 			next := store.Profile{
-				ID:        profile.ID,
-				Name:      name.Peek(),
-				Protocol:  proto,
-				Gateway:   gateway.Peek(),
-				Method:    methodIDFor(methodLabel.Peek()),
-				Username:  username.Peek(),
-				Domain:    domain.Peek(),
-				Phone:     phone.Peek(),
-				Remember:  remember.Peek(),
-				AutoLogin: autoLogin.Peek(),
+				ID:          profile.ID,
+				Name:        name.Peek(),
+				Protocol:    proto,
+				Gateway:     gateway.Peek(),
+				Method:      methodIDFor(methodLabel.Peek()),
+				Username:    username.Peek(),
+				Domain:      domain.Peek(),
+				Phone:       phone.Peek(),
+				HIDMAC:      hidMAC.Peek(),
+				HIDHostname: hidHostname.Peek(),
+				HIDRegister: hidRegister.Peek(),
+				Remember:    remember.Peek(),
+				AutoLogin:   autoLogin.Peek(),
 			}
 			pw := password.Peek()
 			if proto == store.ProtocolEasyConnect {
 				next.Method = "auth/psw"
 				next.Domain = ""
 				next.Phone = ""
+			} else {
+				next.HIDMAC = ""
+				next.HIDHostname = ""
+				next.HIDRegister = false
 			}
 			if next.Method == "auth/psw" && pw != "" {
 				next.Remember = true
@@ -275,7 +285,26 @@ func (w *workspace) renderProfileModal() {
 									)
 								})
 							})
-							ui.Text("EasyConnect 登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证。").Style(kit.TextCaption)
+							ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									kit.TextField(hidMAC,
+										kit.WithLabel("硬件认证 MAC（可选）"),
+										kit.WithPlaceholder("AA-BB-CC-DD-EE-FF"),
+										kit.WithKey("field-profile-hid-mac"),
+										kit.WithFullWidth(),
+									)
+								})
+								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									kit.TextField(hidHostname,
+										kit.WithLabel("设备主机名（可选）"),
+										kit.WithPlaceholder("留空使用本机名"),
+										kit.WithKey("field-profile-hid-hostname"),
+										kit.WithFullWidth(),
+									)
+								})
+							})
+							kit.Checkbox(hidRegister, "未绑定时自动提交设备绑定申请（需管理员审批）", "field-profile-hid-register")
+							ui.Text("登录时如需图形验证码、短信验证码或动态口令（TOTP），将自动弹出验证；仅网关开启硬件认证（auth/hid）时需填写 MAC。").Style(kit.TextCaption)
 						})
 					})
 

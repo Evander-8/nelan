@@ -137,7 +137,12 @@ func TestProfileProtocolDefaultsAndPersistence(t *testing.T) {
 	cfg := store.Config{
 		Version: 1,
 		Profiles: []store.Profile{
-			{ID: "ec1", Name: "EC", Protocol: store.ProtocolEasyConnect, Gateway: "https://ec.example.edu", Method: "auth/psw", Username: "alice", Remember: true},
+			{
+				ID: "ec1", Name: "EC", Protocol: store.ProtocolEasyConnect,
+				Gateway: "https://ec.example.edu", Method: "auth/psw", Username: "alice",
+				HIDMAC: "02-ab-00-00-00-01", HIDHostname: "DEV-PC", HIDRegister: true,
+				Remember: true,
+			},
 		},
 		Settings: store.DefaultSettings(),
 	}
@@ -150,5 +155,9 @@ func TestProfileProtocolDefaultsAndPersistence(t *testing.T) {
 	}
 	if len(loaded.Profiles) != 1 || loaded.Profiles[0].NormalizedProtocol() != store.ProtocolEasyConnect {
 		t.Fatalf("loaded profiles unexpected: %+v", loaded.Profiles)
+	}
+	got := loaded.Profiles[0]
+	if got.HIDMAC != "02-ab-00-00-00-01" || got.HIDHostname != "DEV-PC" || !got.HIDRegister {
+		t.Fatalf("loaded EasyConnect HID fields unexpected: %+v", got)
 	}
 }

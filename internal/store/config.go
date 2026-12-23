@@ -74,17 +74,20 @@ func (s Settings) IsNotifyOnDisconnect() bool {
 }
 
 type Profile struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Protocol  string          `json:"protocol,omitempty"`
-	Gateway   string          `json:"gateway"`
-	Method    string          `json:"method"`
-	Username  string          `json:"username,omitempty"`
-	Domain    string          `json:"domain,omitempty"`
-	Phone     string          `json:"phone,omitempty"`
-	Remember  bool            `json:"remember,omitempty"`
-	AutoLogin bool            `json:"auto_login,omitempty"`
-	Disabled  map[string]bool `json:"disabled,omitempty"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Protocol    string          `json:"protocol,omitempty"`
+	Gateway     string          `json:"gateway"`
+	Method      string          `json:"method"`
+	Username    string          `json:"username,omitempty"`
+	Domain      string          `json:"domain,omitempty"`
+	Phone       string          `json:"phone,omitempty"`
+	HIDMAC      string          `json:"hid_mac,omitempty"`
+	HIDHostname string          `json:"hid_hostname,omitempty"`
+	HIDRegister bool            `json:"hid_register,omitempty"`
+	Remember    bool            `json:"remember,omitempty"`
+	AutoLogin   bool            `json:"auto_login,omitempty"`
+	Disabled    map[string]bool `json:"disabled,omitempty"`
 }
 
 func (p Profile) NormalizedProtocol() string {

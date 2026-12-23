@@ -720,15 +720,26 @@ func TestServiceSubscribeFanOutAndUnsubscribe(t *testing.T) {
 
 func TestEasyConnectProfileNormalizationAndProtocolSwitch(t *testing.T) {
 	secrets := newMemorySecrets()
-	gotProtocol := make(chan string, 2)
+	gotSettings := make(chan vpn.Settings, 2)
 	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
-		gotProtocol <- settings.Protocol
+		gotSettings <- settings
 		return gateway{label: "EC"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer service.Close()
+
+	// Invalid HID MAC must be rejected on save.
+	if err := service.SaveProfileWithPassword(store.Profile{
+		ID:       "p-bad",
+		Name:     "Bad MAC",
+		Protocol: "EasyConnect",
+		Gateway:  "ec.example.edu",
+		HIDMAC:   "invalid-mac",
+	}, "s3cr3t"); err == nil {
+		t.Fatal("expected error for invalid HID MAC")
+	}
 
 	if err := service.SaveProfileWithPassword(store.Profile{
 		ID:       "p1",
@@ -754,13 +765,34 @@ func TestEasyConnectProfileNormalizationAndProtocolSwitch(t *testing.T) {
 		t.Fatal("expected EasyConnect password to be saved")
 	}
 
+	// Updating HID fields must preserve the saved password and normalize MAC separators.
+	if err := service.SaveProfile(store.Profile{
+		ID:          "p1",
+		Name:        "Campus EC",
+		Protocol:    store.ProtocolEasyConnect,
+		Gateway:     "ec.example.edu",
+		Username:    "alice",
+		HIDMAC:      "02:AB:00:00:00:01",
+		HIDHostname: " MY-PC ",
+		HIDRegister: true,
+		Remember:    true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !service.HasSavedPassword("p1") {
+		t.Fatal("updating HID fields should not clear saved password")
+	}
+
 	if err := service.Connect("p1", ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case proto := <-gotProtocol:
-		if proto != store.ProtocolEasyConnect {
-			t.Fatalf("connector got protocol %q, want %q", proto, store.ProtocolEasyConnect)
+	case settings := <-gotSettings:
+		if settings.Protocol != store.ProtocolEasyConnect {
+			t.Fatalf("connector got protocol %q, want %q", settings.Protocol, store.ProtocolEasyConnect)
+		}
+		if settings.HIDMAC != "02-ab-00-00-00-01" || settings.HIDHostname != "MY-PC" || !settings.HIDRegister {
+			t.Fatalf("connector got unexpected HID settings: %+v", settings)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for connect")
@@ -770,19 +802,26 @@ func TestEasyConnectProfileNormalizationAndProtocolSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Switching protocol from EasyConnect back to aTrust must clear saved credentials.
+	// Switching protocol from EasyConnect back to aTrust must clear saved credentials and HID fields.
 	if err := service.SaveProfile(store.Profile{
-		ID:       "p1",
-		Name:     "Campus aTrust",
-		Protocol: store.ProtocolATrust,
-		Gateway:  "ec.example.edu",
-		Method:   "auth/psw",
-		Username: "alice",
-		Remember: true,
+		ID:          "p1",
+		Name:        "Campus aTrust",
+		Protocol:    store.ProtocolATrust,
+		Gateway:     "ec.example.edu",
+		Method:      "auth/psw",
+		Username:    "alice",
+		HIDMAC:      "02-ab-00-00-00-01",
+		HIDHostname: "MY-PC",
+		HIDRegister: true,
+		Remember:    true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if service.HasSavedPassword("p1") {
 		t.Fatal("expected saved password to be cleared when switching protocol")
+	}
+	after := service.State().Profiles[0].Profile
+	if after.HIDMAC != "" || after.HIDHostname != "" || after.HIDRegister {
+		t.Fatalf("expected HID fields cleared for aTrust, got %+v", after)
 	}
 }

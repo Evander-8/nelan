@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mythologyli/zju-connect/client"
+	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/client/easyconnect"
 	"github.com/mythologyli/zju-connect/underlay"
 
@@ -111,18 +112,35 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
+	server := net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port))
+	twfID, authErr := authenticateEasyConnect(loginCtx, server, settings, transport.DialContext, ask)
+	if authErr != nil {
+		_ = transport.Close()
+		if loginCtx.Err() != nil {
+			return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
+		}
+		return nil, authErr
+	}
+
+	unexpectedChallenge := func() error {
+		return errors.New("EasyConnect 隧道初始化阶段收到了意外的二次验证请求")
+	}
 	ec := easyconnect.NewClient(easyconnect.Options{
-		Server: net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port)),
-		Auth: easyconnect.AuthOptions{
-			Username: settings.Username,
-			Password: settings.Password,
-		},
+		Server:    server,
+		SessionID: twfID,
 		Resources: easyconnect.ResourceOptions{
 			Fetch:          true,
 			IncludeDomains: true,
 		},
-		UnderlayDialer:   transport,
-		ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+		UnderlayDialer: transport,
+		ChallengeHandler: authchallenge.HandlerFuncs{
+			TextCaptcha: func(authchallenge.TextCaptchaChallenge) (authchallenge.TextCaptchaResponse, error) {
+				return authchallenge.TextCaptchaResponse{}, unexpectedChallenge()
+			},
+			Code: func(authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
+				return authchallenge.CodeResponse{}, unexpectedChallenge()
+			},
+		},
 	})
 
 	setupErr := runEasyConnectSetup(loginCtx, ec)
