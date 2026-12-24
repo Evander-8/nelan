@@ -38,6 +38,7 @@ const (
 	atrustMaxPwdChangeAttempts        = 3
 	atrustMaxCaptchaAttempts          = 5
 	atrustMaxResponseBytes            = 1 << 20
+	atrustMaxClientResourceBytes      = 16 << 20
 	atrustSignatureSalt               = "3uW5IEy8KwDaOMK8uw1TmNr50U3aK1Qdu8b6vopXxGstzan3AJXxVNR6piuKi5Nq"
 )
 
@@ -255,15 +256,22 @@ func (s *atrustPwdSession) setHeaders(req *http.Request, contentType string) {
 }
 
 func (s *atrustPwdSession) readBody(resp *http.Response, op string) ([]byte, error) {
+	return s.readBodyLimit(resp, op, atrustMaxResponseBytes)
+}
+
+func (s *atrustPwdSession) readBodyLimit(resp *http.Response, op string, maxBytes int64) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s HTTP %d", op, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, atrustMaxResponseBytes+1))
+	if maxBytes <= 0 {
+		maxBytes = atrustMaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > atrustMaxResponseBytes {
+	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("%s 响应过大", op)
 	}
 	return data, nil

@@ -201,7 +201,7 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 		}
 		step = atrustStepFromData(data)
 	case "auth/smsCheckCode":
-		phone := strings.TrimSpace(settings.Phone)
+		phone := normalizeATrustPhone(settings.Phone)
 		if phone == "" {
 			return nil, errors.New("请输入手机号")
 		}
@@ -393,7 +393,24 @@ func (s *atrustPwdSession) withCaptcha(ctx context.Context, process func(graphCh
 	return fmt.Errorf("captcha verification failed after %d attempts", atrustMaxCaptchaAttempts)
 }
 
+func normalizeATrustPhone(phone string) string {
+	phone = strings.TrimSpace(phone)
+	if len(phone) != 11 {
+		return phone
+	}
+	for i := 0; i < len(phone); i++ {
+		if phone[i] < '0' || phone[i] > '9' {
+			return phone
+		}
+	}
+	if phone[0] == '1' && phone[1] >= '3' && phone[1] <= '9' {
+		return "86-" + phone
+	}
+	return phone
+}
+
 func (s *atrustPwdSession) loginPrimarySMS(ctx context.Context, phone, domain string) error {
+	phone = normalizeATrustPhone(phone)
 	if err := s.withCaptcha(ctx, func(graphCode string) (int, error) {
 		return s.sendPrimarySMS(ctx, phone, domain, graphCode)
 	}); err != nil {
@@ -1056,7 +1073,7 @@ func (s *atrustPwdSession) clientResource(ctx context.Context) ([]byte, error) {
 			},
 		},
 	}
-	body, err := s.postJSON(ctx, "/controller/v1/user/clientResource", payload, "application/json;charset=utf-8", false)
+	body, err := s.postJSONLimit(ctx, "/controller/v1/user/clientResource", payload, "application/json;charset=utf-8", false, atrustMaxClientResourceBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,14 +1106,22 @@ func (s *atrustPwdSession) getJSON(ctx context.Context, path string, params url.
 }
 
 func (s *atrustPwdSession) postJSON(ctx context.Context, path string, payload any, contentType string, withEnv bool) ([]byte, error) {
+	return s.postJSONLimit(ctx, path, payload, contentType, withEnv, atrustMaxResponseBytes)
+}
+
+func (s *atrustPwdSession) postJSONLimit(ctx context.Context, path string, payload any, contentType string, withEnv bool, maxBytes int64) ([]byte, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	return s.doRaw(ctx, http.MethodPost, path, raw, contentType, withEnv)
+	return s.doRawLimit(ctx, http.MethodPost, path, raw, contentType, withEnv, maxBytes)
 }
 
 func (s *atrustPwdSession) doRaw(ctx context.Context, method, path string, body []byte, contentType string, withEnv ...bool) ([]byte, error) {
+	return s.doRawLimit(ctx, method, path, body, contentType, len(withEnv) > 0 && withEnv[0], atrustMaxResponseBytes)
+}
+
+func (s *atrustPwdSession) doRawLimit(ctx context.Context, method, path string, body []byte, contentType string, withEnv bool, maxBytes int64) ([]byte, error) {
 	u := s.baseURL + path
 	if !strings.Contains(path, "?") {
 		u = s.baseURL + path + "?" + auth.WithSharedParams(nil).Encode()
@@ -1111,12 +1136,12 @@ func (s *atrustPwdSession) doRaw(ctx context.Context, method, path string, body 
 	}
 	s.setHeaders(req, contentType)
 	req.Header.Set("x-csrf-token", s.csrfToken)
-	if len(withEnv) > 0 && withEnv[0] {
+	if withEnv {
 		req.Header.Set("x-sdp-env", s.env)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	return s.readBody(resp, strings.TrimPrefix(path, "/"))
+	return s.readBodyLimit(resp, strings.TrimPrefix(path, "/"), maxBytes)
 }

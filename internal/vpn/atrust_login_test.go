@@ -357,6 +357,134 @@ func testATrustSecondaryToken(t *testing.T, key *rsa.PrivateKey, passwordData, c
 	}
 }
 
+func TestNormalizeATrustPhone(t *testing.T) {
+	local := "13800138000"
+	international := "+" + "1-202-555-0147"
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"mainland mobile", local, "86-" + local},
+		{"mainland mobile with spaces", "  " + local + "  ", "86-" + local},
+		{"already prefixed", "86-" + local, "86-" + local},
+		{"international number", international, international},
+		{"non-mobile digits", "12800138000", "12800138000"},
+		{"non-phone identity", "alice", "alice"},
+		{"email identity", "alice@example.test", "alice@example.test"},
+		{"empty", "   ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeATrustPhone(tc.input); got != tc.want {
+				t.Fatalf("normalizeATrustPhone(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestATrustPrimarySMSNormalizesMainlandMobileOnce(t *testing.T) {
+	phone := "13800138000"
+	wantPhone := "86-" + phone
+	var sends atomic.Int32
+	var prompts atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/v1/public/authConfig":
+			fmt.Fprint(w, `{"code":0,"data":{"csrfToken":"csrf-1","isLogin":0,"authServerInfoList":[{"authType":"auth/smsCheckCode","loginDomain":"sms"}]}}`)
+		case "/passport/v1/public/sendSms":
+			sends.Add(1)
+			var payload struct {
+				Phone string `json:"phone"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode sendSms: %v", err)
+			}
+			if payload.Phone != wantPhone+"@sms" {
+				t.Errorf("sendSms phone = %q, want %q", payload.Phone, wantPhone+"@sms")
+				fmt.Fprint(w, `{"code":10000001,"message":"mobile number invalid"}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"graphCheckCodeEnable":0}}`)
+		case "/passport/v1/auth/smsCheckCode":
+			var payload struct {
+				Code  string `json:"code"`
+				Phone string `json:"phone"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode smsCheckCode: %v", err)
+			}
+			if payload.Phone != wantPhone+"@sms" || payload.Code != "123456" {
+				t.Errorf("smsCheckCode payload = %+v, want phone %q", payload, wantPhone+"@sms")
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","graphCheckCodeEnable":0}}`)
+		case "/controller/v1/public/endpointStrategy", "/controller/v1/public/reportEnv":
+			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/auth/authCheck":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sess-1", Path: "/"})
+			fmt.Fprint(w, `{"code":0,"data":{}}`)
+		case "/passport/v1/user/onlineInfo":
+			fmt.Fprint(w, `{"code":0,"data":{"username":"alice"}}`)
+		case "/controller/v1/user/clientResource":
+			fmt.Fprint(w, `{"code":0,"data":{}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	host := strings.TrimPrefix(server.URL, "https://")
+	gateway, _ := url.Parse(server.URL)
+	result, err := authenticateATrust(t.Context(), gateway, host, Settings{
+		Gateway: server.URL, Method: "auth/smsCheckCode", Phone: phone, Domain: "sms",
+	}, nil, func(_ context.Context, ch Challenge) (Answer, error) {
+		prompts.Add(1)
+		if ch.Kind != "code" || ch.CodeKind != "sms" {
+			t.Fatalf("unexpected challenge: %+v", ch)
+		}
+		return Answer{Text: "123456"}, nil
+	})
+	if err != nil {
+		t.Fatalf("authenticateATrust failed: %v", err)
+	}
+	if sends.Load() != 1 || prompts.Load() != 1 || result.SID != "sess-1" {
+		t.Fatalf("sends=%d prompts=%d sid=%q", sends.Load(), prompts.Load(), result.SID)
+	}
+}
+
+func TestATrustClientResourceUsesBoundedEndpointLimit(t *testing.T) {
+	var bodySize atomic.Int64
+	const prefix = `{"code":0,"data":"`
+	const suffix = `"}`
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, prefix)
+		_, _ = io.WriteString(w, strings.Repeat("x", int(bodySize.Load())))
+		_, _ = io.WriteString(w, suffix)
+	}))
+	defer server.Close()
+
+	sess := newATrustPwdSession(strings.TrimPrefix(server.URL, "https://"), nil, nil)
+	defer sess.httpClient.CloseIdleConnections()
+	ctx := t.Context()
+
+	// A resource response larger than the default endpoint limit is accepted.
+	bodySize.Store(atrustMaxResponseBytes + 1<<20)
+	body, err := sess.clientResource(ctx)
+	if err != nil || len(body) <= atrustMaxResponseBytes {
+		t.Fatalf("clientResource within endpoint limit: len=%d err=%v", len(body), err)
+	}
+
+	// The resource endpoint has its own finite upper bound.
+	bodySize.Store(atrustMaxClientResourceBytes)
+	if _, err := sess.clientResource(ctx); err == nil || !strings.Contains(err.Error(), "响应过大") {
+		t.Fatalf("clientResource above endpoint limit error = %v", err)
+	}
+
+	// Other authentication endpoints keep the smaller default limit.
+	bodySize.Store(atrustMaxResponseBytes)
+	if _, err := sess.getJSON(ctx, "/passport/v1/public/authConfig", nil, "authConfig"); err == nil || !strings.Contains(err.Error(), "响应过大") {
+		t.Fatalf("authConfig above default limit error = %v", err)
+	}
+}
+
 func deriveTestSignKey(mod, exp, challenge string) []byte {
 	first := sha256.Sum256([]byte(mod + exp + atrustSignatureSalt))
 	second := sha256.Sum256([]byte(strings.ToUpper(fmt.Sprintf("%x", first)) + challenge))
