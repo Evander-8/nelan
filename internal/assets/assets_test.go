@@ -28,6 +28,7 @@ func TestEmbeddedPNGs(t *testing.T) {
 		{"LogoPNG", LogoPNG, 128, 128},
 		{"WindowIconPNG", WindowIconPNG, 64, 64},
 		{"TrayIconPNG", TrayIconPNG, 32, 32},
+		{"TrayTemplatePNG", TrayTemplatePNG, 36, 36},
 	}
 
 	for _, tc := range cases {
@@ -61,6 +62,20 @@ func TestEmbeddedPNGs(t *testing.T) {
 				t.Fatalf("%s center (%d,%d) alpha = %d, want opaque (65535)", tc.name, cx, cy, a)
 			}
 		})
+	}
+}
+
+func TestMenuBarMask(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(TrayTemplatePNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := range img.Bounds().Dy() {
+		for x := range img.Bounds().Dx() {
+			if r, g, b, _ := img.At(x, y).RGBA(); r|g|b != 0 {
+				t.Fatalf("menu bar template contains color at (%d,%d)", x, y)
+			}
+		}
 	}
 }
 

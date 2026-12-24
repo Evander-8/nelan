@@ -26,6 +26,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/assets"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
@@ -3976,6 +3977,19 @@ func displayWidthCols(s string) int {
 		}
 	}
 	return cols
+}
+
+func TestPlatformTrayIcon(t *testing.T) {
+	for _, goos := range []string{"darwin", "windows", "linux"} {
+		opts := trayOptions(goos, "test")
+		want := assets.TrayIconPNG
+		if goos == "darwin" {
+			want = assets.TrayTemplatePNG
+		}
+		if opts.IconIsTemplate != (goos == "darwin") || !bytes.Equal(opts.Icon, want) || opts.ToolTip != "test" {
+			t.Errorf("wrong tray for %s", goos)
+		}
+	}
 }
 
 func TestTrayMenuStatusTextCompactWidth(t *testing.T) {

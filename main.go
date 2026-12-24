@@ -165,6 +165,9 @@ func runMain() bool {
 		if win == nil {
 			return
 		}
+		if runtime.GOOS == "darwin" && mygo.App.ActivationPolicy() == mygo.ActivationPolicyAccessory {
+			mygo.App.Dock.Show()
+		}
 		win.Show()
 		win.Restore()
 		win.Focus()
@@ -224,15 +227,15 @@ func runMain() bool {
 			if !quitting.Load() {
 				e.PreventDefault()
 				win.Hide()
+				// Keep a way to reopen the window if the menu bar item failed.
+				if runtime.GOOS == "darwin" && tray != nil {
+					mygo.App.Dock.Hide()
+				}
 			}
 		})
 
 		initialTip := trayToolTipText(service.State())
-		t, err := mygo.NewTray(mygo.TrayOptions{
-			ID:      "nelan-tray",
-			Icon:    assets.TrayIconPNG,
-			ToolTip: initialTip,
-		})
+		t, err := mygo.NewTray(trayOptions(runtime.GOOS, initialTip))
 		if err != nil {
 			logger.Printf("创建系统托盘失败：%v", err)
 		} else {
@@ -373,6 +376,14 @@ func runMain() bool {
 		logger.Print(err)
 	}
 	return true
+}
+
+func trayOptions(goos, tip string) mygo.TrayOptions {
+	opts := mygo.TrayOptions{ID: "nelan-tray", Icon: assets.TrayIconPNG, ToolTip: tip}
+	if goos == "darwin" {
+		opts.Icon, opts.IconIsTemplate = assets.TrayTemplatePNG, true
+	}
+	return opts
 }
 
 func countOnlineProfiles(st app.State) int {

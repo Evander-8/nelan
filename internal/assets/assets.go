@@ -32,5 +32,11 @@ var WindowIconPNG []byte
 //go:embed tray_32.png
 var TrayIconPNG []byte
 
+// TrayTemplatePNG is a black, transparent 18pt @2x mask for the macOS menu bar.
+// Artwork from RipperTs/nelan, commit 2d9b704 (AGPL-3.0).
+//
+//go:embed tray_template_36.png
+var TrayTemplatePNG []byte
+
 // AppIconPNG is the same icon as the largest macOS bundle representation.
 var AppIconPNG = resources.IconPNG
