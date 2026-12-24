@@ -2,7 +2,9 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +12,60 @@ import (
 	"nelan/internal/store"
 	"nelan/internal/vpn"
 )
+
+type failingSPAStore struct {
+	*memorySecrets
+	rejectWrite bool
+}
+
+func (s *failingSPAStore) Delete(key string) error {
+	if s.rejectWrite && strings.HasSuffix(key, ".spa") {
+		return errors.New("cannot clear SPA")
+	}
+	return s.memorySecrets.Delete(key)
+}
+
+func (s *failingSPAStore) Set(key string, value []byte) error {
+	if s.rejectWrite && strings.HasSuffix(key, ".spa") {
+		return errors.New("cannot update SPA")
+	}
+	return s.memorySecrets.Set(key, value)
+}
+
+func TestSPAWriteFailureKeepsOriginalProfileAndCredentials(t *testing.T) {
+	secrets := &failingSPAStore{memorySecrets: newMemorySecrets()}
+	path := filepath.Join(t.TempDir(), "config.json")
+	s, err := app.Open(path, secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := store.Profile{ID: "a", Name: "office", Gateway: "https://original.example.org", Remember: true}
+	const code = "fc14116030915409"
+	if err := s.SaveProfileWithCredentials(p, "saved", code, false); err != nil {
+		t.Fatal(err)
+	}
+	secrets.rejectWrite = true
+	changed := p
+	changed.Gateway = "https://replacement.example.org"
+	for _, attempt := range []func() error{
+		func() error { return s.SaveProfile(changed) },
+		func() error { return s.SaveProfileWithCredentials(changed, "", "another-code", false) },
+		func() error { return s.SaveProfileWithCredentials(p, "", "", true) },
+		func() error { return s.DeleteProfile(p.ID) },
+	} {
+		if err := attempt(); err == nil {
+			t.Error("SPA write error was ignored")
+		}
+		cfg, err := store.Load(path)
+		if err != nil || len(cfg.Profiles) != 1 || cfg.Profiles[0].Gateway != p.Gateway {
+			t.Fatal("a failed SPA update changed the persisted profile")
+		}
+		if !s.HasSavedPassword(p.ID) || s.SavedSPA(p.ID) != code {
+			t.Fatal("a failed SPA update discarded the original credentials")
+		}
+	}
+}
 
 func TestProfileSPACredentialsPersistAndReachVPN(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")

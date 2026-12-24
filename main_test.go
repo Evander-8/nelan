@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
@@ -49,7 +50,7 @@ func (m *memSecrets) Get(key string) ([]byte, error) {
 	defer m.mu.Unlock()
 	v, ok := m.data[key]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, mygo.ErrSecretNotFound
 	}
 	return slices.Clone(v), nil
 }

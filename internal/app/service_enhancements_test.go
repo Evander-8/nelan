@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/net/proxy"
 
 	"nelan/internal/app"
@@ -38,7 +39,7 @@ func (m *memorySecrets) Get(key string) ([]byte, error) {
 	}
 	val, ok := m.data[key]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, mygo.ErrSecretNotFound
 	}
 	return append([]byte(nil), val...), nil
 }

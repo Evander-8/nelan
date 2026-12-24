@@ -621,3 +621,37 @@ func TestForcedPasswordChangeSurvivesLoginCompletion(t *testing.T) {
 		t.Fatal("SID-only cookie survived password change")
 	}
 }
+
+func TestFailedConfigCommitRestoresProfileSecrets(t *testing.T) {
+	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p := store.Profile{ID: "a", Name: "Campus", Gateway: "https://vpn.example.org", Remember: true}
+	const code = "fc14116030915409"
+	if err := svc.SaveProfileWithCredentials(p, "saved", code, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.Set("a.session", []byte("saved-session")); err != nil {
+		t.Fatal(err)
+	}
+	svc.path = t.TempDir() // A file cannot replace a directory.
+	changed := p
+	changed.Gateway = "https://other.example.org"
+	if err := svc.SaveProfileWithCredentials(changed, "", "another-code", false); err == nil {
+		t.Fatal("expected config save failure")
+	}
+	if err := svc.DeleteProfile(p.ID); err == nil {
+		t.Fatal("expected config delete failure")
+	}
+	if got := svc.State().Profiles[0].Gateway; got != p.Gateway || !svc.HasSavedPassword(p.ID) {
+		t.Fatal("failed save changed the in-memory profile")
+	}
+	for key, want := range map[string]string{"a.password": "saved", "a.session": "saved-session", "a.spa": code} {
+		if got, err := secrets.Get(key); err != nil || string(got) != want {
+			t.Errorf("%s was lost on failed config update", key)
+		}
+	}
+}

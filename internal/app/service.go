@@ -21,6 +21,7 @@ import (
 )
 
 type Secrets interface {
+	// Get returns mygo.ErrSecretNotFound or an empty value for an absent key.
 	Get(key string) ([]byte, error)
 	Set(key string, value []byte) error
 	Delete(key string) error
@@ -482,6 +483,7 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 	next.Profiles = slices.Clone(next.Profiles)
 	isNew := index < 0
 	gatewayChanged := false
+	resetLogin := false
 	if isNew {
 		profile.Disabled = nil
 		next.Profiles = append(next.Profiles, profile)
@@ -492,28 +494,19 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		}
 		gatewayChanged = previous.Gateway != profile.Gateway || previous.NormalizedProtocol() != profile.Protocol
 		profile.Disabled = previous.Disabled
-		if previous.NormalizedProtocol() != profile.Protocol || previous.Gateway != profile.Gateway || previous.Method != profile.Method || previous.Username != profile.Username || previous.Domain != profile.Domain || previous.Phone != profile.Phone || (previous.Remember && !profile.Remember) {
-			if err := s.forgetLocked(profile.ID); err != nil {
-				return err
-			}
-			delete(s.connections, profile.ID)
-		}
+		resetLogin = gatewayChanged || previous.Method != profile.Method || previous.Username != profile.Username ||
+			previous.Domain != profile.Domain || previous.Phone != profile.Phone || (previous.Remember && !profile.Remember)
 		next.Profiles[index] = profile
 	}
-	if err := s.commitLocked(next); err != nil {
-		return err
-	}
-	if profile.Protocol == store.ProtocolATrust && s.secrets != nil {
-		deleteSPA := clearSPA || (gatewayChanged && spaCode == "")
-		if deleteSPA {
-			_ = s.secrets.Delete(profile.ID + ".spa")
-		} else if spaCode != "" {
-			if err := s.secrets.Set(profile.ID+".spa", []byte(spaCode)); err != nil {
-				s.logs.Addf(LogWarn, "接入点「%s」保存安全码失败：%v", profile.Name, err)
-			}
+	var spaUpdate *string
+	if clearSPA || gatewayChanged || spaCode != "" {
+		if clearSPA {
+			spaCode = ""
 		}
-	} else if profile.Protocol != store.ProtocolATrust && s.secrets != nil {
-		_ = s.secrets.Delete(profile.ID + ".spa")
+		spaUpdate = &spaCode
+	}
+	if err := s.commitProfileLocked(next, profile.ID, resetLogin, spaUpdate); err != nil {
+		return err
 	}
 	if profile.Method == "auth/psw" && password != "" {
 		if profile.Remember && s.secrets != nil {
@@ -555,19 +548,14 @@ func (s *Service) HasSavedPassword(id string) bool {
 }
 
 func (s *Service) HasSavedSPA(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.secrets == nil {
-		return false
-	}
-	value, err := s.secrets.Get(id + ".spa")
-	return err == nil && len(value) > 0
+	return s.SavedSPA(id) != ""
 }
 
 func (s *Service) SavedSPA(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.secrets == nil {
+	index := s.profileIndex(id)
+	if s.secrets == nil || index < 0 || s.config.Profiles[index].NormalizedProtocol() != store.ProtocolATrust {
 		return ""
 	}
 	value, err := s.secrets.Get(id + ".spa")
@@ -616,19 +604,13 @@ func (s *Service) DeleteProfile(id string) error {
 	if current := s.connections[id]; current != nil && current.status != Offline {
 		return errors.New("断开接入点后再删除")
 	}
-	if err := s.forgetLocked(id); err != nil {
-		return err
-	}
 	next := s.config
 	next.Profiles = slices.Delete(slices.Clone(next.Profiles), index, index+1)
 	next.Choices = slices.DeleteFunc(slices.Clone(next.Choices), func(choice store.Choice) bool { return choice.ProfileID == id })
-	if err := s.commitLocked(next); err != nil {
+	clearSPA := ""
+	if err := s.commitProfileLocked(next, id, true, &clearSPA); err != nil {
 		return err
 	}
-	if s.secrets != nil {
-		_ = s.secrets.Delete(id + ".spa")
-	}
-	delete(s.connections, id)
 	s.logs.Addf(LogInfo, "已删除接入点「%s」", name)
 	return nil
 }
