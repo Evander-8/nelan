@@ -242,6 +242,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	}
 	s.health.gateway = authHost
 	s.health.sid = c.SID
+	s.health.spa = spaSeed != ""
 	s.health.dial = dial
 	s.health.save = settings.Save
 	if err := json.Unmarshal(data, &s.health.data); err != nil {
