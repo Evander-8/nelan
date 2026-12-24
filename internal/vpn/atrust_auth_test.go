@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,69 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestATrustManualPasswordChangeRespectsSecondaryAuth(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, step, check string
+		cancel, wantOK    bool
+	}{
+		{"direct token", "auth/token", "", false, true},
+		{"token after check", "auth/authCheck", `{"code":0,"data":{"nextService":"auth/token"}}`, false, true},
+		{"cancel token", "auth/token", "", true, false},
+		{"check rejected", "auth/authCheck", `{"code":403,"message":"拒绝验证"}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var verified, submitted atomic.Bool
+			gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/passport/v1/public/authConfig":
+					fmt.Fprintf(w, `{"code":0,"data":{"defaultDomain":"local","pubKey":%q,"pubKeyExp":"%d"}}`, key.N.Text(16), key.E)
+				case "/passport/v1/auth/psw":
+					fmt.Fprintf(w, `{"code":0,"data":{"ticket":"ticket","nextService":%q}}`, tc.step)
+				case "/controller/v1/public/endpointStrategy", "/controller/v1/public/reportEnv":
+					fmt.Fprint(w, `{"code":0}`)
+				case "/passport/v1/auth/authCheck":
+					if tc.check == "" {
+						t.Error("unexpected authCheck before the required token challenge")
+					}
+					fmt.Fprint(w, tc.check)
+				case "/passport/v1/auth/token":
+					verified.Store(true)
+					fmt.Fprint(w, `{"code":0,"data":{}}`)
+				case "/passport/v1/security/modifyPwd":
+					if !verified.Load() {
+						t.Error("password submitted before completing verification")
+					}
+					submitted.Store(true)
+					fmt.Fprint(w, `{"code":0}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer gw.Close()
+			err := ChangePassword(t.Context(), Settings{Gateway: gw.URL, Username: "alice"},
+				PasswordChangeRequest{OldPassword: "old", NewPassword: "new"}, func(_ context.Context, ch Challenge) (Answer, error) {
+					if ch.Kind != "code" || ch.CodeKind != "totp" {
+						t.Fatalf("unexpected challenge: %s/%s", ch.Kind, ch.CodeKind)
+					}
+					if tc.cancel {
+						return Answer{}, context.Canceled
+					}
+					return Answer{Text: "012345"}, nil
+				})
+			if (err == nil) != tc.wantOK || verified.Load() != tc.wantOK || submitted.Load() != tc.wantOK {
+				t.Fatalf("change result = %v, verified=%t, submitted=%t", err, verified.Load(), submitted.Load())
+			}
+			if tc.cancel && !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation was lost: %v", err)
+			}
+		})
+	}
+}
 
 func decryptATrustPwd(t *testing.T, key *rsa.PrivateKey, hexCipher string) string {
 	t.Helper()

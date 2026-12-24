@@ -860,11 +860,14 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 		dial = spa.DialContext
 	}
 
-	sess := newATrustPwdSession(atrustAuthHost(gateway, port), dial, ask)
-	if deviceID != "" {
-		sess.deviceID = deviceID
-		sess.env = atrustEnvHeader(deviceID)
+	var data auth.ClientAuthData
+	if resume := StripSessionBytesForReauth(settings.Resume); len(resume) != 0 {
+		if err := json.Unmarshal(resume, &data); err != nil {
+			return errors.New("无法读取设备信息")
+		}
 	}
+	data.DeviceID = deviceID
+	sess := newATrustLoginSession(atrustAuthHost(gateway, port), data, dial, ask, challengeHandler(changeCtx, gateway, ask))
 	defer sess.httpClient.CloseIdleConnections()
 
 	config, err := sess.authConfig(changeCtx)
@@ -880,14 +883,14 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 		return localizeATrustError(err)
 	}
 
-	isForced := pwdData.NextService == "auth/modifyPwd"
-	if !isForced {
-		if checked, checkErr := sess.authCheck(changeCtx); checkErr == nil && checked.NextService == "auth/modifyPwd" {
-			isForced = true
-			pwdData = checked
+	authErr := sess.continueAuth(changeCtx, atrustStepFromData(pwdData))
+	if authErr != nil && !errors.Is(authErr, errATrustModifyPwdRequired) {
+		if errors.Is(authErr, context.Canceled) || errors.Is(authErr, context.DeadlineExceeded) {
+			return localizeContextError(authErr, "修改密码或验证超时，请重试", "已取消修改密码")
 		}
+		return localizeATrustError(authErr)
 	}
-	if isForced {
+	if errors.Is(authErr, errATrustModifyPwdRequired) {
 		oldCipher, encErr := sess.encrypt(req.OldPassword)
 		if encErr != nil {
 			return encErr

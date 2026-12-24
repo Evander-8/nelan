@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -226,6 +227,26 @@ func TestATrustTokenStepPrefersExplicitMethod(t *testing.T) {
 	})
 	if step.Service != "auth/challenge" || step.AuthID != "challenge" {
 		t.Fatalf("unexpected challenge step: %+v", step)
+	}
+}
+
+func TestATrustAuthChainAcceptsLastAllowedStep(t *testing.T) {
+	for _, steps := range []int{atrustMaxAuthSteps, atrustMaxAuthSteps + 1} {
+		var count atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if int(count.Add(1)) < steps {
+				fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/authCheck"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":0,"data":{}}`)
+		}))
+		sess := newATrustPwdSession(strings.TrimPrefix(server.URL, "https://"), nil, nil)
+		err := sess.continueAuth(t.Context(), atrustAuthStep{Service: "auth/authCheck"})
+		sess.httpClient.CloseIdleConnections()
+		server.Close()
+		if (err == nil) != (steps == atrustMaxAuthSteps) || count.Load() != atrustMaxAuthSteps {
+			t.Fatalf("chain length %d: requests=%d error=%v", steps, count.Load(), err)
+		}
 	}
 }
 

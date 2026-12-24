@@ -259,6 +259,9 @@ func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep
 		if err != nil {
 			return err
 		}
+		if next.Service == "" {
+			return nil
+		}
 		step = next
 	}
 	return fmt.Errorf("authentication chain exceeded %d steps", atrustMaxAuthSteps)

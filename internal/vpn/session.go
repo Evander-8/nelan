@@ -184,7 +184,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		})
 	} else {
 		loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, authSettings, dial, ask)
-		if authErr != nil && strings.Contains(authErr.Error(), "unsupported next authentication service: auth/modifyPwd") {
+		if errors.Is(authErr, errATrustModifyPwdRequired) {
 			changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, authSettings, dial, ask)
 			if changeErr != nil {
 				_ = s.Close()
