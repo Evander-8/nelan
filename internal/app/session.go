@@ -593,7 +593,7 @@ func (s *Service) Disconnect(id string, forget bool) error {
 		// Finish persistence before an edit or logout can invalidate the snapshot.
 		if len(previous.resume) > 0 && s.secrets != nil {
 			if saveErr := s.secrets.Set(id+".session", previous.resume); saveErr != nil {
-				s.logs.Addf(LogWarn, "接入点「%s」保存会话失败：%v", name, saveErr)
+				s.logs.Addf(LogWarn, "接入点「%s」保存会话失败，请检查系统凭据库", name)
 			}
 		}
 	}
@@ -699,7 +699,7 @@ func (s *Service) Close() {
 	s.mu.Unlock()
 	for _, snap := range snapshots {
 		if saveErr := s.secrets.Set(snap.id+".session", snap.data); saveErr != nil {
-			s.logs.Addf(LogWarn, "接入点「%s」关闭时保存会话失败：%v", snap.name, saveErr)
+			s.logs.Addf(LogWarn, "接入点「%s」关闭时保存会话失败，请检查系统凭据库", snap.name)
 		}
 	}
 	for _, session := range sessions {

@@ -13,7 +13,12 @@ import (
 
 func (s *Service) preserveSessionWithoutSIDLocked(profile store.Profile, raw []byte) []byte {
 	if len(raw) == 0 && profile.Remember && s.secrets != nil {
-		raw, _ = s.secrets.Get(profile.ID + ".session")
+		var err error
+		raw, err = s.loginSecretLocked(profile.ID+".session", "会话")
+		if err != nil {
+			s.logs.Addf(LogWarn, "接入点「%s」%s", profile.Name, err)
+			return nil
+		}
 	}
 	stripped := stripSessionBytes(raw)
 	if profile.Remember && s.secrets != nil && !bytes.Equal(stripped, raw) {
@@ -24,7 +29,7 @@ func (s *Service) preserveSessionWithoutSIDLocked(profile store.Profile, raw []b
 			err = s.secrets.Set(profile.ID+".session", stripped)
 		}
 		if err != nil {
-			s.logs.Addf(LogWarn, "接入点「%s」保存设备会话信息失败：%v", profile.Name, err)
+			s.logs.Addf(LogWarn, "接入点「%s」保存设备会话信息失败，请检查系统凭据库", profile.Name)
 		}
 	}
 	return stripped
@@ -123,11 +128,6 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 	oldSession := current.session
 	autoReconnect := s.config.Settings.IsAutoReconnect()
 	savedPassphrase := current.passphrase
-	if savedPassphrase == "" && profile.Remember && s.secrets != nil {
-		if val, err := s.secrets.Get(profile.ID + ".password"); err == nil {
-			savedPassphrase = string(val)
-		}
-	}
 	if tryResume {
 		s.logs.Addf(LogWarn, "接入点「%s」隧道拒绝了续期后的会话", profile.Name)
 	} else {
@@ -194,14 +194,23 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 		preservedResume = s.preserveSessionWithoutSIDLocked(profile, current.resume)
 	}
 
-	method := profile.Method
-	if method == "" {
-		method = "auth/psw"
+	// Only a full password login needs to access the password item. A
+	// successful resume, SMS login or disabled reconnect must not prompt.
+	passwordLogin := profile.Method == "" || profile.Method == "auth/psw"
+	var passwordErr error
+	if passwordLogin && savedPassphrase == "" && profile.Remember {
+		var value []byte
+		value, passwordErr = s.loginSecretLocked(profile.ID+".password", "密码")
+		savedPassphrase = string(value)
 	}
-	if method == "auth/psw" && savedPassphrase == "" {
+	if passwordLogin && savedPassphrase == "" {
+		problem := "未保存密码，需要手动重新登录"
+		if passwordErr != nil {
+			problem = passwordErr.Error()
+		}
 		next := &connection{
 			status:    Offline,
-			problem:   "连接已断开，未保存密码，需要手动重新登录",
+			problem:   "连接已断开，" + problem,
 			resources: current.resources,
 			resume:    preservedResume,
 		}
@@ -211,7 +220,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, try
 		if oldSession != nil {
 			_ = oldSession.Close()
 		}
-		s.logs.Addf(LogWarn, "接入点「%s」无法自动重连：未保存密码，需要手动重新登录", profile.Name)
+		s.logs.Addf(LogWarn, "接入点「%s」无法自动重连：%s", profile.Name, problem)
 		s.notify(NotifyEvent{
 			ProfileID:   profile.ID,
 			ProfileName: profile.Name,

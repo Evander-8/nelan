@@ -18,13 +18,62 @@ type loginTestVault struct {
 	*maxSizedBaseSecrets
 	failGet             string
 	failSet, failDelete bool
+	passwordReads       atomic.Int32
 }
 
 func (v *loginTestVault) Get(key string) ([]byte, error) {
+	if key == "a.password" {
+		v.passwordReads.Add(1)
+	}
 	if v.failGet == key {
 		return nil, errors.New("private vault detail")
 	}
 	return v.maxSizedBaseSecrets.Get(key)
+}
+
+func TestReconnectReadsPasswordOnlyForFullLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		auto        bool
+		resume      bool
+		wantReads   int32
+		wantProblem string
+	}{
+		{"disabled", false, false, 0, "自动重连已关闭"},
+		{"resume only", true, true, 0, ""},
+		{"full login", true, false, 1, "无法读取已保存的密码"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vault := &loginTestVault{maxSizedBaseSecrets: newMaxSizedBaseSecrets(mygo.MaxSecretSize), failGet: "a.password"}
+			s, err := Open(filepath.Join(t.TempDir(), "config.json"), vault, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+				if !tc.resume || !settings.ResumeOnly || settings.Password != "" {
+					t.Error("unexpected credentials sent during recovery")
+				}
+				return &snapshotSession{}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			settings := s.Settings()
+			settings.AutoReconnect = store.BoolPtr(tc.auto)
+			if err := s.UpdateSettings(settings); err != nil {
+				t.Fatal(err)
+			}
+			p := store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Username: "alice", Remember: true}
+			if err := s.SaveProfile(p); err != nil {
+				t.Fatal(err)
+			}
+			current := &connection{status: Online, session: &snapshotSession{}, resume: makeClientAuthJSON(t, "dev", "rotated", "trust", 0)}
+			s.connections[p.ID] = current
+			s.replaceSession(p, current, tc.resume)
+			state := s.State().Profiles[0]
+			if (state.Status == Online) != tc.resume || vault.passwordReads.Load() != tc.wantReads ||
+				!strings.Contains(state.Problem, tc.wantProblem) || strings.Contains(state.Problem+s.Logs().FormatAll(), "private vault detail") {
+				t.Fatalf("status=%s, problem=%q, reads=%d", state.Status, state.Problem, vault.passwordReads.Load())
+			}
+		})
+	}
 }
 
 func (v *loginTestVault) Set(key string, value []byte) error {
