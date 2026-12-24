@@ -59,6 +59,17 @@ func TestUTUNScriptCompilesWithoutExecuting(t *testing.T) {
 // current user and a pipe. No authorization dialog or network changes.
 func TestUTUNUnprivilegedLaunch(t *testing.T) {
 	const marker = "--test-utun-socket"
+	const launch = "--test-utun-launch"
+	if i := slices.Index(os.Args, launch); i >= 0 {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := launchUTUN(exe, append([]string{"-test.run=^TestUTUNUnprivilegedLaunch$", "--"}, os.Args[i+1:]...)); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0) // the parent expects the PID alone, without PASS
+	}
 	if i := slices.Index(os.Args, marker); i >= 0 {
 		address, parent := os.Args[i+1], os.Args[i+2]
 		pid, err := strconv.Atoi(parent)
@@ -92,7 +103,7 @@ func TestUTUNUnprivilegedLaunch(t *testing.T) {
 		}
 		return
 	}
-	script := strings.ReplaceAll(authorizeUTUNScript, " with administrator privileges", "")
+	script := strings.ReplaceAll(authorizeUTUNScript, " with prompt (item 2 of argv) with administrator privileges", "")
 	if script == authorizeUTUNScript || strings.Contains(script, "administrator") {
 		t.Fatal("test must run without administrator privileges")
 	}
@@ -113,8 +124,13 @@ func TestUTUNUnprivilegedLaunch(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, exe,
-		"-test.run=^TestUTUNUnprivilegedLaunch$", "--", marker, address.Name, strconv.Itoa(os.Getpid()))
+	digest, err := executableDigest(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := strings.ReplaceAll(stageUTUN, "/var/root/", "/tmp/")
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, stage, "test", exe, digest,
+		"-test.run=^TestUTUNUnprivilegedLaunch$", "--", launch, marker, address.Name, strconv.Itoa(os.Getpid()))
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +161,14 @@ func TestUTUNUnprivilegedLaunch(t *testing.T) {
 	defer file.Close()
 	if data, err := io.ReadAll(file); err != nil || string(data) != "ok" {
 		t.Fatalf("received %q, %v", data, err)
+	}
+}
+
+func TestStagingRejectsChangedExecutable(t *testing.T) {
+	stage := strings.ReplaceAll(stageUTUN, "/var/root/", "/tmp/")
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", stage, "nelan", "/bin/echo", strings.Repeat("0", 64), "ran")
+	if out, err := cmd.Output(); err == nil || len(out) > 0 {
+		t.Fatalf("executable replaced during authorization ran: %q, %v", out, err)
 	}
 }
 

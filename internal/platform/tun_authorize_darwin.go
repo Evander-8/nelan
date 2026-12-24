@@ -2,8 +2,10 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -21,30 +24,105 @@ import (
 
 const tunHelperFlag = "--nelan-utun-helper"
 
-// Use the background launch pattern from Apple TN2065. The authorization
-// script only returns the PID. The authenticated socket owns the session.
-// All variable arguments are separately quoted. No credentials or VPN
-// settings are passed on the command line.
+// Pass data as quoted argv, never as script text. The command is constant
+// and runs without inherited shell or dynamic loader settings.
 const authorizeUTUNScript = `on run argv
-	set cmd to "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin"
-	repeat with arg in argv
+	set cmd to "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c " & quoted form of (item 1 of argv) & " nelan"
+	repeat with arg in items 3 thru -1 of argv
 		set cmd to cmd & " " & quoted form of (contents of arg)
 	end repeat
 	try
-		return do shell script (cmd & " </dev/null >/dev/null 2>&1 & echo $!") with administrator privileges
+		return do shell script cmd with prompt (item 2 of argv) with administrator privileges
 	on error number -128
 		return "cancelled"
 	end try
 end run`
 
-// RunTUNHelper handles only the internal, single-session invocation. This must
+// The application may be user-writable. Stage a private copy and compare it
+// to the digest from before the authorization prompt, as in RipperTs/nelan
+// 9085dcd. The launcher waits for exec before this copy can be unlinked.
+const stageUTUN = `set -eu
+umask 077
+dir=$(/usr/bin/mktemp -d /var/root/nelan.XXXXXXXX)
+trap '/bin/rm -f "$dir/nelan"; /bin/rmdir "$dir"' EXIT
+/bin/cat "$1" > "$dir/nelan"
+actual=$(/usr/bin/shasum -a 256 "$dir/nelan")
+[ "${actual%% *}" = "$2" ] || exit 1
+/bin/chmod 700 "$dir/nelan"
+shift 2
+"$dir/nelan" "$@"`
+
+func executableDigest(exe string) (string, error) {
+	file, err := os.Open(exe)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+func runAuthorized(ctx context.Context, prompt string, args ...string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil || !filepath.IsAbs(exe) {
+		return "", errors.New("无法确定 TUN 授权进程路径")
+	}
+	digest, err := executableDigest(exe)
+	if err != nil {
+		return "", fmt.Errorf("校验 TUN 授权程序失败：%w", err)
+	}
+	authCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	argv := []string{"-e", authorizeUTUNScript, stageUTUN, prompt, exe, digest, tunHelperFlag}
+	cmd := exec.CommandContext(authCtx, "/usr/bin/osascript", append(argv, args...)...)
+	cmd.WaitDelay = 2 * time.Second
+	output, err := cmd.Output()
+	if authCtx.Err() != nil {
+		return "", authCtx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("macOS 未能完成 TUN 管理员操作，请检查应用文件和系统授权：%w", err)
+	}
+	reply := strings.TrimSpace(string(output))
+	if reply == "cancelled" {
+		return "", ErrElevationCanceled
+	}
+	return reply, nil
+}
+
+// Only the short-lived launcher is attached to the system dialog. The
+// authenticated socket owns the lifetime of the actual helper.
+func launchUTUN(exe string, args []string) error {
+	cmd := exec.Command(exe, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_, err := fmt.Println(cmd.Process.Pid)
+	return errors.Join(err, cmd.Process.Release())
+}
+
+// RunTUNHelper handles only internal helper invocations. This must
 // run before the application lock, user settings, keychain or GUI are opened.
 func RunTUNHelper(args []string) (bool, error) {
 	if len(args) == 0 || args[0] != tunHelperFlag {
 		return false, nil
 	}
-	if len(args) != 4 || !IsElevated() {
+	if !IsElevated() || len(args) < 4 {
 		return true, errors.New("无效的 TUN 授权请求")
+	}
+	if len(args) == 5 && args[1] == "launch" && filepath.IsAbs(args[2]) {
+		exe, err := os.Executable()
+		if err != nil {
+			return true, err
+		}
+		return true, launchUTUN(exe, []string{tunHelperFlag, args[2], args[3], args[4]})
+	}
+	if len(args) != 4 || !filepath.IsAbs(args[1]) {
+		return true, errors.New("无效的 TUN 授权参数")
 	}
 	uid, uidErr := strconv.ParseUint(args[2], 10, 32)
 	pid, pidErr := strconv.Atoi(args[3])
@@ -113,13 +191,6 @@ func checkAdminPeer(conn *net.UnixConn, uid uint32, pid int) error {
 }
 
 func requestUTUN(ctx context.Context) (*net.UnixConn, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(exe) {
-		return nil, errors.New("无法确定 TUN 授权进程路径")
-	}
 	dir, err := os.MkdirTemp("/tmp", "nelan-utun-")
 	if err != nil {
 		return nil, err
@@ -131,21 +202,10 @@ func requestUTUN(ctx context.Context) (*net.UnixConn, error) {
 		return nil, err
 	}
 	defer listener.Close()
-	authCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(authCtx, "/usr/bin/osascript", "-e", authorizeUTUNScript,
-		exe, tunHelperFlag, addr.Name, strconv.Itoa(os.Geteuid()), strconv.Itoa(os.Getpid()))
-	cmd.WaitDelay = 2 * time.Second
-	output, err := cmd.Output()
-	if authCtx.Err() != nil {
-		return nil, authCtx.Err()
-	}
+	reply, err := runAuthorized(ctx, "nelan 需要为本次 TUN 连接创建虚拟网卡并设置路由。", "launch",
+		addr.Name, strconv.Itoa(os.Geteuid()), strconv.Itoa(os.Getpid()))
 	if err != nil {
-		return nil, fmt.Errorf("无法请求 macOS 管理员授权：%w", err)
-	}
-	reply := strings.TrimSpace(string(output))
-	if reply == "cancelled" {
-		return nil, ErrElevationCanceled
+		return nil, err
 	}
 	pid, err := strconv.Atoi(reply)
 	if err != nil || pid <= 0 {
