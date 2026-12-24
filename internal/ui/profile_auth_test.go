@@ -123,6 +123,77 @@ func TestProfileSaveCannotBeDismissedWhileWriting(t *testing.T) {
 	}
 }
 
+func TestRedetectKeepsAutomaticDomainAndSavedPassword(t *testing.T) {
+	secrets := testSecrets{}
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p := store.Profile{ID: "a", Name: "办公网", Gateway: "vpn.example.test", AutoLogin: true, Username: "alice"}
+	if err := svc.SaveProfileWithPassword(p, "test-password"); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetDetector(func(context.Context, string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "corp", Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", LoginDomain: "corp", AuthName: "企业账号", Supported: true},
+			{AuthType: "auth/psw", LoginDomain: "other", AuthName: "其他账号", Supported: true},
+		}}, nil
+	})
+	tt := ui.NewTester(View(svc, "", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	for _, changed := range []bool{false, true} {
+		clickAuthControl(t, tt, "编辑 办公网")
+		clickAuthControl(t, tt, "检测")
+		waitForAuthText(t, tt, "企业账号")
+		if changed {
+			clickAuthControl(t, tt, "认证域")
+			clickAuthControl(t, tt, "其他账号")
+		}
+		clickAuthControl(t, tt, "保存接入点")
+		if changed {
+			waitForAuthText(t, tt, "登录身份已变更，请重新输入密码")
+		} else {
+			waitForAuthText(t, tt, "接入点已保存")
+		}
+		if svc.State().Profiles[0].Domain != "" || string(secrets["a.password"]) != "test-password" {
+			t.Fatal("detection silently changed the profile or cleared its password")
+		}
+	}
+}
+
+func TestFailedPasswordSaveKeepsEditorOpen(t *testing.T) {
+	secrets := blockingProfileSecrets{testSecrets{}, make(chan struct{}, 1), make(chan error, 1)}
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p := store.Profile{ID: "a", Name: "办公网", Gateway: "vpn.example.test", Remember: true}
+	if err := svc.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "密码")
+	tt.Type("test-password")
+	secrets.release <- errors.New("private write failure")
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "无法保存密码")
+	if !tt.HasText("编辑接入点") || tt.HasText("接入点已保存") || tt.HasText("private write failure") {
+		t.Fatalf("incorrect failed save feedback: %v", tt.Texts())
+	}
+	secrets.release <- nil
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "接入点已保存")
+	if string(secrets.testSecrets["a.password"]) != "test-password" {
+		t.Fatal("password draft lost on retry")
+	}
+}
+
 func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
 	svc, tt := openAuthForm(t, func(_ context.Context, _ string) (vpn.GatewayAuth, error) {
 		return vpn.GatewayAuth{DefaultDomain: "local", Options: []vpn.AuthOption{

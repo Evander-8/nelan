@@ -237,7 +237,7 @@ func TestStartAutoLoginAndDetectGateway(t *testing.T) {
 		t.Fatalf("DetectGateway = (%+v, %v)", config, err)
 	}
 
-	if err := service.SaveProfile(store.Profile{ID: "auto", Name: "Auto", Gateway: "vpn.example.org", Username: "auto", AutoLogin: true}); err != nil {
+	if err := service.SaveProfileWithPassword(store.Profile{ID: "auto", Name: "Auto", Gateway: "vpn.example.org", Username: "auto", AutoLogin: true}, "test-password"); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.SaveProfile(store.Profile{ID: "manual", Name: "Manual", Gateway: "vpn.example.org", Username: "manual", AutoLogin: false}); err != nil {

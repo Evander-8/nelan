@@ -58,11 +58,11 @@ func stripSessionBytes(raw []byte) []byte {
 }
 
 func (s *Service) Connect(id, passphrase string) error {
-	_, err := s.connectWithStatus(id, passphrase)
+	_, err := s.connectWithStatus(id, passphrase, false)
 	return err
 }
 
-func (s *Service) connectWithStatus(id, passphrase string) (bool, error) {
+func (s *Service) connectWithStatus(id, passphrase string, startup bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := s.profileIndex(id)
@@ -74,7 +74,7 @@ func (s *Service) connectWithStatus(id, passphrase string) (bool, error) {
 		return false, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	current := &connection{cancel: cancel, status: Connecting, passphrase: passphrase}
+	current := &connection{cancel: cancel, status: Connecting, passphrase: passphrase, startup: startup}
 	if previous != nil {
 		current.resources = previous.resources
 		current.resume = slices.Clone(previous.resume)
@@ -118,7 +118,7 @@ func (s *Service) ConnectAll() int {
 		if method == "auth/psw" && !s.HasSavedPassword(profile.ID) {
 			continue
 		}
-		ok, err := s.connectWithStatus(profile.ID, "")
+		ok, err := s.connectWithStatus(profile.ID, "", false)
 		if err != nil {
 			s.logs.Addf(LogWarn, "接入点「%s」批量连接失败：%v", profile.Name, err)
 			continue
@@ -142,20 +142,38 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		return false, false
 	}
 	passphrase, resume := current.passphrase, slices.Clone(current.resume)
-	var spaCode string
-	if profile.NormalizedProtocol() == store.ProtocolATrust && s.secrets != nil {
-		if value, err := s.secrets.Get(profile.ID + ".spa"); err == nil {
-			spaCode = string(value)
-		}
+	var spa []byte
+	var readErr error
+	isATrust := profile.NormalizedProtocol() == store.ProtocolATrust
+	passwordLogin := profile.Method == "auth/psw" || profile.Method == ""
+	if isATrust {
+		spa, readErr = s.loginSecretLocked(profile.ID+".spa", "安全码")
 	}
-	if profile.Remember && s.secrets != nil && !renewing {
-		if passphrase == "" {
-			value, _ := s.secrets.Get(profile.ID + ".password")
+	if readErr == nil && profile.Remember && !renewing {
+		if passwordLogin && passphrase == "" {
+			var value []byte
+			value, readErr = s.loginSecretLocked(profile.ID+".password", "密码")
 			passphrase = string(value)
 		}
-		if len(resume) == 0 {
-			resume, _ = s.secrets.Get(profile.ID + ".session")
+		if readErr == nil && isATrust && len(resume) == 0 {
+			resume, readErr = s.loginSecretLocked(profile.ID+".session", "会话")
 		}
+	}
+	needsPassword := current.startup && passwordLogin && passphrase == ""
+	const missingPassword = "未找到已保存的密码，请手动登录并选择保存密码"
+	if readErr == nil && needsPassword && (!isATrust || !vpn.HasSessionSID(resume)) {
+		readErr = errors.New(missingPassword)
+	}
+	if readErr != nil {
+		current.status, current.problem = Offline, readErr.Error()
+		current.passphrase = ""
+		if !(renewing && autoReconnect) {
+			current.cancel()
+		}
+		s.logs.Addf(LogWarn, "接入点「%s」登录暂停：%s", profile.Name, current.problem)
+		s.rebuildLocked()
+		s.mu.Unlock()
+		return false, false
 	}
 	if fresh && len(resume) > 0 {
 		// Compare against the original snapshot before discarding its SID.
@@ -164,6 +182,8 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		current.resume = slices.Clone(resume)
 	}
 	s.mu.Unlock()
+	var credentialWarning string
+	var passwordChanged bool
 	settings := vpn.Settings{
 		Protocol:    profile.NormalizedProtocol(),
 		Gateway:     profile.Gateway,
@@ -175,13 +195,16 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		HIDMAC:      profile.HIDMAC,
 		HIDHostname: profile.HIDHostname,
 		HIDRegister: profile.HIDRegister,
-		SPA:         spaCode,
+		SPA:         string(spa),
 		Resume:      resume,
 		OnPasswordChanged: func(newPassword string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.connections[profile.ID] == current && current.status == Connecting && ctx.Err() == nil {
-				s.recordPasswordChangeLocked(profile, current, newPassword)
+				passwordChanged = true
+				if err := s.recordPasswordChangeLocked(profile, current, newPassword); err != nil {
+					credentialWarning = err.Error()
+				}
 			}
 		},
 		OnAccountRenamed: func(username, newPassword string) error {
@@ -197,11 +220,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			if err := s.commitLocked(next); err != nil {
 				return errors.New("网关已修改账号和密码，本地保存失败，请手动更新接入点")
 			}
-			s.recordPasswordChangeLocked(next.Profiles[index], current, newPassword)
-			return nil
+			passwordChanged = true
+			return s.recordPasswordChangeLocked(next.Profiles[index], current, newPassword)
 		},
 	}
-	if renewing {
+	if renewing || needsPassword {
 		settings.Password = ""
 		settings.ResumeOnly = true
 	}
@@ -212,8 +235,9 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			current.resume = slices.Clone(value)
 			if profile.Remember && s.secrets != nil {
 				if saveErr := s.secrets.Set(profile.ID+".session", value); saveErr != nil {
-					s.logs.Addf(LogWarn, "接入点「%s」保存会话失败：%v", profile.Name, saveErr)
-					current.problem = "系统凭据库不可用，会话仅保留在本次运行中"
+					s.logs.Addf(LogWarn, "接入点「%s」保存会话失败，请检查系统凭据库", profile.Name)
+					credentialWarning = "系统凭据库不可用，会话仅保留在本次运行中"
+					current.problem = credentialWarning
 					s.signalLocked()
 				}
 			}
@@ -254,6 +278,9 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	current.prompt, current.answer = nil, nil
 	if err != nil {
 		problem := formatLoginProblem(err, renewing, autoReconnect, asked.Load())
+		if needsPassword && errors.Is(err, vpn.ErrSessionExpired) {
+			problem = "登录会话已过期，" + missingPassword
+		}
 		current.status, current.problem = Offline, problem
 		current.passphrase = ""
 		if errors.Is(err, context.Canceled) {
@@ -273,7 +300,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	current.session = session
 	current.resources = slices.Clone(session.Resources())
 	current.status = Online
-	current.problem = ""
+	current.problem = credentialWarning
 	if profile.Remember {
 		// A forced password change during this attempt supersedes the
 		// password we started with.
@@ -281,10 +308,9 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			passphrase = current.passphrase
 		}
 		current.passphrase = passphrase
-		if passphrase != "" && s.secrets != nil {
-			if saveErr := s.secrets.Set(profile.ID+".password", []byte(passphrase)); saveErr != nil {
-				s.logs.Addf(LogWarn, "接入点「%s」保存凭据失败：%v", profile.Name, saveErr)
-				current.problem = "系统凭据库不可用，凭据仅保留在本次运行中"
+		if fresh && !autoReconnect && !passwordChanged && passphrase != "" && s.secrets != nil {
+			if err := s.saveVerifiedPasswordLocked(profile, passphrase); err != nil {
+				current.problem = err.Error()
 			}
 		}
 	} else {
@@ -298,18 +324,42 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	return true, asked.Load()
 }
 
-func (s *Service) recordPasswordChangeLocked(profile store.Profile, current *connection, newPassword string) {
+// After the gateway accepts a replacement, the old password must never be
+// submitted automatically again, even if the vault refuses the update.
+func (s *Service) saveVerifiedPasswordLocked(profile store.Profile, password string) error {
+	key := profile.ID + ".password"
+	if err := s.secrets.Set(key, []byte(password)); err == nil {
+		return nil
+	}
+	problem := "密码仅保留在本次运行中，请允许访问系统凭据库后重新保存"
+	if err := s.secrets.Delete(key); err != nil && profile.AutoLogin {
+		next := s.config
+		next.Profiles = slices.Clone(next.Profiles)
+		next.Profiles[s.profileIndex(profile.ID)].AutoLogin = false
+		if err := s.commitLocked(next); err != nil {
+			problem += "。无法清除旧密码，请手动关闭自动登录"
+		} else {
+			problem += "。已关闭自动登录以免使用旧密码"
+		}
+	}
+	s.logs.Addf(LogWarn, "接入点「%s」%s", profile.Name, problem)
+	return errors.New(problem)
+}
+
+func (s *Service) recordPasswordChangeLocked(profile store.Profile, current *connection, newPassword string) error {
 	current.resume = s.preserveSessionWithoutSIDLocked(profile, current.resume)
 	current.passphrase = ""
 	if profile.Remember {
 		current.passphrase = newPassword
 	}
+	s.logs.Addf(LogInfo, "接入点「%s」密码已修改", profile.Name)
 	if profile.Remember && s.secrets != nil {
-		if err := s.secrets.Set(profile.ID+".password", []byte(newPassword)); err != nil {
-			s.logs.Addf(LogWarn, "接入点「%s」保存新密码失败：%v", profile.Name, err)
+		if err := s.saveVerifiedPasswordLocked(profile, newPassword); err != nil {
+			current.problem = "网关密码已修改，" + err.Error()
+			return errors.New(current.problem)
 		}
 	}
-	s.logs.Addf(LogInfo, "接入点「%s」密码已修改", profile.Name)
+	return nil
 }
 
 // ChangePassword performs an in-app password change for an offline password-auth
@@ -334,9 +384,12 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		if previous := s.connections[id]; previous != nil && previous.passphrase != "" {
 			oldPassword = previous.passphrase
 		} else if profile.Remember && s.secrets != nil {
-			if raw, err := s.secrets.Get(id + ".password"); err == nil && len(raw) > 0 {
-				oldPassword = string(raw)
+			raw, err := s.loginSecretLocked(id+".password", "密码")
+			if err != nil {
+				s.mu.Unlock()
+				return err
 			}
+			oldPassword = string(raw)
 		}
 	}
 	if oldPassword == "" {
@@ -398,8 +451,9 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		return err
 	}
 	next := &connection{status: Offline, resources: current.resources, resume: current.resume, passphrase: current.passphrase}
+	var saveErr error
 	if err == nil {
-		s.recordPasswordChangeLocked(profile, next, newPassword)
+		saveErr = s.recordPasswordChangeLocked(profile, next, newPassword)
 	}
 	s.connections[id] = next
 	s.rebuildLocked()
@@ -409,7 +463,7 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		s.logs.Addf(LogError, "接入点「%s」修改密码失败：%s", profile.Name, msg)
 		return errors.New(msg)
 	}
-	return nil
+	return saveErr
 }
 
 func challengeLabel(c vpn.Challenge) string {

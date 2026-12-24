@@ -85,6 +85,7 @@ type connection struct {
 	answer     chan vpn.Answer
 	resume     []byte
 	passphrase string
+	startup    bool
 	expiring   bool
 }
 
@@ -508,15 +509,17 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		}
 		spaUpdate = &spaCode
 	}
-	if err := s.commitProfileLocked(next, profile.ID, resetLogin, spaUpdate); err != nil {
+	var savedPassword string
+	if profile.Method == "auth/psw" && profile.Remember {
+		savedPassword = password
+		if resetLogin && profile.AutoLogin && password == "" && s.config.Profiles[index].Remember {
+			return errors.New("登录身份已变更，请重新输入密码或关闭自动登录")
+		}
+	}
+	if err := s.commitProfileLocked(next, profile.ID, resetLogin, spaUpdate, savedPassword); err != nil {
 		return err
 	}
 	if profile.Method == "auth/psw" && password != "" {
-		if profile.Remember && s.secrets != nil {
-			if err := s.secrets.Set(profile.ID+".password", []byte(password)); err != nil {
-				s.logs.Addf(LogWarn, "接入点「%s」系统凭据库不可用，密码仅保留在本次运行中：%v", profile.Name, err)
-			}
-		}
 		current := s.connections[profile.ID]
 		if current == nil {
 			current = &connection{status: Offline}
@@ -587,7 +590,7 @@ func (s *Service) StartAutoLogin() {
 	s.mu.Unlock()
 	for _, profile := range targets {
 		s.logs.Addf(LogInfo, "自动登录接入点「%s」", profile.Name)
-		if err := s.Connect(profile.ID, ""); err != nil {
+		if _, err := s.connectWithStatus(profile.ID, "", true); err != nil {
 			s.logs.Addf(LogWarn, "接入点「%s」自动登录失败：%v", profile.Name, err)
 		}
 	}
@@ -611,7 +614,7 @@ func (s *Service) DeleteProfile(id string) error {
 	next.Profiles = slices.Delete(slices.Clone(next.Profiles), index, index+1)
 	next.Choices = slices.DeleteFunc(slices.Clone(next.Choices), func(choice store.Choice) bool { return choice.ProfileID == id })
 	clearSPA := ""
-	if err := s.commitProfileLocked(next, id, true, &clearSPA); err != nil {
+	if err := s.commitProfileLocked(next, id, true, &clearSPA, ""); err != nil {
 		return err
 	}
 	s.logs.Addf(LogInfo, "已删除接入点「%s」", name)

@@ -85,7 +85,7 @@ func (w *workspace) renderProfileModal() {
 
 		pwPlaceholder := "输入密码（安全存储）"
 		if hasSavedPW {
-			pwPlaceholder = "留空保持不变"
+			pwPlaceholder = "登录身份不变可留空"
 		}
 		// A saved security code belongs to the gateway that stored it. Editing
 		// the address can trigger automatic discovery before the profile is saved.
@@ -184,6 +184,12 @@ func (w *workspace) renderProfileModal() {
 				SOCKSPort:    dedicatedPort,
 			}
 			pw := password.Peek()
+			// Discovery shows the current default. Re-detecting an existing
+			// automatic profile must not turn it into a different identity.
+			if !draft.IsNew && profile.Domain == "" && next.Method == profile.Method &&
+				vpn.SameGatewayAddress(profile.Gateway, next.Gateway) && auth.domainMode.Peek() == automaticDomain {
+				next.Domain = ""
+			}
 			if proto == store.ProtocolEasyConnect {
 				next.Method = "auth/psw"
 				next.Domain = ""
@@ -478,7 +484,7 @@ func (w *workspace) renderProfileModal() {
 							ui.Show(func() bool { return auth.methodLabel.Get() == loginMethodLabels[1] }, func() {
 								kit.TextField(phone,
 									kit.WithLabel("手机号"),
-									kit.WithPlaceholder("输入接收短信的手机号"),
+									kit.WithPlaceholder("大陆手机号自动补 86-，其他号码请带区号"),
 									kit.WithKey("field-profile-phone"),
 									kit.WithFullWidth(),
 								).Style(
@@ -685,7 +691,7 @@ func (w *workspace) renderLoginPasswordModal() {
 				kit.Icon(kit.IconKey, 18, kit.Tokens.AccentFg)
 				ui.Text("输入登录密码").Style(kit.TextTitle)
 			})
-			ui.Text("接入点「" + p.Name + "」尚未保存密码，请输入密码以继续登录。").Style(kit.TextMuted)
+			ui.Text("接入点「" + p.Name + "」没有可用的已保存密码，请输入密码以继续登录。").Style(kit.TextMuted)
 
 			kit.TextField(pw,
 				kit.WithLabel("密码"),

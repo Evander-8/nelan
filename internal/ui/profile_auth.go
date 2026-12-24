@@ -174,7 +174,7 @@ func (a *profileAuth) render() {
 						}
 						return source.AuthName, domain
 					}),
-				)
+				).OnChange(func() { a.domainMode.Set(manualDomain) })
 			})
 		})
 	})
