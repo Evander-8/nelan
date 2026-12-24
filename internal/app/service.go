@@ -495,7 +495,7 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		if current := s.connections[profile.ID]; current != nil && current.status != Offline {
 			return errors.New("断开接入点后再编辑")
 		}
-		gatewayChanged = previous.Gateway != profile.Gateway || previous.NormalizedProtocol() != profile.Protocol
+		gatewayChanged = previous.NormalizedProtocol() != profile.Protocol || !vpn.SameGatewayAddress(previous.Gateway, profile.Gateway)
 		profile.Disabled = previous.Disabled
 		resetLogin = gatewayChanged || previous.Method != profile.Method || previous.Username != profile.Username ||
 			previous.Domain != profile.Domain || previous.Phone != profile.Phone || (previous.Remember && !profile.Remember)

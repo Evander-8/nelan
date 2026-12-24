@@ -90,7 +90,7 @@ func (w *workspace) renderProfileModal() {
 		// A saved security code belongs to the gateway that stored it. Editing
 		// the address can trigger automatic discovery before the profile is saved.
 		savedSPAApplies := func() bool {
-			return hasSavedSPA && strings.TrimSpace(gateway.Get()) == profile.Gateway
+			return hasSavedSPA && vpn.SameGatewayAddress(gateway.Get(), profile.Gateway)
 		}
 		spaPlaceholder := func() string {
 			if savedSPAApplies() && !clearSPA.Get() {
@@ -274,6 +274,7 @@ func (w *workspace) renderProfileModal() {
 					}).Children(func() {
 						ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 							var input ui.Element
+							previousGateway := gateway.Peek()
 							kit.TextField(gateway,
 								kit.WithLabel("网关地址"),
 								kit.WithPlaceholder("vpn.example.com"),
@@ -283,6 +284,11 @@ func (w *workspace) renderProfileModal() {
 								kit.WithFullWidth(),
 							)
 							input.OnChange(func() {
+								before := previousGateway
+								previousGateway = gateway.Peek()
+								if vpn.SameGatewayAddress(before, previousGateway) {
+									return
+								}
 								gatewayEdited = true
 								clearSPA.Set(false)
 								resetDetection()

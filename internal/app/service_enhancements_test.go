@@ -198,7 +198,10 @@ func TestSaveProfileRejectsInvalidGatewayBeforeChangingCredentials(t *testing.T)
 			if profile.Gateway != "https://vpn.example.org:8443" {
 				t.Fatalf("normalized gateway = %q", profile.Gateway)
 			}
-			for _, invalid := range []string{"[::1]:443", "2001:db8::1", "vpn.example.org:0", "vpn.example.org:65536", "vpn.example.org:", "https://user@vpn.example.org"} {
+			for _, invalid := range []string{
+				"[::1]:443", "2001:db8::1", "vpn.example.org:0", "vpn.example.org:65536", "vpn.example.org:", "https://user@vpn.example.org",
+				"vpn..example.org", "vpn,example.org", ".example.org", "-vpn.example.org", "192.0.2.999", strings.Repeat("a", 64) + ".example.org",
+			} {
 				next := profile
 				next.Gateway = invalid
 				if err := service.SaveProfile(next); err == nil {

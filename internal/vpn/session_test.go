@@ -19,6 +19,26 @@ import (
 	"nelan/internal/routing"
 )
 
+func TestGatewayIdentityUsesValidatedHostAndEffectivePort(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"https://VPN.example.test:443/", "vpn.example.test", true},
+		{"192.0.2.1:8443", "https://192.0.2.1:8443", true},
+		{"vpn", "https://VPN:443", true},
+		{"例子.测试", "xn--fsqu00a.xn--0zwm56d", true},
+		{"vpn.example.test:8443", "vpn.example.test", false},
+		{"vpn.example.test", "other.example.test", false},
+		{"https://user@vpn.example.test", "vpn.example.test", false},
+		{"bad..example.test", "bad..example.test", false},
+	} {
+		if got := SameGatewayAddress(tc.a, tc.b); got != tc.same {
+			t.Errorf("SameGatewayAddress(%q, %q) = %t, want %t", tc.a, tc.b, got, tc.same)
+		}
+	}
+}
+
 func TestParseAndApplyAppNames(t *testing.T) {
 	raw := []byte(`{
 		"code": 0,

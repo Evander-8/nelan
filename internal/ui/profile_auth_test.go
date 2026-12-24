@@ -231,6 +231,12 @@ func TestProfileAuthSavedSPAIsScopedToOriginalGateway(t *testing.T) {
 	svc.Logs().Clear()
 	clickAuthControl(t, tt, "网关地址")
 	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("VPN.EXAMPLE.TEST:443")
+	tt.Advance(250 * time.Millisecond)
+	if !tt.HasText("清除已保存的安全码") || !tt.HasText("企业账号") {
+		t.Fatal("equivalent gateway should keep its saved SPA code and selected auth source")
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("other.example.test")
 	clickAuthControl(t, tt, "账号")
 	waitForAuthText(t, tt, "企业账号")

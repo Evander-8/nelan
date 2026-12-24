@@ -117,13 +117,14 @@ func TestProfileSPACredentialsPersistAndReachVPN(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Editing the display name with an empty code keeps the saved security code.
+	// Changing the spelling of the same authority preserves its credentials.
 	profile.Name = "Corp 2"
+	profile.Gateway = "https://VPN.example.org:443/"
 	if err := service.SaveProfileWithCredentials(profile, "", "", false); err != nil {
 		t.Fatal(err)
 	}
-	if service.SavedSPA("A") != "j7vU-uv2V-GrJu" {
-		t.Fatal("SPA code should be preserved when editing unrelated fields")
+	if service.SavedSPA("A") != "j7vU-uv2V-GrJu" || !service.HasSavedPassword("A") {
+		t.Fatal("equivalent HTTPS addresses must retain the saved credentials")
 	}
 
 	// Changing the gateway with an empty code invalidates the old code.

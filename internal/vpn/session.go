@@ -18,6 +18,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/resolve"
+	"golang.org/x/net/idna"
 
 	"nelan/internal/routing"
 )
@@ -266,6 +267,8 @@ func isHTTPS(address *url.URL) bool {
 	return address != nil && address.Scheme == "https" && address.Host != "" && address.User == nil && address.Opaque == ""
 }
 
+var gatewayDNSName = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
+
 // ParseGateway validates the same HTTPS authority for profile edits, discovery,
 // login and password changes. A bare host uses HTTPS and defaults to port 443.
 func ParseGateway(raw string) (*url.URL, int, error) {
@@ -282,7 +285,30 @@ func ParseGateway(raw string) (*url.URL, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	return &url.URL{Scheme: "https", Host: gateway.Host}, port, nil
+	host, err := gatewayDNSName.ToASCII(gateway.Hostname())
+	if err != nil || host == "" {
+		return nil, 0, errors.New("网关域名无效")
+	}
+	if strings.Trim(host, ".0123456789") == "" {
+		if ip, err := netip.ParseAddr(host); err != nil || !ip.Is4() {
+			return nil, 0, errors.New("网关 IPv4 地址无效")
+		}
+	}
+	if port != 443 {
+		host = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return &url.URL{Scheme: "https", Host: host}, port, nil
+}
+
+// SameGatewayAddress compares validated HTTPS authorities, including legacy
+// profiles saved with an explicit default port or mixed-case hostname.
+func SameGatewayAddress(a, b string) bool {
+	left, _, err := ParseGateway(a)
+	if err != nil {
+		return false
+	}
+	right, _, err := ParseGateway(b)
+	return err == nil && left.Host == right.Host
 }
 
 func atrustAuthHost(gateway *url.URL, port int) string {
