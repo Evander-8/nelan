@@ -51,6 +51,17 @@ func TestCheckSessionReturnsFreshStateAndReportsExpiry(t *testing.T) {
 	}
 }
 
+type healthTrackedConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *healthTrackedConn) Close() error {
+	err := c.Conn.Close()
+	c.closed.Store(true)
+	return err
+}
+
 func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 	var requests atomic.Int32
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +77,7 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 		}
 		cookie, err := r.Cookie("sid")
 		if err != nil || cookie.Value != wantSID || r.Header.Get("x-csrf-token") != wantCSRF {
+			t.Errorf("unexpected SID or CSRF on refresh request %d", calls)
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -76,6 +88,7 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 
 	host := strings.TrimPrefix(gateway.URL, "https://")
 	var saved []auth.ClientAuthData
+	var latest atomic.Pointer[healthTrackedConn]
 	health := sessionHealth{
 		gateway: host,
 		sid:     "sid-0",
@@ -83,7 +96,15 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 			DeviceID: "device",
 			Cookies:  []auth.Cookie{{Host: host, Scheme: "https", Name: "sid", Value: "sid-0"}},
 		},
-		dial: (&net.Dialer{}).DialContext,
+		dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			tracked := &healthTrackedConn{Conn: conn}
+			latest.Store(tracked)
+			return tracked, nil
+		},
 		save: func(data []byte) error {
 			var value auth.ClientAuthData
 			if err := json.Unmarshal(data, &value); err != nil {
@@ -98,6 +119,9 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 	for i := 1; i <= 2; i++ {
 		if err := health.check(ctx); !errors.Is(err, ErrSessionRotated) {
 			t.Fatalf("check %d = %v, want ErrSessionRotated", i, err)
+		}
+		if conn := latest.Load(); conn == nil || !conn.closed.Load() {
+			t.Fatalf("check %d returned before closing its connection", i)
 		}
 	}
 	if calls := requests.Load(); calls != 2 {
@@ -114,6 +138,26 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 	}
 	if lastSID != "sid-2" {
 		t.Fatalf("saved sid = %q, want sid-2", lastSID)
+	}
+}
+
+func TestHealthLateDialClosesAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	check := &healthCheck{ctx: ctx}
+	client, server := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	conn := &healthTrackedConn{Conn: client}
+	h := sessionHealth{dial: func(context.Context, string, string) (net.Conn, error) {
+		cancel()
+		check.close()
+		return conn, nil
+	}}
+	ctx = context.WithValue(ctx, healthContextKey{}, check)
+	got, err := h.dialCheck(ctx, "tcp", "gateway.test:443")
+	if got != nil || !errors.Is(err, context.Canceled) || !conn.closed.Load() {
+		t.Fatalf("late dial returned %v, %v, closed = %v", got, err, conn.closed.Load())
 	}
 }
 

@@ -38,25 +38,56 @@ type sessionHealth struct {
 
 type healthContextKey struct{}
 
+// A refresh can open multiple connections (a follow-up verification or a
+// format retry). Finish closing them before the next refresh can use the
+// same HTTP transport. An asynchronous close can interrupt the next GET
+// after the server has rotated its SID, causing a replay with stale cookies.
+type healthCheck struct {
+	ctx   context.Context
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (c *healthCheck) close() {
+	c.mu.Lock()
+	conns := c.conns
+	c.conns = nil
+	c.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+}
+
 // net/http may detach a dial from request cancellation. Restore the lifetime
 // of this particular check, including for dials that have not connected yet.
 func (h *sessionHealth) dialCheck(ctx context.Context, network, address string) (net.Conn, error) {
-	check, ok := ctx.Value(healthContextKey{}).(context.Context)
+	check, ok := ctx.Value(healthContextKey{}).(*healthCheck)
 	if !ok || h.dial == nil {
 		return nil, errors.New("网关连接不可用")
 	}
-	conn, err := h.dial(check, network, address)
+	conn, err := h.dial(check.ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	context.AfterFunc(check, func() { _ = conn.Close() })
+	check.mu.Lock()
+	if err := check.ctx.Err(); err != nil {
+		check.mu.Unlock()
+		_ = conn.Close()
+		return nil, err
+	}
+	check.conns = append(check.conns, conn)
+	check.mu.Unlock()
 	return conn, nil
 }
 
 func (h *sessionHealth) refresh(ctx context.Context, previous string, data auth.ClientAuthData) (auth.LoginResult, error) {
-	check, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ctx = context.WithValue(check, healthContextKey{}, check)
+	ctx, cancel := context.WithCancel(ctx)
+	check := &healthCheck{ctx: ctx}
+	defer func() {
+		cancel()
+		check.close()
+	}()
+	ctx = context.WithValue(ctx, healthContextKey{}, check)
 	// The upstream session takes a raw dialer and cannot add the gateway's
 	// SPA extension. Reuse our login transport, including its cookie jar and
 	// CSRF state, instead of reinitializing it on every health check.
