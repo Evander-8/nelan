@@ -135,6 +135,9 @@ func authenticateATrust(
 		}
 		return sess.finishLogin(ctx, username)
 	}
+	if settings.ResumeOnly {
+		return nil, ErrSessionExpired
+	}
 
 	method := strings.TrimSpace(settings.Method)
 	source, ok := config.gatewayAuth().Choose(method, settings.Domain)

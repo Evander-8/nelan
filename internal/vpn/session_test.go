@@ -2,6 +2,7 @@ package vpn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -55,16 +56,22 @@ func TestParseAndApplyAppNames(t *testing.T) {
 	}
 }
 
-func TestFetchAppNamesFromGateway(t *testing.T) {
+func TestResumeKeepsNamesAndRotatedSIDFromSameResourceResponse(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
+			if c, err := r.Cookie("sid"); err != nil || c.Value != "sid-1" {
+				t.Error("missing restored session")
+			}
 			_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1,"csrfToken":"tok-1"}}`)
+		case "/passport/v1/user/onlineInfo":
+			_, _ = io.WriteString(w, `{"code":0,"data":{"username":"alice"}}`)
 		case "/controller/v1/user/clientResource":
 			if r.Header.Get("x-csrf-token") != "tok-1" {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-2", Path: "/"})
 			_, _ = io.WriteString(w, `{"code":0,"data":{"appList":{"data":{"appInfo":[{"apps":[{"id":"app-1","name":"科研平台"}]}]}}}}`)
 		default:
 			http.NotFound(w, r)
@@ -72,21 +79,38 @@ func TestFetchAppNamesFromGateway(t *testing.T) {
 	}))
 	defer server.Close()
 
-	gateway := strings.TrimPrefix(server.URL, "https://")
+	gateway, _, err := ParseGateway(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	names := fetchAppNames(ctx, gateway, (&net.Dialer{}).DialContext, "sid-1", auth.ClientAuthData{DeviceID: "dev-1"})
-	if names["app-1"] != "科研平台" {
-		t.Fatalf("got names = %+v, want 科研平台", names)
+	data, err := json.Marshal(auth.ClientAuthData{DeviceID: "dev-1", Cookies: []auth.Cookie{
+		{Scheme: "https", Host: gateway.Host, Name: "sid", Value: "sid-1"},
+	}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	result, err := authenticateATrust(ctx, gateway, gateway.Host, Settings{Resume: data, ResumeOnly: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SID != "sid-2" || result.ClientData.DeviceID != "dev-1" || parseAppNames(result.ResourceData)["app-1"] != "科研平台" {
+		t.Fatal("session and names should reflect the same final response")
+	}
+}
 
-	// Non-fatal on failure
-	failing := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
+func TestResumeOnlyNeverStartsPrimaryLogin(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/passport/v1/public/authConfig" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":0,"authServerInfoList":[{"authType":"auth/psw"}]}}`)
 	}))
-	defer failing.Close()
-	if got := fetchAppNames(ctx, strings.TrimPrefix(failing.URL, "https://"), (&net.Dialer{}).DialContext, "sid-1", auth.ClientAuthData{}); len(got) != 0 {
-		t.Fatalf("expected empty map on failure, got %+v", got)
+	defer server.Close()
+	_, err := Connect(t.Context(), Settings{Gateway: server.URL, Method: "auth/psw", ResumeOnly: true, Resume: []byte(`{"device_id":"device"}`)}, nil)
+	if !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("resume with expired session returned %v", err)
 	}
 }
 

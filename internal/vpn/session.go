@@ -165,75 +165,63 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		spa.controllerAddr = net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port))
 		dial = spa.DialContext
 	}
-	newDialer := func() *atrustUnderlayDialer {
-		return &atrustUnderlayDialer{base: transport, dial: dial}
-	}
 	s := &Session{underlay: transport, dialUnderlay: dial}
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
 	authHost := atrustAuthHost(gateway, port)
-	var data []byte
-	var c *atrust.Client
-	if settings.ResumeOnly {
-		c = atrust.NewClient(atrust.ClientOptions{UnderlayDialer: newDialer()})
-		s.client = c
-		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
-			ServerAddress: gateway.Hostname(), ServerPort: port,
-			ClientData: authSettings.Resume, ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
-		})
-	} else {
-		loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, authSettings, dial, ask)
-		if errors.Is(authErr, errATrustModifyPwdRequired) {
-			changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, authSettings, dial, ask)
-			if changeErr != nil {
-				_ = s.Close()
-				if loginCtx.Err() != nil {
-					return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
-				}
-				return nil, changeErr
-			}
-			if changed {
-				settings.Password = newPassword
-				authSettings.Password = newPassword
-				if settings.OnPasswordChanged != nil {
-					settings.OnPasswordChanged(newPassword)
-				}
-			}
-			if changed || skipped {
-				retrySettings := authSettings
-				retrySettings.Resume = StripSessionBytesForReauth(authSettings.Resume)
-				loginResult, authErr = authenticateATrust(loginCtx, gateway, authHost, retrySettings, dial, ask)
-			}
-		}
-		if authErr != nil {
+	loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, authSettings, dial, ask)
+	if errors.Is(authErr, errATrustModifyPwdRequired) {
+		changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, authSettings, dial, ask)
+		if changeErr != nil {
 			_ = s.Close()
 			if loginCtx.Err() != nil {
 				return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
 			}
-			return nil, localizeATrustError(authErr)
+			return nil, changeErr
 		}
-		sessionClientData, marshalErr := json.Marshal(loginResult.ClientData)
-		if marshalErr != nil {
-			_ = s.Close()
-			return nil, errors.New("无法序列化登录会话")
+		if changed {
+			authSettings.Password = newPassword
+			if settings.OnPasswordChanged != nil {
+				settings.OnPasswordChanged(newPassword)
+			}
 		}
-		c = atrust.NewClient(atrust.ClientOptions{
-			Session: atrust.SessionOptions{
-				Username:     loginResult.Username,
-				SID:          loginResult.SID,
-				DeviceID:     loginResult.ClientData.DeviceID,
-				MACAddresses: loginResult.ClientData.MACAddresses,
-			},
-			UnderlayDialer: newDialer(),
-		})
-		s.client = c
-		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
-			ServerAddress: gateway.Hostname(), ServerPort: port,
-			ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
-			ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
-		})
+		if changed || skipped {
+			retrySettings := authSettings
+			retrySettings.Resume = StripSessionBytesForReauth(authSettings.Resume)
+			loginResult, authErr = authenticateATrust(loginCtx, gateway, authHost, retrySettings, dial, ask)
+		}
 	}
+	if authErr != nil {
+		_ = s.Close()
+		if errors.Is(authErr, ErrSessionExpired) {
+			return nil, authErr
+		}
+		if loginCtx.Err() != nil {
+			return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
+		}
+		return nil, localizeATrustError(authErr)
+	}
+	sessionClientData, marshalErr := json.Marshal(loginResult.ClientData)
+	if marshalErr != nil {
+		_ = s.Close()
+		return nil, errors.New("无法序列化登录会话")
+	}
+	c := atrust.NewClient(atrust.ClientOptions{
+		Session: atrust.SessionOptions{
+			Username:     loginResult.Username,
+			SID:          loginResult.SID,
+			DeviceID:     loginResult.ClientData.DeviceID,
+			MACAddresses: loginResult.ClientData.MACAddresses,
+		},
+		UnderlayDialer: &atrustUnderlayDialer{base: transport, dial: dial},
+	})
+	s.client = c
+	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
+		ServerAddress: gateway.Hostname(), ServerPort: port,
+		ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
+		ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+	})
 	if err != nil {
 		_ = s.Close()
 		if loginCtx.Err() != nil {
@@ -282,9 +270,9 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if info, parseErr := auth.ParseServerVersionInfo(s.health.data.ServerVersionInfo); parseErr == nil {
 		s.zeroRTT = info.TCPTunnelZeroRTT()
 	}
-	if names := fetchAppNames(ctx, authHost, dial, c.SID, s.health.data); len(names) > 0 {
-		applyAppNames(s.resources, names)
-	}
+	// A second resource fetch could rotate the SID again after SetupContext
+	// captured the cookies used by the tunnel and persistence.
+	applyAppNames(s.resources, parseAppNames(loginResult.ResourceData))
 	if settings.Save != nil {
 		if err := settings.Save(data); err != nil {
 			_ = s.Close()
@@ -471,27 +459,6 @@ func readResources(c *atrust.Client) []resource {
 
 func validRule(appID string, first, last int) bool {
 	return appID != "" && first >= 0 && last >= first && last <= 65535
-}
-
-func fetchAppNames(ctx context.Context, gateway string, dial client.DialContextFunc, sid string, data auth.ClientAuthData) map[string]string {
-	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	sess := auth.NewSessionContext(reqCtx, gateway, nil, func(_ context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(reqCtx, network, address)
-		if err == nil {
-			context.AfterFunc(reqCtx, func() { _ = conn.Close() })
-		}
-		return conn, err
-	})
-	sess.Restore(data.DeviceID, sid, data.Cookies)
-	if _, err := sess.Refresh(reqCtx); err != nil {
-		return nil
-	}
-	raw, err := sess.ClientResource()
-	if err != nil {
-		return nil
-	}
-	return parseAppNames(raw)
 }
 
 func parseAppNames(raw []byte) map[string]string {
