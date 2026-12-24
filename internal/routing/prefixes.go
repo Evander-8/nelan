@@ -16,7 +16,8 @@ func (s *Snapshot) IPv4Routes() []netip.Prefix {
 			continue
 		}
 		for _, resource := range profile.Resources {
-			if profile.Disabled[resource.AppID] || resource.Domain != "" || (resource.Protocol != "tcp" && resource.Protocol != "all") {
+			if profile.Disabled[resource.AppID] || resource.Domain != "" || resource.FirstPort > resource.LastPort ||
+				(resource.Protocol != "tcp" && resource.Protocol != "all") {
 				continue
 			}
 			first, last := resource.First.Unmap(), resource.Last.Unmap()

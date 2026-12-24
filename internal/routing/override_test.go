@@ -534,6 +534,28 @@ func TestGenerateOverride_AllDedicatedOmitsUnifiedProxy(t *testing.T) {
 	}
 }
 
+func TestOverrideSkipsNonTCPResourcesBeforeDeduplication(t *testing.T) {
+	profiles := []OverrideProfile{
+		{ID: "a", Name: "One", SOCKSEnabled: true, SOCKSPort: 1081, Resources: []Resource{
+			{Domain: "shared.example", Protocol: "udp", FirstPort: 443, LastPort: 443},
+			{First: netip.MustParseAddr("192.0.2.4"), Last: netip.MustParseAddr("192.0.2.4"), Protocol: "udp"},
+			{Domain: "bad.example", Protocol: "tcp", FirstPort: 443, LastPort: 80},
+		}},
+		{ID: "b", Name: "Two", SOCKSEnabled: true, SOCKSPort: 1082, Resources: []Resource{
+			{Domain: "shared.example", Protocol: "tcp", FirstPort: 443, LastPort: 443},
+		}},
+	}
+	for _, format := range []OverrideFormat{OverrideYAML, OverrideJS, OverrideRuleSet} {
+		res := GenerateOverride(profiles, OverrideOptions{Format: format})
+		if res.TotalRules != 1 || !strings.Contains(res.Content, "DOMAIN,shared.example") || strings.Contains(res.Content, "nelan-One") {
+			t.Errorf("%s included unusable rules:\n%s", format, res.Content)
+		}
+		if format != OverrideRuleSet && !strings.Contains(res.Content, "DOMAIN,shared.example,nelan-Two") {
+			t.Errorf("%s omitted the TCP profile", format)
+		}
+	}
+}
+
 func TestGenerateOverride_DedicatedScopeFiltersAndFallbacks(t *testing.T) {
 	profiles := []OverrideProfile{
 		{

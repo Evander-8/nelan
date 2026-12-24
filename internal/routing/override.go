@@ -304,6 +304,12 @@ func sanitizeProxyNameComponent(s string) string {
 }
 
 func extractResourceRules(r Resource) []overrideRule {
+	// Only TCP can use the generated SOCKS5 proxies. Filter before global
+	// deduplication so a UDP-only resource cannot claim another profile's rule.
+	// Older override inputs may omit protocol and port metadata entirely.
+	if (r.Protocol != "" && r.Protocol != "tcp" && r.Protocol != "all") || r.FirstPort > r.LastPort {
+		return nil
+	}
 	if trimmedDomain := strings.TrimSpace(r.Domain); trimmedDomain != "" {
 		domain := strings.TrimSuffix(strings.ToLower(trimmedDomain), ".")
 		if domain == "" || domain == "*" || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.ContainsAny(domain, ", \t\r\n\x00") {
