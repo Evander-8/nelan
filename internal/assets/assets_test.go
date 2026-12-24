@@ -2,6 +2,7 @@ package assets
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
@@ -13,12 +14,17 @@ import (
 )
 
 func TestEmbeddedPNGs(t *testing.T) {
+	windows, err := os.ReadFile("logo_hd.png")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name string
 		data []byte
 		w, h int
 	}{
 		{"AppIconPNG", AppIconPNG, 1024, 1024},
+		{"Windows", windows, 1024, 1024},
 		{"LogoPNG", LogoPNG, 128, 128},
 		{"WindowIconPNG", WindowIconPNG, 64, 64},
 		{"TrayIconPNG", TrayIconPNG, 32, 32},
@@ -28,6 +34,9 @@ func TestEmbeddedPNGs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.data) == 0 {
 				t.Fatalf("%s is empty", tc.name)
+			}
+			if len(tc.data) < 26 || tc.data[24] != 8 || tc.data[25] != 6 {
+				t.Fatalf("%s must be an 8-bit-per-channel RGBA PNG", tc.name)
 			}
 			img, err := png.Decode(bytes.NewReader(tc.data))
 			if err != nil {
@@ -62,6 +71,48 @@ func TestAppIconMatchesResourceFile(t *testing.T) {
 	}
 	if !bytes.Equal(AppIconPNG, diskBytes) {
 		t.Fatal("AppIconPNG differs from resources/icon.png")
+	}
+}
+
+func TestMacIconBundleAndDockMargins(t *testing.T) {
+	data, err := os.ReadFile("nelan.icns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 8 || string(data[:4]) != "icns" || int(binary.BigEndian.Uint32(data[4:8])) != len(data) {
+		t.Fatal("invalid ICNS header")
+	}
+	foundDock := false
+	for data = data[8:]; len(data) > 0; {
+		if len(data) < 8 {
+			t.Fatal("truncated ICNS entry")
+		}
+		size := int(binary.BigEndian.Uint32(data[4:8]))
+		if size <= 8 || size > len(data) {
+			t.Fatal("invalid ICNS entry length")
+		}
+		id, payload := string(data[:4]), data[8:size]
+		if id == "ic10" {
+			foundDock = bytes.Equal(payload, AppIconPNG)
+		}
+		img, err := png.Decode(bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		width := img.Bounds().Dx()
+		inset := (width*100 + 512) / 1024
+		for i := range width {
+			_, _, _, x := img.At(i, width/2).RGBA()
+			_, _, _, y := img.At(width/2, i).RGBA()
+			inside := i >= inset && i < width-inset
+			if (x >= 0x8000) != inside || (y >= 0x8000) != inside {
+				t.Fatalf("%s at %d: expected symmetric %d px margin", id, i, inset)
+			}
+		}
+		data = data[size:]
+	}
+	if !foundDock {
+		t.Fatal("regenerate macOS icons with go generate ./resources")
 	}
 }
 

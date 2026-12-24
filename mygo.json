@@ -4,6 +4,10 @@
   "version": "0.3.2",
   "license": "AGPL-3.0-only",
   "out": "build",
+  "icon": "internal/assets/logo_hd.png",
+  "macos": {
+    "icon": "internal/assets/nelan.icns"
+  },
   "updates": {
     "publicKey": "vxaiQ4wjtbWbYwhJlYNI2A0ZKx8Z+bX085fhVaNe7aw=",
     "publicKeys": {
