@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
 	"strings"
 	"sync"
 
@@ -68,7 +67,12 @@ func (h *sessionHealth) refresh(ctx context.Context, previous string, data auth.
 			return result, err
 		}
 		switch mismatch.Field {
-		case "code", "data.isLogin", "data.pubKeyExp":
+		case "code", "data.isLogin", "data.pubKeyExp", "data.antiMITMAttackData.enable", "data.antiMITMAttackData.antiMITMRequest":
+		case "enable", "antiMITMRequest":
+			// Upstream's nested UnmarshalJSON reports these without a path.
+			if mismatch.Struct != "plain" {
+				return result, err
+			}
 		default:
 			if !strings.HasPrefix(mismatch.Field, "data.authServerInfoList.") || !strings.HasSuffix(mismatch.Field, ".authId") {
 				return result, err
@@ -84,8 +88,7 @@ func (h *sessionHealth) refresh(ctx context.Context, previous string, data auth.
 	}
 	defer h.compat.httpClient.CloseIdleConnections()
 	cfg, err := h.compat.fetchAuthConfig(ctx, configRefresh)
-	var status *atrustHTTPError
-	if expiredAuthConfig(err) || (errors.As(err, &status) && (status.status == http.StatusUnauthorized || status.status == http.StatusForbidden)) {
+	if expiredAuthConfig(err) {
 		return auth.LoginResult{}, auth.ErrSessionInvalid
 	}
 	if err != nil {

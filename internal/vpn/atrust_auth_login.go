@@ -260,6 +260,10 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 }
 
 func expiredAuthConfig(err error) bool {
+	var status *atrustHTTPError
+	if errors.As(err, &status) {
+		return status.operation == "authConfig" && (status.status == http.StatusUnauthorized || status.status == http.StatusForbidden)
+	}
 	var rejected *atrustConfigRejection
 	return errors.As(err, &rejected) && (rejected.code == 10000004 || rejected.code == 75500002)
 }

@@ -114,6 +114,26 @@ func TestDetectGatewayConfigVariantsAndSafeErrors(t *testing.T) {
 	}
 }
 
+func TestGatewayRedirectRequiresSameHTTPSAuthority(t *testing.T) {
+	first, _ := http.NewRequest(http.MethodGet, "https://vpn.example.org/original", nil)
+	for _, tc := range []struct {
+		target string
+		allow  bool
+	}{
+		{"https://VPN.example.org:443/authConfig", true},
+		{"https://vpn.example.org/login", true},
+		{"https://vpn.example.org:8443/login", false},
+		{"http://vpn.example.org:443/login", false},
+		{"https://other.example.org/login", false},
+		{"https://another@vpn.example.org/login", false},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, tc.target, nil)
+		if err := sameGatewayRedirect(req, []*http.Request{first}); (err == nil) != tc.allow {
+			t.Errorf("redirect to %s: %v", tc.target, err)
+		}
+	}
+}
+
 func TestExpiredSavedSessionDoesNotReplayCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -124,6 +144,11 @@ func TestExpiredSavedSessionDoesNotReplayCredentials(t *testing.T) {
 	}{
 		{"expired", 75500002, false, 2, "请输入密码"},
 		{"expired other code", 10000004, false, 2, "请输入密码"},
+		{"unauthorized", 401, false, 2, "请输入密码"},
+		{"forbidden", 403, false, 2, "请输入密码"},
+		{"unauthorized resume", 401, true, 1, "会话已过期"},
+		{"forbidden resume", 403, true, 1, "会话已过期"},
+		{"transient failure", 503, false, 1, "HTTP 503"},
 		{"denied", 75500000, false, 1, "75500000"},
 		{"resume only", 75500002, true, 1, "会话已过期"},
 		{"unlogged", 0, false, 1, "请输入密码"},
@@ -142,6 +167,10 @@ func TestExpiredSavedSessionDoesNotReplayCredentials(t *testing.T) {
 					t.Error("wrong SID state")
 				}
 				if n == 1 && tc.code != 0 {
+					if tc.code < 600 {
+						w.WriteHeader(tc.code)
+						return
+					}
 					fmt.Fprintf(w, `{"code":%d}`, tc.code)
 					return
 				}

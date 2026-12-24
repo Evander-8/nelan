@@ -157,6 +157,8 @@ func TestHealthCheckAcceptsLoginFieldVariants(t *testing.T) {
 		`{"code":0,"data":{"isLogin":"1"}}`,
 		`{"code":0,"data":{"isLogin":1,"pubKeyExp":65537}}`,
 		`{"code":0,"data":{"isLogin":1,"authServerInfoList":[{"authId":1}]}}`,
+		`{"code":0,"data":{"isLogin":1,"antiMITMAttackData":{"enable":"0"}}}`,
+		`{"code":0,"data":{"isLogin":1,"antiMITMAttackData":{"enable":0,"antiMITMRequest":0}}}`,
 	} {
 		var requests atomic.Int32
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,9 +193,13 @@ func TestCompatibleHealthCheckRequiresExplicitLogin(t *testing.T) {
 		{`{"code":"75500002"}`, true},
 		{`{"code":"0","data":{}}`, false},
 		{`{"data":{"isLogin":"1"}}`, false},
-		{`{"code":"0","data":{"isLogin":1,"antiMITMAttackData":{"enable":1}}}`, false},
+		{`{"code":"0","data":{"isLogin":1,"antiMITMAttackData":{"enable":1,"ticket":"test"}}}`, false},
+		{`{"code":0,"data":{"isLogin":1,"antiMITMAttackData":{"enable":"1","ticket":"test"}}}`, false},
 	} {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/passport/v1/public/authConfig" {
+				t.Errorf("unexpected compatibility request: %s %s", r.Method, r.URL.Path)
+			}
 			io.WriteString(w, tc.reply)
 		}))
 		h := sessionHealth{gateway: strings.TrimPrefix(server.URL, "https://"), sid: "saved", dial: (&net.Dialer{}).DialContext}

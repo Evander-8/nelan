@@ -116,7 +116,7 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (Gateway
 }
 
 func sameGatewayRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) == 0 || len(via) >= 5 || !isHTTPS(req.URL) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+	if len(via) == 0 || len(via) >= 5 || !isHTTPS(req.URL) || !isHTTPS(via[0].URL) || !SameGatewayAddress(req.URL.Host, via[0].URL.Host) {
 		return http.ErrUseLastResponse
 	}
 	return nil
