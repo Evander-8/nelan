@@ -56,6 +56,14 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 4. 切换到 **应用** 页，核对已下发的应用列表，按需开关单个应用的分流状态。
 5. 返回 **首页** 选择流量接入方式。若使用第三方代理客户端（如 Mihomo），保持 **统一入口 (SOCKS5)** 开启，并前往 **覆写** 页复制对应配置。YAML 覆写包含完整的 `proxies` / `rules` 字段，适合作为独立配置或支持追加合并的客户端使用；若客户端（如 Clash Verge Rev）的 YAML 合并覆写会整体覆盖同名列表字段，直接粘贴会替换原订阅节点与规则并导致代理组校验失败，请改用 **JS 脚本**（扩展脚本）导入，它会保留现有节点与规则并追加 nelan 的节点与规则。若需要直接接管本机流量，打开 **系统代理** 或 **TUN 模式**。
 
+## 登录与保活
+
+- **启动时自动登录**。使用账号密码时，请输入密码并勾选「记住登录信息」和「应用启动时自动登录」。macOS 请允许 nelan 访问钥匙串。若保存失败，修复凭据库权限后重新保存。仅勾选自动登录不会保存密码。更换网关、账号或认证域后需要重新输入密码。
+- **aTrust 认证方式检测**。填写网关的 HTTPS 主机名和端口，勿粘贴带路径或登录参数的门户链接。如果网关要求 SPA，请先填写安全码。检测失败时按提示核对域名解析、端口、访问权限和 SPA 设置。
+- **aTrust 短信**。大陆手机号可直接填写 11 位数字，发送和验证短信时会自动补上 `86-`。已带区号的号码保持原样。其他地区请按网关要求填写。
+- **受信任设备**。aTrust 返回 `75500004` 时，按提示填写 5 至 512 个字符的[设备绑定申请理由](https://bbs.sangfor.com.cn/atrustdeveloper/appsdk/android/android_sdk_primary_trust_device_auth.html)。提交后若提示等待审批，请在获批后使用同一接入点重新登录。需要跨重启保留本机身份时，请开启「记住登录信息」。绑定名额已满时，核对并明确选择要解绑的设备，或联系管理员。
+- **空闲保活**。aTrust 在没有业务流量时也会定期刷新会话，默认每 60 秒一次，可在「设置 → 健康检查与重连」中调整为 15 至 3600 秒。EasyConnect 每 60 秒独立请求保活，网关返回 404 时停止该请求。保活仍受网关的会话期限、空闲策略和二次验证要求限制。开启「连接断开时自动重连」后，检测到会话过期会尝试重新登录。
+
 ## 网络模式与安全约束
 
 使用网络接管功能前，需要了解以下运行约束。
@@ -66,6 +74,8 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 | 系统代理 | HTTP 与 HTTPS CONNECT | 与 TUN 互斥 | 修改前写入 `system-proxy.json`，发现第三方代理或 PAC 脚本时拒绝接管 |
 | TUN 模式 | IPv4 TCP | 与系统代理互斥 | 需要管理员权限，修改前写入 `tun-routes.json`，冲突路由拒绝接管 |
 
+- **macOS 授权**。以普通用户打开 nelan，启用 TUN 时按系统提示授权，无需在终端运行 `sudo`。本次 TUN 的辅助进程负责创建虚拟网卡、添加和移除指定路由，关闭 TUN 后退出。界面和凭据库仍使用当前用户身份。
+- **同网段冲突**。如果本地连接已占用 `10.10.254.0/24` 等目标网段，nelan 会保留原路由并暂停启用。可选择「仅启用其余路由」，本次跳过冲突网段。需要访问重叠地址时，可让应用使用对应接入点的 SOCKS5 端口。全部网段冲突时可改用 SOCKS5 或系统代理。
 - **非破坏性恢复**。系统代理与 TUN 路由在修改系统配置前会先写入预写式恢复日志，正常退出或异常崩溃重启后自动还原原有系统设置。
 - **凭据隔离存储**。配置文件 `config.json` 采用同目录临时文件同步后原子重命名写入，密码与会话凭据统一存入系统凭据库（`mygo.Secrets`）；超过系统凭据库大小限制的会话数据使用主密钥以 AES-256-GCM 加密写入 `<appDir>/secrets`，不写入明文配置。
 - **当前限制**。TUN 模式仅转发 IPv4 TCP，不转发 UDP、IPv6 与内网 DNS。网关校验仅接受域名或 IPv4 地址。
@@ -90,6 +100,8 @@ go tool mygo build -platform windows/amd64,windows/arm64
 ```
 
 在非 Windows 环境构建 Windows 安装程序需要安装 NSIS（例如 `brew install makensis` 或 `apt install nsis`）。无需安装程序时可附加 `-skip-installer`。macOS 代码签名与 `.dmg` 打包需要在 macOS 环境下执行。
+
+替换 Windows 打包图标 `internal/assets/logo_hd.png` 后，执行 `go generate ./resources` 同步生成带留白的 macOS Dock 图标和 `.icns` 文件。
 
 ### 测试与静态检查
 
@@ -129,7 +141,7 @@ go test -tags e2e -v .
 .
 ├── main.go                 # 进程入口、窗口配置、托盘与生命周期接线
 ├── mygo.json               # MyGo 应用元数据、许可证与签名更新配置
-├── resources/icon.png      # 应用打包图标（32-bit RGBA 圆角 PNG）
+├── resources/icon.png      # macOS Dock 图标（32-bit RGBA 圆角 PNG）
 ├── internal/
 │   ├── app/                # 核心服务、多接入点会话、路由诊断、网络模式与日志存储
 │   ├── assets/             # 内嵌图标与字标资源
