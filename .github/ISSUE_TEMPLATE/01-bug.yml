@@ -12,7 +12,7 @@ body:
     attributes:
       label: nelan 版本
       description: 源码构建请填提交号。安装失败可填安装包文件名。
-      placeholder: v0.3.1
+      placeholder: v0.3.2
     validations:
       required: true
   - type: input
