@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/platform"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
@@ -342,6 +344,11 @@ func (w *workspace) renderSettingsPage() {
 							}, func() { w.rememberMode.Set(enable) })
 						}, "", "switch-remember-network", kit.WithAriaLabel(title))
 					})
+					ui.Divider()
+				}
+
+				if w.options.TUNAccess != nil {
+					renderSettingRow("复用 TUN 授权", "连接后关闭 TUN 再安装助手，仅限当前版本和路由。删除应用前请先移除助手。", nil, w.renderTUNAccess)
 					ui.Divider()
 				}
 
@@ -696,4 +703,65 @@ func (w *workspace) renderSettingsPage() {
 			}, style.Padding(16), style.Gap(12))
 		})
 	})
+}
+
+func (w *workspace) renderTUNAccess() {
+	disabled := func() bool {
+		return w.tunOn.Get() || w.tunBusy.Get() || w.proxyBusy.Get()
+	}
+	ui.Row().Style(style.Gap(8), style.NoShrink(true)).Children(func() {
+		kit.Button(func() string {
+			if w.accessInstalled.Get() {
+				return "更新授权"
+			}
+			return "安装助手"
+		}, kit.WithVariant(kit.ButtonSecondary), kit.WithSize(kit.SizeSM),
+			kit.WithKey("btn-grant-tun"), kit.WithDisabled(disabled),
+			kit.WithLoading(func() bool { return w.accessAction.Get() == "grant" }),
+			kit.WithOnClick(func() { w.changeTUNAccess(true) }))
+		ui.Show(w.accessInstalled.Get, func() {
+			kit.Button("移除助手", kit.WithVariant(kit.ButtonGhost), kit.WithSize(kit.SizeSM),
+				kit.WithKey("btn-revoke-tun"), kit.WithDisabled(disabled),
+				kit.WithLoading(func() bool { return w.accessAction.Get() == "remove" }),
+				kit.WithOnClick(func() { w.changeTUNAccess(false) }))
+		})
+	})
+}
+
+func (w *workspace) changeTUNAccess(enable bool) {
+	access := w.options.TUNAccess
+	if access == nil || w.tunBusy.Peek() || w.proxyBusy.Peek() || w.tunOn.Peek() {
+		return
+	}
+	c := ui.Current()
+	w.tunBusy.Set(true)
+	if enable {
+		w.accessAction.Set("grant")
+	} else {
+		w.accessAction.Set("remove")
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(w.ctx, 3*time.Minute)
+		defer cancel()
+		err := access.SetTUNAccess(ctx, enable, w.service.IPv4Routes())
+		installed := access.TUNAccessInstalled()
+		c.Post(func() {
+			if w.ctx.Err() != nil {
+				return
+			}
+			w.accessInstalled.Set(installed)
+			w.accessAction.Set("")
+			w.tunBusy.Set(false)
+			switch {
+			case errors.Is(err, platform.ErrElevationCanceled):
+				kit.ToastInfo(c, "已取消管理员授权")
+			case err != nil:
+				kit.ToastError(c, err.Error())
+			case enable:
+				kit.ToastSuccess(c, "已保存当前 TUN 路由的授权")
+			default:
+				kit.ToastInfo(c, "已移除 TUN 网络助手")
+			}
+		})
+	}()
 }

@@ -94,3 +94,85 @@ func TestRestoreTUNOnceAfterLogin(t *testing.T) {
 		})
 	}
 }
+
+type fakeTUNAccess struct {
+	installed atomic.Bool
+	calls     atomic.Int32
+	cancel    atomic.Bool
+}
+
+func (a *fakeTUNAccess) TUNAccessInstalled() bool { return a.installed.Load() }
+func (a *fakeTUNAccess) SetTUNAccess(ctx context.Context, enabled bool, _ []netip.Prefix) error {
+	a.calls.Add(1)
+	if a.cancel.Load() {
+		return platform.ErrElevationCanceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.installed.Store(enabled)
+	return nil
+}
+
+func TestExplicitTUNAccessSettings(t *testing.T) {
+	s, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	access := new(fakeTUNAccess)
+	mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
+			return noopTestTunDevice{}, nil
+		})
+	defer mode.Close(t.Context())
+	tt := ui.NewTester(View(s, "", NetworkOptions{TUN: mode, TUNAccess: access}), 840, 560)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	tt.Key(ui.Cmd, ui.Key5)
+	tt.Advance(300 * time.Millisecond)
+	if _, hasRemove := tt.AccessByRole(ui.RoleButton, "移除助手"); !tt.HasText("安装助手") || hasRemove || access.calls.Load() != 0 {
+		t.Fatalf("unexpected initial controls: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "安装助手")
+	waitForNetworkState(t, tt, func() bool { return tt.HasText("更新授权") && tt.HasText("移除助手") })
+	if !access.installed.Load() || mode.Active() {
+		t.Fatal("installation affected the data plane")
+	}
+	access.cancel.Store(true)
+	clickAuthControl(t, tt, "移除助手")
+	waitForAuthText(t, tt, "已取消管理员授权")
+	if !tt.HasText("移除助手") || !access.installed.Load() {
+		t.Fatal("cancelled removal lost the grant")
+	}
+	access.cancel.Store(false)
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Advance(300 * time.Millisecond)
+	clickAuthControl(t, tt, "TUN 模式")
+	waitForNetworkState(t, tt, func() bool {
+		sw, ok := tt.AccessByRole(ui.RoleSwitch, "TUN 模式")
+		return ok && sw.Checked && !sw.Disabled
+	})
+	tt.Key(ui.Cmd, ui.Key5)
+	tt.Advance(300 * time.Millisecond)
+	for _, label := range []string{"更新授权", "移除助手"} {
+		button, ok := tt.AccessByRole(ui.RoleButton, label)
+		if !ok || !button.Disabled || button.Bounds.X+button.Bounds.W > 840 {
+			t.Fatalf("unsafe or clipped %s: %+v", label, button)
+		}
+	}
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Advance(300 * time.Millisecond)
+	clickAuthControl(t, tt, "TUN 模式")
+	waitForNetworkState(t, tt, func() bool {
+		sw, ok := tt.AccessByRole(ui.RoleSwitch, "TUN 模式")
+		return ok && !sw.Checked && !sw.Disabled
+	})
+	tt.Key(ui.Cmd, ui.Key5)
+	tt.Advance(300 * time.Millisecond)
+	clickAuthControl(t, tt, "移除助手")
+	waitForNetworkState(t, tt, func() bool { return !access.installed.Load() && tt.HasText("安装助手") })
+	if access.calls.Load() != 3 {
+		t.Fatal("TUN toggle changed installation")
+	}
+}

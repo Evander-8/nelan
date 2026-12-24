@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"slices"
@@ -243,10 +244,18 @@ func (ctrl *Controller) unbind() {
 	ctrl.mu.Unlock()
 }
 
+// TUNAccess is offered by the macOS route manager. Installing a reusable
+// grant and starting a tunnel are separate user actions.
+type TUNAccess interface {
+	TUNAccessInstalled() bool
+	SetTUNAccess(ctx context.Context, enable bool, prefixes []netip.Prefix) error
+}
+
 // NetworkOptions configures platform/network dependencies and lifecycle callbacks.
 type NetworkOptions struct {
 	Proxy           *app.ProxyMode
 	TUN             *app.TunMode
+	TUNAccess       TUNAccess
 	SOCKS           *app.SOCKSManager
 	Updater         *updater.Manager
 	StartupError    string
@@ -269,16 +278,18 @@ type workspace struct {
 	logs        *ui.Signal[[]app.LogEntry]
 	updateState *ui.Signal[updater.State]
 
-	busy           *ui.Signal[bool]
-	proxyBusy      *ui.Signal[bool]
-	tunBusy        *ui.Signal[bool]
-	proxyOn        *ui.Signal[bool]
-	tunOn          *ui.Signal[bool]
-	tunConflict    *ui.Signal[*platform.RouteConflictError]
-	tunNeedElevate *ui.Signal[bool]
-	tunElevating   *ui.Signal[bool]
-	rememberMode   *ui.Signal[bool]
-	startupMode    store.NetworkMode
+	busy            *ui.Signal[bool]
+	proxyBusy       *ui.Signal[bool]
+	tunBusy         *ui.Signal[bool]
+	proxyOn         *ui.Signal[bool]
+	tunOn           *ui.Signal[bool]
+	tunConflict     *ui.Signal[*platform.RouteConflictError]
+	tunNeedElevate  *ui.Signal[bool]
+	tunElevating    *ui.Signal[bool]
+	accessInstalled *ui.Signal[bool]
+	accessAction    *ui.Signal[string]
+	rememberMode    *ui.Signal[bool]
+	startupMode     store.NetworkMode
 
 	socksAddr    *ui.Signal[string]
 	socksEnabled *ui.Signal[bool]
@@ -382,16 +393,18 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			logs:        ui.NewSignalFunc(logEntries, nil),
 			updateState: ui.NewSignal(initialUpdate),
 
-			busy:           ui.NewSignal(false),
-			proxyBusy:      ui.NewSignal(false),
-			tunBusy:        ui.NewSignal(false),
-			proxyOn:        ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
-			tunOn:          ui.NewSignal(options.TUN != nil && options.TUN.Active()),
-			tunConflict:    ui.NewSignal[*platform.RouteConflictError](nil),
-			tunNeedElevate: ui.NewSignal(false),
-			tunElevating:   ui.NewSignal(false),
-			rememberMode:   ui.NewSignal(lastMode != store.ModeForget),
-			startupMode:    lastMode,
+			busy:            ui.NewSignal(false),
+			proxyBusy:       ui.NewSignal(false),
+			tunBusy:         ui.NewSignal(false),
+			proxyOn:         ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
+			tunOn:           ui.NewSignal(options.TUN != nil && options.TUN.Active()),
+			tunConflict:     ui.NewSignal[*platform.RouteConflictError](nil),
+			tunNeedElevate:  ui.NewSignal(false),
+			tunElevating:    ui.NewSignal(false),
+			accessInstalled: ui.NewSignal(options.TUNAccess != nil && options.TUNAccess.TUNAccessInstalled()),
+			accessAction:    ui.NewSignal(""),
+			rememberMode:    ui.NewSignal(lastMode != store.ModeForget),
+			startupMode:     lastMode,
 
 			socksAddr:    ui.NewSignal(socksAddr),
 			socksEnabled: ui.NewSignal(socksEnabled),

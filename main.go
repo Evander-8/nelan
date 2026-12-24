@@ -109,6 +109,9 @@ func runMain() bool {
 	}
 	if routes != nil {
 		options.TUN = app.NewTunMode(service.IPv4Routes, service.DialTUNContext, systemTunStarter(routes))
+		if access, ok := any(routes).(workspace.TUNAccess); ok && !platform.IsElevated() {
+			options.TUNAccess = access
+		}
 		options.TUN.WithRoutes(routes)
 		options.TUN.WithLogger(service.Logs())
 		if options.Proxy != nil {
