@@ -121,12 +121,24 @@ func RunTUNHelper(args []string) (bool, error) {
 		}
 		return true, launchUTUN(exe, []string{tunHelperFlag, args[2], args[3], args[4]})
 	}
-	if len(args) != 4 || !filepath.IsAbs(args[1]) {
+	if len(args) != 4 {
 		return true, errors.New("无效的 TUN 授权参数")
 	}
 	uid, uidErr := strconv.ParseUint(args[2], 10, 32)
+	if uidErr != nil || uid == 0 || uid >= 1<<31 {
+		return true, errors.New("无效的 TUN 客户端用户")
+	}
+	job := tunJobFor(uint32(uid))
+	switch args[1] {
+	case "install":
+		return true, job.change(true, args[3])
+	case "remove":
+		return true, job.change(false, "")
+	case "serve":
+		return true, job.serve(args[3])
+	}
 	pid, pidErr := strconv.Atoi(args[3])
-	if uidErr != nil || uid == 0 || pidErr != nil || pid <= 0 {
+	if !filepath.IsAbs(args[1]) || pidErr != nil || pid <= 0 {
 		return true, errors.New("无效的 TUN 客户端身份")
 	}
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: args[1], Net: "unix"})
@@ -137,16 +149,24 @@ func RunTUNHelper(args []string) (bool, error) {
 	if err := checkAdminPeer(conn, uint32(uid), pid); err != nil {
 		return true, err
 	}
-	return true, runUTUNSession(conn)
+	return true, runUTUNSession(conn, "")
 }
 
-func runUTUNSession(conn *net.UnixConn) error {
+func runUTUNSession(conn *net.UnixConn, grant string) error {
 	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		return err
 	}
 	prefixes, err := readAdminPlan(conn)
+	if grant != "" && errors.Is(err, io.EOF) {
+		return nil // installation probe closed after verifying the grant
+	}
 	if err != nil {
 		return err
+	}
+	if grant != "" {
+		if err := checkTUNGrant(grant, prefixes); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -190,7 +210,19 @@ func checkAdminPeer(conn *net.UnixConn, uid uint32, pid int) error {
 	return errors.Join(err, peerErr)
 }
 
-func requestUTUN(ctx context.Context) (*net.UnixConn, error) {
+func (r *Routes) requestUTUN(ctx context.Context, prefixes []netip.Prefix) (*net.UnixConn, error) {
+	prompt := "nelan 需要为本次 TUN 连接创建虚拟网卡并设置路由。"
+	if r.TUNAccessInstalled() {
+		if conn, err := tunJobFor(uint32(os.Geteuid())).connect(ctx, prefixes); err == nil {
+			return conn, nil
+		}
+		// A changed route set, updated app or disabled service must not
+		// silently extend or replace a previously approved installation.
+		prompt = "已保存的授权不适用于当前版本或路由，或网络助手不可用。仅授权本次 TUN 连接。可在设置中更新授权。"
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dir, err := os.MkdirTemp("/tmp", "nelan-utun-")
 	if err != nil {
 		return nil, err
@@ -202,7 +234,7 @@ func requestUTUN(ctx context.Context) (*net.UnixConn, error) {
 		return nil, err
 	}
 	defer listener.Close()
-	reply, err := runAuthorized(ctx, "nelan 需要为本次 TUN 连接创建虚拟网卡并设置路由。", "launch",
+	reply, err := runAuthorized(ctx, prompt, "launch",
 		addr.Name, strconv.Itoa(os.Geteuid()), strconv.Itoa(os.Getpid()))
 	if err != nil {
 		return nil, err
@@ -246,7 +278,7 @@ func (r *Routes) StartAuthorizedTUN(ctx context.Context, prefixes []netip.Prefix
 	if err != nil {
 		return nil, err
 	}
-	conn, err := requestUTUN(ctx)
+	conn, err := r.requestUTUN(ctx, plan.prefixes)
 	if err != nil {
 		return nil, err
 	}
