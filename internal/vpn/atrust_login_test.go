@@ -241,7 +241,7 @@ func TestATrustAuthChainAcceptsLastAllowedStep(t *testing.T) {
 			fmt.Fprint(w, `{"code":0,"data":{}}`)
 		}))
 		sess := newATrustPwdSession(strings.TrimPrefix(server.URL, "https://"), nil, nil)
-		err := sess.continueAuth(t.Context(), atrustAuthStep{Service: "auth/authCheck"})
+		_, err := sess.continueAuth(t.Context(), atrustAuthStep{Service: "auth/authCheck"})
 		sess.httpClient.CloseIdleConnections()
 		server.Close()
 		if (err == nil) != (steps == atrustMaxAuthSteps) || count.Load() != atrustMaxAuthSteps {
@@ -264,7 +264,7 @@ func TestATrustUnknownTokenMethodDoesNotPromptForTOTP(t *testing.T) {
 			NextService:     "auth/token",
 			NextServiceList: []atrustAuthServiceInfo{service},
 		})
-		if err := sess.continueAuth(ctx, step); err == nil {
+		if _, err := sess.continueAuth(ctx, step); err == nil {
 			t.Errorf("accepted unsupported token method %+v", service)
 		}
 	}
@@ -286,13 +286,13 @@ func TestATrustTokenChallengeFailure(t *testing.T) {
 	sess.challenges = challengeHandler(ctx, gateway, func(context.Context, Challenge) (Answer, error) {
 		return Answer{}, context.Canceled
 	})
-	if err := sess.continueAuth(ctx, step); !errors.Is(err, context.Canceled) {
+	if _, err := sess.continueAuth(ctx, step); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled challenge returned %v", err)
 	}
 	sess.challenges = challengeHandler(ctx, gateway, func(context.Context, Challenge) (Answer, error) {
 		return Answer{Text: "000000"}, nil
 	})
-	err := sess.continueAuth(ctx, step)
+	_, err := sess.continueAuth(ctx, step)
 	if err == nil || !strings.Contains(err.Error(), "动态口令不正确") || !strings.Contains(err.Error(), "75500001") {
 		t.Fatalf("gateway rejection returned %v", err)
 	}

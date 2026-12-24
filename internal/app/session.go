@@ -184,6 +184,22 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 				s.recordPasswordChangeLocked(profile, current, newPassword)
 			}
 		},
+		OnAccountRenamed: func(username, newPassword string) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			index := s.profileIndex(profile.ID)
+			if index < 0 || s.connections[profile.ID] != current || current.status != Connecting || ctx.Err() != nil {
+				return context.Canceled
+			}
+			next := s.config
+			next.Profiles = slices.Clone(next.Profiles)
+			next.Profiles[index].Username = username
+			if err := s.commitLocked(next); err != nil {
+				return errors.New("网关已修改账号和密码，本地保存失败，请手动更新接入点")
+			}
+			s.recordPasswordChangeLocked(next.Profiles[index], current, newPassword)
+			return nil
+		},
 	}
 	if renewing {
 		settings.Password = ""

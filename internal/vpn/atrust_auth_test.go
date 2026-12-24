@@ -105,6 +105,8 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 	}
 	var attempts atomic.Int32
 	var skipSeen atomic.Bool
+	var changed, completed atomic.Bool
+	var logins atomic.Int32
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -117,6 +119,24 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode auth/psw: %v", err)
+			}
+			logins.Add(1)
+			if completed.Load() {
+				want := "alice@local"
+				if changed.Load() {
+					want = "alice2@local"
+				}
+				if body.Username != want {
+					t.Errorf("retry account = %q, want %q", body.Username, want)
+				}
+				if _, err := r.Cookie("sid"); err == nil {
+					t.Error("retry reused a pre-change SID")
+				}
+				if _, err := r.Cookie("trusted"); err != nil {
+					t.Error("retry lost device trust")
+				}
+				fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","nextService":"auth/authCheck"}}`)
+				return
 			}
 			if body.Username != "alice@local" {
 				t.Errorf("forced password change used %q, want alice@local", body.Username)
@@ -152,13 +172,30 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"code":0}`)
 		case "/passport/v1/auth/authCheck":
+			if completed.Load() {
+				http.SetCookie(w, &http.Cookie{Name: "sid", Value: "renewed", Path: "/"})
+				fmt.Fprint(w, `{"code":0,"data":{}}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/token"}}`)
+		case "/passport/v1/auth/token":
+			http.SetCookie(w, &http.Cookie{Name: "trusted", Value: "device", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "before-change", Path: "/"})
 			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/modifyPwd","modifyPwdCode":75500404,"modifyPwdMessage":"密码已过期，请修改密码","pswStrategy":"{\"enablePswLength\":{\"enable\":1,\"value\":8},\"enablePswCombination\":{\"enable\":true,\"value\":{\"enableNumber\":true,\"enableAllLetter\":true}}}"}}`)
+		case "/passport/v1/user/onlineInfo":
+			fmt.Fprint(w, `{"code":0,"data":{"username":"alice"}}`)
+		case "/controller/v1/user/clientResource":
+			fmt.Fprint(w, `{"code":0,"data":{}}`)
 		case "/passport/v1/auth/modifyPwd":
+			if _, err := r.Cookie("trusted"); err != nil {
+				t.Error("password change did not use the verified session")
+			}
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("parse modifyPwd form: %v", err)
 			}
 			if r.FormValue("skip") == "true" {
 				skipSeen.Store(true)
+				completed.Store(true)
 				fmt.Fprint(w, `{"code":0,"data":{"remainedSkipTimes":2}}`)
 				return
 			}
@@ -179,6 +216,8 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			if newPlain != "Strong123!_rand-2" {
 				t.Errorf("expected Strong123!_rand-2, got %q", newPlain)
 			}
+			changed.Store(true)
+			completed.Store(true)
 			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-2"}}`)
 		default:
 			http.NotFound(w, r)
@@ -187,13 +226,22 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 
-	var asked int
-	changed, newPwd, skipped, err := completeATrustForcedPasswordChange(
-		context.Background(),
+	var asked, tokens int
+	var renamed, newPwd string
+	result, err := authenticateATrust(
+		t.Context(), u,
 		u.Host,
-		Settings{Username: "alice", Password: "oldpass"},
+		Settings{Username: "alice", Password: "oldpass", Method: "auth/psw",
+			OnAccountRenamed: func(name, password string) error {
+				renamed, newPwd = name, password
+				return nil
+			}},
 		nil,
 		func(_ context.Context, ch Challenge) (Answer, error) {
+			if ch.CodeKind == "totp" {
+				tokens++
+				return Answer{Text: "012345"}, nil
+			}
 			asked++
 			if ch.Kind != "password-change" || !ch.CanSkipPasswordChange || !ch.ShowNewUsername {
 				t.Fatalf("unexpected challenge: %+v", ch)
@@ -210,22 +258,27 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			return Answer{NewPassword: "Strong123!", NewUsername: "alice2"}, nil
 		},
 	)
-	if err != nil || !changed || skipped || newPwd != "Strong123!" {
-		t.Fatalf("unexpected result: changed=%v skipped=%v newPwd=%q err=%v", changed, skipped, newPwd, err)
+	if err != nil || result.SID != "renewed" || renamed != "alice2" || newPwd != "Strong123!" || tokens != 1 || logins.Load() != 2 {
+		t.Fatalf("unexpected result: account=%q tokens=%d logins=%d err=%v", renamed, tokens, logins.Load(), err)
 	}
 
 	// Verify skip path on 75500404.
-	changed, _, skipped, err = completeATrustForcedPasswordChange(
-		context.Background(),
+	changed.Store(false)
+	completed.Store(false)
+	result, err = authenticateATrust(
+		t.Context(), u,
 		u.Host,
-		Settings{Username: "alice", Password: "oldpass"},
+		Settings{Username: "alice", Password: "oldpass", Method: "auth/psw"},
 		nil,
 		func(_ context.Context, ch Challenge) (Answer, error) {
+			if ch.CodeKind == "totp" {
+				return Answer{Text: "012345"}, nil
+			}
 			return Answer{SkipPasswordChange: true}, nil
 		},
 	)
-	if err != nil || changed || !skipped || !skipSeen.Load() {
-		t.Fatalf("unexpected skip result: changed=%v skipped=%v skipSeen=%v err=%v", changed, skipped, skipSeen.Load(), err)
+	if err != nil || result.SID != "renewed" || changed.Load() || !skipSeen.Load() || logins.Load() != 4 {
+		t.Fatalf("unexpected skip result: changed=%v skipSeen=%v err=%v", changed.Load(), skipSeen.Load(), err)
 	}
 }
 

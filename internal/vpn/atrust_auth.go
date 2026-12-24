@@ -701,47 +701,9 @@ func (config *atrustAuthConfig) passwordDomain(configured string) string {
 	return "local"
 }
 
-func completeATrustForcedPasswordChange(
-	ctx context.Context,
-	baseHost string,
-	settings Settings,
-	dial func(context.Context, string, string) (net.Conn, error),
-	ask func(context.Context, Challenge) (Answer, error),
-) (changed bool, newPassword string, skipped bool, err error) {
-	if ask == nil {
-		return false, "", false, errors.New("aTrust 网关要求先修改密码，请通过应用内修改密码或前往网关门户处理")
-	}
-	sess := newATrustPwdSession(baseHost, dial, ask)
-	if deviceID := aTrustDeviceIDFromClientData(settings.Resume); deviceID != "" {
-		sess.deviceID = deviceID
-		sess.env = atrustEnvHeader(deviceID)
-	}
-	defer sess.httpClient.CloseIdleConnections()
-
-	config, err := sess.authConfig(ctx)
-	if err != nil {
-		return false, "", false, localizeATrustError(err)
-	}
-	domain := config.passwordDomain(settings.Domain)
-	pwdData, err := sess.loginPassword(ctx, settings.Username, settings.Password, domain)
-	if err != nil {
-		return false, "", false, localizeATrustError(err)
-	}
-	if err := sess.reportEnv(ctx); err != nil {
-		return false, "", false, localizeATrustError(err)
-	}
-	stepData := pwdData
-	if stepData.NextService != "auth/modifyPwd" {
-		checked, checkErr := sess.authCheck(ctx)
-		if checkErr != nil {
-			return false, "", false, localizeATrustError(checkErr)
-		}
-		if checked.NextService == "auth/modifyPwd" {
-			stepData = checked
-		}
-	}
-	if stepData.NextService != "auth/modifyPwd" {
-		return false, "", false, errors.New("aTrust 网关要求先修改密码，但未能获取改密策略信息")
+func (sess *atrustPwdSession) completeForcedPasswordChange(ctx context.Context, settings Settings, stepData atrustModifyPwdData) (Answer, error) {
+	if sess.ask == nil {
+		return Answer{}, errors.New("aTrust 网关要求先修改密码，请通过应用内修改密码或前往网关门户处理")
 	}
 
 	canSkip := int(stepData.ModifyPwdCode) == atrustCodePasswordChangeSkippable
@@ -764,7 +726,7 @@ func completeATrustForcedPasswordChange(
 
 	msg := baseMsg
 	for attempt := 0; attempt < atrustMaxPwdChangeAttempts; attempt++ {
-		ans, askErr := ask(ctx, Challenge{
+		ans, askErr := sess.ask(ctx, Challenge{
 			Kind:                  "password-change",
 			CodeKind:              codeKind,
 			Message:               msg,
@@ -775,16 +737,16 @@ func completeATrustForcedPasswordChange(
 			RequireOldPassword:    false,
 		})
 		if askErr != nil {
-			return false, "", false, askErr
+			return Answer{}, askErr
 		}
 		if ans.SkipPasswordChange {
 			if !canSkip {
-				return false, "", false, errors.New("该网关不允许跳过修改密码")
+				return Answer{}, errors.New("该网关不允许跳过修改密码")
 			}
 			if skipErr := sess.submitForcedModifyPwd(ctx, url.Values{"skip": {"true"}}); skipErr != nil {
-				return false, "", false, localizeATrustError(skipErr)
+				return Answer{}, skipErr
 			}
-			return false, "", true, nil
+			return Answer{SkipPasswordChange: true}, nil
 		}
 		if ans.NewPassword == "" {
 			msg = "请输入新密码。"
@@ -800,11 +762,11 @@ func completeATrustForcedPasswordChange(
 		}
 		oldCipher, encErr := sess.encrypt(oldPwd)
 		if encErr != nil {
-			return false, "", false, encErr
+			return Answer{}, encErr
 		}
 		newCipher, encErr := sess.encrypt(ans.NewPassword)
 		if encErr != nil {
-			return false, "", false, encErr
+			return Answer{}, encErr
 		}
 		form := url.Values{
 			"oldPassword": {oldCipher},
@@ -818,11 +780,11 @@ func completeATrustForcedPasswordChange(
 				msg = localizeATrustError(submitErr).Error() + "，请重新设置。"
 				continue
 			}
-			return false, "", false, localizeATrustError(submitErr)
+			return Answer{}, submitErr
 		}
-		return true, ans.NewPassword, false, nil
+		return Answer{NewPassword: ans.NewPassword, NewUsername: form.Get("newUserName")}, nil
 	}
-	return false, "", false, errors.New("修改密码失败次数过多，请稍后重试")
+	return Answer{}, errors.New("修改密码失败次数过多，请稍后重试")
 }
 
 func changePasswordATrust(ctx context.Context, settings Settings, req PasswordChangeRequest, ask func(context.Context, Challenge) (Answer, error)) error {
@@ -883,14 +845,17 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 		return localizeATrustError(err)
 	}
 
-	authErr := sess.continueAuth(changeCtx, atrustStepFromData(pwdData))
-	if authErr != nil && !errors.Is(authErr, errATrustModifyPwdRequired) {
+	policy, authErr := sess.continueAuth(changeCtx, atrustStepFromData(pwdData))
+	if authErr != nil {
 		if errors.Is(authErr, context.Canceled) || errors.Is(authErr, context.DeadlineExceeded) {
 			return localizeContextError(authErr, "修改密码或验证超时，请重试", "已取消修改密码")
 		}
 		return localizeATrustError(authErr)
 	}
-	if errors.Is(authErr, errATrustModifyPwdRequired) {
+	if policy != nil {
+		if policy.ModifyPwdCode == atrustCodePasswordAccountRename {
+			return errors.New("网关要求同时修改账号名，请从登录入口完成修改")
+		}
 		oldCipher, encErr := sess.encrypt(req.OldPassword)
 		if encErr != nil {
 			return encErr

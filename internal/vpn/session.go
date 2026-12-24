@@ -32,6 +32,7 @@ type Settings struct {
 	Resume                                             []byte
 	Save                                               func([]byte) error
 	OnPasswordChanged                                  func(newPassword string)
+	OnAccountRenamed                                   func(username, newPassword string) error
 }
 
 // PasswordChangeRequest carries credentials for a voluntary in-app password change.
@@ -171,27 +172,6 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 
 	authHost := atrustAuthHost(gateway, port)
 	loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, authSettings, dial, ask)
-	if errors.Is(authErr, errATrustModifyPwdRequired) {
-		changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, authSettings, dial, ask)
-		if changeErr != nil {
-			_ = s.Close()
-			if loginCtx.Err() != nil {
-				return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
-			}
-			return nil, changeErr
-		}
-		if changed {
-			authSettings.Password = newPassword
-			if settings.OnPasswordChanged != nil {
-				settings.OnPasswordChanged(newPassword)
-			}
-		}
-		if changed || skipped {
-			retrySettings := authSettings
-			retrySettings.Resume = StripSessionBytesForReauth(authSettings.Resume)
-			loginResult, authErr = authenticateATrust(loginCtx, gateway, authHost, retrySettings, dial, ask)
-		}
-	}
 	if authErr != nil {
 		_ = s.Close()
 		if errors.Is(authErr, ErrSessionExpired) {

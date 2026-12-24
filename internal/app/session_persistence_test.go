@@ -622,6 +622,51 @@ func TestForcedPasswordChangeSurvivesLoginCompletion(t *testing.T) {
 	}
 }
 
+func TestForcedAccountRenamePersistsForNextLogin(t *testing.T) {
+	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+	path := filepath.Join(t.TempDir(), "config.json")
+	svc, err := Open(path, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		if err := settings.OnAccountRenamed("renamed", "replacement-password"); err != nil {
+			return nil, err
+		}
+		return &snapshotSession{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p := store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Username: "original", Remember: true}
+	if err := svc.SaveProfileWithPassword(p, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, svc, "a", Online)
+	if svc.State().Profiles[0].Username != "renamed" {
+		t.Fatal("the renamed username was not reflected in the current profile")
+	}
+	if data, err := svc.ExportConfigJSON(); err != nil || strings.Contains(string(data), "replacement-password") {
+		t.Fatal("the new password should not be in exported settings")
+	}
+	svc.Close()
+
+	reopened, err := Open(path, secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		if settings.Username != "renamed" || settings.Password != "replacement-password" {
+			return nil, errors.New("stale credentials after restart")
+		}
+		return &snapshotSession{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, reopened, "a", Online)
+}
+
 func TestFailedConfigCommitRestoresProfileSecrets(t *testing.T) {
 	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
 	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)

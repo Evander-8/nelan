@@ -19,8 +19,6 @@ import (
 
 const atrustMaxAuthSteps = 8
 
-var errATrustModifyPwdRequired = errors.New("unsupported next authentication service: auth/modifyPwd")
-
 type atrustAuthServiceInfo struct {
 	AuthID   string `json:"authId"`
 	AuthType string `json:"authType"`
@@ -36,15 +34,20 @@ const (
 )
 
 type atrustAuthStep struct {
-	Service string
-	AuthID  string
-	SMSMode atrustSMSMode
+	Service        string
+	AuthID         string
+	SMSMode        atrustSMSMode
+	PasswordChange *atrustModifyPwdData
 }
 
 func atrustStepFromData(data atrustModifyPwdData) atrustAuthStep {
 	step := atrustAuthStep{Service: strings.TrimSpace(data.NextService)}
 	if step.Service == "" && len(data.NextServiceList) > 0 {
-		step.Service = data.NextServiceList[0].AuthType
+		step.Service = strings.TrimSpace(data.NextServiceList[0].AuthType)
+	}
+	if step.Service == "auth/modifyPwd" {
+		step.PasswordChange = &data
+		return step
 	}
 	if step.Service == "auth/token" {
 		return atrustTokenStep(data.NextServiceList)
@@ -120,20 +123,57 @@ func authenticateATrust(
 		}
 	}
 	handler := challengeHandler(ctx, gateway, ask)
-	sess := newATrustLoginSession(authHost, data, dial, ask, handler)
-	defer sess.httpClient.CloseIdleConnections()
-	sess.serverVersionInfo = data.ServerVersionInfo
+	for retry := false; ; retry = true {
+		sess := newATrustLoginSession(authHost, data, dial, ask, handler)
+		defer sess.httpClient.CloseIdleConnections()
+		sess.serverVersionInfo = data.ServerVersionInfo
 
+		policy, err := sess.loginSteps(ctx, settings)
+		if err != nil {
+			return nil, err
+		}
+		if policy == nil {
+			username, err := sess.onlineInfo(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return sess.finishLogin(ctx, username)
+		}
+		if retry || settings.Method != "auth/psw" {
+			return nil, errors.New("网关仍要求修改密码，请前往网关门户处理")
+		}
+		// The policy and any completed secondary verification belong to
+		// this session. Do not replay the old password to rediscover them.
+		answer, err := sess.completeForcedPasswordChange(ctx, settings, *policy)
+		if err != nil {
+			return nil, err
+		}
+		if !answer.SkipPasswordChange {
+			settings.Password = answer.NewPassword
+			renamed := answer.NewUsername != "" && answer.NewUsername != settings.Username
+			if renamed {
+				settings.Username = answer.NewUsername
+			}
+			if renamed && settings.OnAccountRenamed != nil {
+				if err := settings.OnAccountRenamed(settings.Username, settings.Password); err != nil {
+					return nil, err
+				}
+			} else if settings.OnPasswordChanged != nil {
+				settings.OnPasswordChanged(settings.Password)
+			}
+		}
+		// Retry once with the same device and trust cookies, without a SID.
+		data, _ = sess.clientAuthData(false)
+	}
+}
+
+func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings) (*atrustModifyPwdData, error) {
 	config, err := sess.authConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if config.IsLogin == 1 {
-		username, err := sess.onlineInfo(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return sess.finishLogin(ctx, username)
+		return nil, nil
 	}
 	if settings.ResumeOnly {
 		return nil, ErrSessionExpired
@@ -173,14 +213,7 @@ func authenticateATrust(
 	if err := sess.reportEnv(ctx); err != nil {
 		return nil, err
 	}
-	if err := sess.continueAuth(ctx, step); err != nil {
-		return nil, err
-	}
-	username, err := sess.onlineInfo(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return sess.finishLogin(ctx, username)
+	return sess.continueAuth(ctx, step)
 }
 
 func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*atrustLoginResult, error) {
@@ -188,11 +221,22 @@ func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*a
 	if err != nil {
 		return nil, err
 	}
+	data, sid := s.clientAuthData(true)
+	if sid == "" {
+		return nil, errors.New("aTrust 认证成功但未返回有效会话")
+	}
+	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid}, nil
+}
+
+func (s *atrustPwdSession) clientAuthData(includeSID bool) (auth.ClientAuthData, string) {
 	cookieURL := &url.URL{Scheme: "https", Host: s.baseHost}
 	var sid string
 	var cookies []auth.Cookie
 	for _, cookie := range s.httpClient.Jar.Cookies(cookieURL) {
 		if cookie.Name == "sid" {
+			if !includeSID {
+				continue
+			}
 			sid = cookie.Value
 		}
 		cookies = append(cookies, auth.Cookie{
@@ -202,23 +246,15 @@ func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*a
 			Value:  cookie.Value,
 		})
 	}
-	if sid == "" {
-		return nil, errors.New("aTrust 认证成功但未返回有效会话")
-	}
-	return &atrustLoginResult{
-		ClientData: auth.ClientAuthData{
-			Cookies:           cookies,
-			DeviceID:          s.deviceID,
-			MACAddresses:      append([]string(nil), s.macAddresses...),
-			ServerVersionInfo: s.serverVersionInfo,
-		},
-		ResourceData: resourceData,
-		Username:     username,
-		SID:          sid,
-	}, nil
+	return auth.ClientAuthData{
+		Cookies:           cookies,
+		DeviceID:          s.deviceID,
+		MACAddresses:      append([]string(nil), s.macAddresses...),
+		ServerVersionInfo: s.serverVersionInfo,
+	}, sid
 }
 
-func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep) error {
+func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep) (*atrustModifyPwdData, error) {
 	if step.Service == "" {
 		step = atrustAuthStep{Service: "auth/authCheck"}
 	}
@@ -228,12 +264,10 @@ func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep
 			err  error
 		)
 		switch step.Service {
-		case "":
-			return nil
 		case "auth/authCheck":
 			data, checkErr := s.authCheck(ctx)
 			if checkErr != nil {
-				return checkErr
+				return nil, checkErr
 			}
 			next = atrustStepFromData(data)
 		case "auth/sms":
@@ -253,21 +287,24 @@ func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep
 		case "auth/bindAuthDevice":
 			next, err = s.bindAuthDevice(ctx)
 		case "auth/modifyPwd":
-			return errATrustModifyPwdRequired
+			if step.PasswordChange == nil {
+				return nil, errors.New("网关未返回改密策略信息")
+			}
+			return step.PasswordChange, nil
 		case "auth/token":
-			return errors.New("网关要求暂不支持的令牌认证类型")
+			return nil, errors.New("网关要求暂不支持的令牌认证类型")
 		default:
-			return fmt.Errorf("unsupported next authentication service: %s", step.Service)
+			return nil, fmt.Errorf("unsupported next authentication service: %s", step.Service)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if next.Service == "" {
-			return nil
+			return nil, nil
 		}
 		step = next
 	}
-	return fmt.Errorf("authentication chain exceeded %d steps", atrustMaxAuthSteps)
+	return nil, fmt.Errorf("authentication chain exceeded %d steps", atrustMaxAuthSteps)
 }
 
 func (s *atrustPwdSession) endpointStrategy(ctx context.Context) error {
