@@ -3,6 +3,7 @@ package vpn
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/mythologyli/zju-connect/client/atrust"
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 )
@@ -107,6 +109,21 @@ type atrustLoginResult struct {
 	ResourceData []byte
 	Username     string
 	SID          string
+	// SignKey is the hex request-signing key negotiated by the last authConfig.
+	// Gateways with anti-MITM enabled verify tunnel requests against it.
+	SignKey string
+}
+
+// sessionOptions must carry SignKey: zju-connect replaces an empty key with a
+// random one, which gateways enforcing anti-MITM reject along with the SID.
+func (r *atrustLoginResult) sessionOptions() atrust.SessionOptions {
+	return atrust.SessionOptions{
+		Username:     r.Username,
+		SID:          r.SID,
+		DeviceID:     r.ClientData.DeviceID,
+		MACAddresses: r.ClientData.MACAddresses,
+		SignKey:      r.SignKey,
+	}
 }
 
 func authenticateATrust(
@@ -290,7 +307,7 @@ func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*a
 	if sid == "" {
 		return nil, errors.New("aTrust 认证成功但未返回有效会话")
 	}
-	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid}, nil
+	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid, SignKey: strings.ToUpper(hex.EncodeToString(s.signKey))}, nil
 }
 
 func (s *atrustPwdSession) clientAuthData(includeSID bool) (auth.ClientAuthData, string) {

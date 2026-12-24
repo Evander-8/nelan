@@ -190,12 +190,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		return nil, errors.New("无法序列化登录会话")
 	}
 	c := atrust.NewClient(atrust.ClientOptions{
-		Session: atrust.SessionOptions{
-			Username:     loginResult.Username,
-			SID:          loginResult.SID,
-			DeviceID:     loginResult.ClientData.DeviceID,
-			MACAddresses: loginResult.ClientData.MACAddresses,
-		},
+		Session:        loginResult.sessionOptions(),
 		UnderlayDialer: &atrustUnderlayDialer{base: transport, dial: dial},
 	})
 	s.client = c
