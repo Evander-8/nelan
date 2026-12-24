@@ -22,7 +22,7 @@ type inputConfig struct {
 	label            string
 	ref              *ui.Element
 	applyPlaceholder func(*ui.TextInputElement)
-	applyPassword    func(*ui.TextInputElement)
+	password         func() bool
 	applyReadOnly    func(*ui.TextInputElement)
 	applyInvalid     func(*ui.TextInputElement)
 	onSubmit         func()
@@ -46,10 +46,20 @@ func WithLabel(label string) InputOption {
 	return inputOption{fn: func(c *inputConfig) { c.label = label }}
 }
 
-// WithPassword masks characters in TextField while v is true.
+// WithPassword enables masking and a per-field visibility toggle while v is true.
 func WithPassword[V ui.BoolValue](v V) InputOption {
 	return inputOption{fn: func(c *inputConfig) {
-		c.applyPassword = func(el *ui.TextInputElement) { el.Password(v) }
+		switch x := any(v).(type) {
+		case func() bool:
+			c.password = x
+		case interface{ Get() bool }:
+			c.password = x.Get
+		default:
+			c.password = boolReaderPeek(v)
+			if !c.password() {
+				c.password = nil
+			}
+		}
 	}}
 }
 
@@ -177,7 +187,7 @@ func TextField(value *ui.Signal[string], opts ...InputOption) ui.Element {
 		}
 	}
 
-	buildInput := func() ui.Element {
+	buildInput := func() *ui.TextInputElement {
 		sizeAttr, iconLeft, iconSize := inputSizeMetrics(cfg.size, cfg.leadingIcon != nil)
 		ed := ui.TextInput(value)
 		ed.BaseStyle(inputFrameStyle, sizeAttr)
@@ -198,9 +208,6 @@ func TextField(value *ui.Signal[string], opts ...InputOption) ui.Element {
 		if cfg.applyPlaceholder != nil {
 			cfg.applyPlaceholder(ed)
 		}
-		if cfg.applyPassword != nil {
-			cfg.applyPassword(ed)
-		}
 		if cfg.applyReadOnly != nil {
 			cfg.applyReadOnly(ed)
 		}
@@ -219,11 +226,30 @@ func TextField(value *ui.Signal[string], opts ...InputOption) ui.Element {
 			ed.Label(cfg.label)
 		}
 		cfg.common.applyTo(ed.Element, false)
-		return ed.Element
+		return ed
+	}
+
+	buildField := func() ui.Element {
+		if cfg.password == nil {
+			return buildInput().Element
+		}
+		// Keep the button beside the editor in the input tree. Otherwise
+		// keyboard events on the eye can edit or submit the password.
+		field := ui.Box()
+		if cfg.common.fullWidth {
+			field.Style(style.Width(style.Fill))
+		}
+		return field.Children(func() {
+			ed := buildInput()
+			ed.Style(style.When(cfg.password, style.PaddingRight(ControlHeight(cfg.size))))
+			ui.Show(cfg.password, func() {
+				passwordToggle(ed, cfg)
+			}, func() { ed.Password(false) })
+		})
 	}
 
 	if cfg.label == "" && !cfg.hasError {
-		return buildInput()
+		return buildField()
 	}
 
 	col := ui.Column().BaseStyle(style.Gap(6))
@@ -238,7 +264,7 @@ func TextField(value *ui.Signal[string], opts ...InputOption) ui.Element {
 				style.TextColor(Tokens.TextSecondary),
 			)
 		}
-		buildInput()
+		buildField()
 		if cfg.hasError {
 			ui.Show(func() bool { return cfg.errorText != nil && cfg.errorText() != "" }, func() {
 				ui.Text(cfg.errorText).Style(
@@ -249,6 +275,47 @@ func TextField(value *ui.Signal[string], opts ...InputOption) ui.Element {
 		}
 	})
 	return col
+}
+
+// Keep the editor mounted so revealing a value preserves its selection and
+// undo history. Re-entering password mode always starts with the text hidden.
+func passwordToggle(ed *ui.TextInputElement, cfg inputConfig) {
+	revealed := ui.NewSignal(false)
+	ed.Password(func() bool { return !revealed.Get() })
+	name := cfg.label
+	if name == "" {
+		name = "密码"
+	}
+	action := func() string {
+		if revealed.Get() {
+			return "隐藏" + name
+		}
+		return "显示" + name
+	}
+	sc := controlScaleOf(cfg.size)
+	button := ui.ButtonBase().KeepFocus().FocusRingOffset(-3).Label(action).Tooltip(action).
+		Style(iconButtonBaseStyle,
+			style.Position(style.Absolute), style.Top(0), style.Right(0),
+			style.Size(sc.height), style.Radius(sc.radius),
+			style.TextColor(Tokens.TextMuted),
+			style.When(revealed, style.TextColor(Tokens.AccentFg)),
+			style.Hover(style.TextColor(Tokens.TextPrimary)),
+			style.Pressed(style.Scale(0.92)),
+		).OnClick(func() { revealed.Set(!revealed.Peek()) })
+	if cfg.common.applyDisabled != nil {
+		cfg.common.applyDisabled(button)
+	}
+	if key, ok := cfg.common.key.(string); ok && key != "" {
+		button.Key(key + "-visibility")
+	}
+	button.Children(func() {
+		ui.Icon(func() *ui.SVG {
+			if revealed.Get() {
+				return IconEyeOff
+			}
+			return IconEye
+		}).Style(style.Size(sc.iconSize), style.NoShrink(true))
+	})
 }
 
 // Checkbox renders a rounded checkbox bound to checked with a crisp animated checkmark.

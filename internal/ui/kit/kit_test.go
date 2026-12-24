@@ -27,7 +27,7 @@ func TestIconsAndThemeLightDark(t *testing.T) {
 	icons := []*ui.SVG{
 		IconHome, IconApps, IconLogs, IconSettings,
 		IconSidebarCollapse, IconSidebarExpand, IconPlus, IconCopy,
-		IconCheck, IconRefresh, IconSearch, IconEdit,
+		IconCheck, IconRefresh, IconSearch, IconEye, IconEyeOff, IconEdit,
 		IconTrash, IconPower, IconLogOut, IconShield,
 		IconGlobe, IconServer, IconExternalLink, IconClose,
 		IconChevronDown, IconAlert, IconCheckCircle, IconInfo,
@@ -691,6 +691,155 @@ func TestTabsSelectionPreservesWidthAndRendersBold(t *testing.T) {
 			assertCleanReactiveGraph(t, tt)
 		})
 	}
+}
+
+func TestPasswordToggleKeepsFocusSelectionAndSubmit(t *testing.T) {
+	value := ui.NewSignal("ab中文cd")
+	confirm := ui.NewSignal("confirm")
+	submits := 0
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(320), style.Padding(16), style.Gap(12)).Children(func() {
+			TextField(value, WithLabel("新密码"), WithPassword(true), WithFullWidth(),
+				WithOnSubmit(func() { submits++ }))
+			TextField(confirm, WithLabel("确认新密码"), WithPassword(true), WithFullWidth())
+		})
+	}, 380, 240)
+	defer tt.Close()
+	if err := tt.Click("新密码"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(masked bool) {
+		t.Helper()
+		field, ok := tt.AccessByRole(ui.RoleTextField, "新密码")
+		if !ok || field.Password != masked || tt.TextInputState().Traits.Secure != masked || !tt.Focused("新密码") {
+			t.Fatalf("expected focused input with masked=%v, got %+v", masked, field)
+		}
+		if masked && field.Value != "" || !masked && field.Value != value.Peek() {
+			t.Fatal("text exposed in the wrong visibility mode")
+		}
+		other, ok := tt.AccessByRole(ui.RoleTextField, "确认新密码")
+		if !ok || !other.Password || other.Value != "" || confirm.Peek() != "confirm" {
+			t.Fatal("toggling one password affected its confirmation")
+		}
+	}
+	check(true)
+	tt.Key(0, ui.KeyEnd)
+	tt.Key(ui.Shift, ui.KeyLeft)
+	tt.Key(ui.Shift, ui.KeyLeft)
+	if err := tt.Click("显示新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(150 * time.Millisecond)
+	check(false)
+	tt.Type("12")
+	if value.Peek() != "ab中文12" {
+		t.Fatalf("the reveal button moved the selection: %q", value.Peek())
+	}
+	if err := tt.Click("隐藏新密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(150 * time.Millisecond)
+	check(true)
+	tt.Key(0, ui.KeyEnter)
+	if submits != 1 || value.Peek() != "ab中文12" {
+		t.Fatalf("unexpected submits=%d or changed value", submits)
+	}
+	tt.Key(0, ui.KeyTab)
+	if !tt.Focused("显示新密码") {
+		t.Fatal("visibility button is not keyboard reachable")
+	}
+	tt.Key(0, ui.KeyBackspace)
+	if value.Peek() != "ab中文12" {
+		t.Fatal("editing keys on the eye changed the password")
+	}
+	tt.Key(0, ui.KeySpace)
+	if !tt.Focused("隐藏新密码") || submits != 1 {
+		t.Fatal("Space did not reveal the field independently of form submission")
+	}
+	tt.Key(0, ui.KeyEnter)
+	if !tt.Focused("显示新密码") || submits != 1 {
+		t.Fatalf("Enter on the eye should only hide the field: submits=%d, controls=%v", submits, tt.Texts())
+	}
+	assertCleanReactiveGraph(t, tt)
+}
+
+func TestPasswordToggleLayout(t *testing.T) {
+	for _, size := range []ControlSize{SizeSM, SizeMD, SizeLG} {
+		value := ui.NewSignal("long-password-0123456789-long-password")
+		tt := ui.NewTester(func() {
+			ui.Column().Style(style.Width(148)).Children(func() {
+				TextField(value, WithPassword(true), WithInputSize(size), WithLeadingIcon(IconKey),
+					WithLabel("密码"), WithFullWidth())
+			})
+		}, 240, 120)
+		if err := tt.Click("密码"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, ui.KeyEnd)
+		for _, label := range []string{"显示密码", "隐藏密码"} {
+			tt.Advance(200 * time.Millisecond)
+			field, ok := tt.AccessByRole(ui.RoleTextField, "密码")
+			button, found := tt.AccessByRole(ui.RoleButton, label)
+			r, b := field.Bounds, button.Bounds
+			if !ok || !found || r.H != ControlHeight(size) || b.H != r.H || b.W != b.H ||
+				b.Y != r.Y || b.X+b.W != r.X+r.W {
+				t.Fatalf("size=%v field=%+v eye=%+v", size, r, b)
+			}
+			caret := tt.TextInputState().Caret
+			if float32(caret.X+caret.W) > b.X || float32(caret.X) < r.X {
+				t.Fatalf("size=%v caret=%+v overlaps eye=%+v or leaves input=%+v", size, caret, b, r)
+			}
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tt.SetDark(true)
+		}
+		assertCleanReactiveGraph(t, tt)
+		tt.Close()
+	}
+}
+
+func TestPasswordToggleTracksModeAndDisabledState(t *testing.T) {
+	secret := ui.NewSignal("value")
+	password := ui.NewSignal(true)
+	disabled := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Padding(16), style.Gap(10)).Children(func() {
+			TextField(secret, WithLabel("安全码"), WithPassword(password), WithDisabled(disabled))
+			TextField(ui.NewSignal("123"), WithLabel("验证码"), WithPassword(false))
+			TextField(ui.NewSignal("alice"), WithLabel("账号"))
+		})
+	}, 360, 300)
+	defer tt.Close()
+	if tt.HasText("显示验证码") || tt.HasText("显示账号") {
+		t.Fatal("plain fields got a password button")
+	}
+	disabled.Set(true)
+	tt.Frame()
+	button, ok := tt.AccessByRole(ui.RoleButton, "显示安全码")
+	if !ok || !button.Disabled {
+		t.Fatalf("disabled field did not disable its eye: %+v", button)
+	}
+	tt.ClickAt(button.Bounds.Center())
+	if field, _ := tt.AccessByRole(ui.RoleTextField, "安全码"); !field.Password {
+		t.Fatal("disabled field was revealed")
+	}
+	disabled.Set(false)
+	tt.Frame()
+	if err := tt.Click("显示安全码"); err != nil {
+		t.Fatal(err)
+	}
+	password.Set(false)
+	tt.Frame()
+	if field, _ := tt.AccessByRole(ui.RoleTextField, "安全码"); field.Password || tt.HasText("隐藏安全码") || tt.HasText("显示安全码") {
+		t.Fatalf("password mode off, got %+v", field)
+	}
+	password.Set(true)
+	tt.Frame()
+	if field, _ := tt.AccessByRole(ui.RoleTextField, "安全码"); !field.Password || !tt.HasText("显示安全码") || secret.Peek() != "value" {
+		t.Fatal("password mode did not reset to hidden")
+	}
+	assertCleanReactiveGraph(t, tt)
 }
 
 func TestTextFieldAndCheckbox(t *testing.T) {

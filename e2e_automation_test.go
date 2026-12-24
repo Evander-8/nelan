@@ -28,12 +28,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/tun"
 	workspace "nelan/internal/ui"
+	"nelan/internal/vpn"
 )
 
 type autoClient struct {
@@ -631,6 +631,34 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	client.idle(t, winID)
 	if got := findNodeByKey(t, client.tree(t, winID), "field-profile-domain").Value; got != "企业统一身份认证 · corp" {
 		t.Fatalf("切换认证域后的显示值 = %q", got)
+	}
+
+	// Only the explicitly revealed field should expose its value.
+	const demo = "Nelan-Demo-123"
+	client.setValue(t, winID, "field-profile-password", demo)
+	client.idle(t, winID)
+	for i, masked := range []bool{true, false, true} {
+		if i > 0 {
+			client.pressKey(t, winID, "field-profile-password-visibility")
+			client.idle(t, winID)
+		}
+		tree := client.tree(t, winID)
+		field := findNodeByKey(t, tree, "field-profile-password")
+		if nodeHasState(field, "password") != masked || masked && field.Value != "" || !masked && field.Value != demo {
+			t.Fatalf("密码输入框显示状态错误，期望遮挡=%t", masked)
+		}
+		if !nodeHasState(findNodeByKey(t, tree, "field-profile-spa"), "password") {
+			t.Fatal("切换密码显示不应同时显示安全码")
+		}
+		if i == 0 {
+			savePNGBytesIfConfigured(t, "live_03c_password_masked.png", client.capturePNG(t, winID))
+		} else if !masked {
+			savePNGBytesIfConfigured(t, "live_03d_password_revealed.png", client.capturePNG(t, winID))
+		}
+		label := findNodeByKey(t, tree, "field-profile-password-visibility").Label
+		if masked && label != "显示密码" || !masked && label != "隐藏密码" {
+			t.Fatalf("密码可见性按钮文案错误 %q", label)
+		}
 	}
 
 	// Close modal
