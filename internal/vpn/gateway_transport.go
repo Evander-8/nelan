@@ -17,6 +17,8 @@ import (
 
 type gatewayTransport struct {
 	*underlay.Dialer
+	lifetime context.Context
+	cancel   context.CancelFunc
 }
 
 func newGatewayTransport(host string) (*gatewayTransport, error) {
@@ -28,7 +30,13 @@ func newGatewayTransport(host string) (*gatewayTransport, error) {
 	if tun.Supported() {
 		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
 	}
-	return &gatewayTransport{transport}, nil
+	lifetime, cancel := context.WithCancel(context.Background())
+	return &gatewayTransport{Dialer: transport, lifetime: lifetime, cancel: cancel}, nil
+}
+
+func (d *gatewayTransport) Close() error {
+	d.cancel()
+	return d.Dialer.Close()
 }
 
 func isLoopbackHost(host string) bool {
@@ -36,6 +44,15 @@ func isLoopbackHost(host string) bool {
 }
 
 func (d *gatewayTransport) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	// HTTP transports may detach in-flight dials from their initiating
+	// request. They still belong to this probe or VPN session.
+	if d.lifetime.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(d.lifetime, cancel)
+	defer stop()
 	if runtime.GOOS != "darwin" {
 		return d.Dialer.DialContext(ctx, network, address)
 	}

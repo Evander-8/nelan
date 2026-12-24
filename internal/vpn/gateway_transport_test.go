@@ -22,6 +22,28 @@ func TestEasyConnectControlTrafficUsesGatewayDialer(t *testing.T) {
 	}
 }
 
+func TestClosedGatewayTransportRefusesLateDials(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	transport, err := newGatewayTransport("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transport.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := transport.DialContext(t.Context(), "tcp", listener.Addr().String())
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("late dial after transport close = %v", err)
+	}
+}
+
 func TestGatewaySystemDNSKeepsHTTPSAuthority(t *testing.T) {
 	const host = "vpn.example.test"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

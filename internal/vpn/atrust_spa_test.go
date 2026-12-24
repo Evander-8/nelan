@@ -481,6 +481,54 @@ func TestSPADialerKnocksAndInjectsExtension(t *testing.T) {
 	}
 }
 
+func TestSPACancelStopsPendingSecondPacket(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dials := make(chan struct{}, 2)
+	dialer, err := newSPADialer("fc14116030915409", "device", func(context.Context, string, string) (net.Conn, error) {
+		dials <- struct{}{}
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			_, _ = io.Copy(io.Discard, b)
+		}()
+		return a, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dialer.sendKnock(ctx, "gateway.example.test:443"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-dials
+	select {
+	case <-dials:
+		t.Fatal("canceling detection started a second packet with a detached context")
+	case <-time.After(3 * spaSecondKnockDelay):
+	}
+}
+
+func TestSPAFailedSendDoesNotSuppressImmediateRetry(t *testing.T) {
+	calls := 0
+	d, err := newSPADialer("fc14116030915409", "device", func(context.Context, string, string) (net.Conn, error) {
+		calls++
+		return nil, net.ErrClosed
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.now = func() time.Time { return time.Unix(42, 0) }
+	for range 2 {
+		if err := d.knock(t.Context(), "gateway.example.test:443"); err == nil {
+			t.Fatal("unsent packet was treated as a recent success")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("dial attempts = %d, want 2", calls)
+	}
+}
+
 func TestSPASeedKeyMaterialMatchesPreprocLookup(t *testing.T) {
 	// Ensure standard base32 decoding of a 16-character security code succeeds
 	// after the ambiguous-character preprocessing used by the official client.

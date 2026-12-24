@@ -495,6 +495,9 @@ func newSPADialer(seedRaw, deviceID string, base func(context.Context, string, s
 }
 
 func (d *spaDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if d == nil || !strings.HasPrefix(network, "tcp") {
 		if d == nil {
 			return (&net.Dialer{}).DialContext(ctx, network, address)
@@ -548,8 +551,15 @@ func (d *spaDialer) knock(ctx context.Context, address string) error {
 		}
 		d.lastKnock[target] = now
 		d.mu.Unlock()
-		if err := d.sendKnock(ctx, target); err != nil && firstErr == nil {
-			firstErr = err
+		if err := d.sendKnock(ctx, target); err != nil {
+			d.mu.Lock()
+			if d.lastKnock[target] == now {
+				delete(d.lastKnock, target)
+			}
+			d.mu.Unlock()
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr
@@ -578,9 +588,10 @@ func (d *spaDialer) sendKnock(ctx context.Context, address string) error {
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
+			return
 		case <-timer.C:
 		}
-		secondCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		secondCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		secondPacket, genErr := buildSPAUDPMessage(d.seedRaw, d.deviceID, d.deviceName)
 		if genErr != nil {
@@ -592,6 +603,9 @@ func (d *spaDialer) sendKnock(ctx context.Context, address string) error {
 }
 
 func (d *spaDialer) sendKnockPacket(ctx context.Context, address string, packet []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	conn, err := d.base(ctx, "udp", address)
 	if err != nil {
 		return err
