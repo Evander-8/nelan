@@ -65,6 +65,7 @@ type TunMode struct {
 	systemRoutes RouteManager
 	tunnel       TunDevice
 	cancel       context.CancelFunc
+	unexpected   chan struct{}
 	logs         *LogStore
 	closed       bool
 }
@@ -76,7 +77,7 @@ func NewTunMode(routes func() []netip.Prefix, dial tun.Dial, start TunStarter) *
 	if start == nil {
 		start = startTUN
 	}
-	return &TunMode{routes: routes, dial: dial, start: start}
+	return &TunMode{routes: routes, dial: dial, start: start, unexpected: make(chan struct{}, 1)}
 }
 
 // LinkModes serializes enable requests for the paired modes. Call it before
@@ -132,11 +133,17 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 		return errors.New("没有可用的 IPv4 TCP 路由，请先连接接入点并启用应用")
 	}
 	tunnelCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stopStart := context.AfterFunc(ctx, cancel)
 	device, err := m.start(tunnelCtx, routes, m.dial)
+	stopStart()
 	if err != nil {
 		cancel()
 		m.logs.Addf(LogError, "启用 TUN 失败：%v", err)
 		return fmt.Errorf("启用 TUN 失败：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		cancel()
+		return errors.Join(err, device.Close())
 	}
 	if m.systemRoutes != nil {
 		if err := m.systemRoutes.Install(ctx, device.InterfaceName(), routes); err != nil {
@@ -146,16 +153,50 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 			m.logs.Addf(LogError, "启用 TUN 系统路由失败：%v", err)
 			// The device can still forward traffic while cleanup is pending.
 			if cleanupErr != nil {
-				m.tunnel, m.cancel = device, cancel
+				m.trackDevice(tunnelCtx, device, cancel)
 				return errors.Join(fmt.Errorf("启用 TUN 系统路由失败：%w", err), fmt.Errorf("仍有路由待清理，请关闭 TUN 重试：%w", cleanupErr))
 			}
 			cancel()
 			return errors.Join(fmt.Errorf("启用 TUN 系统路由失败：%w", err), device.Close())
 		}
 	}
-	m.tunnel, m.cancel = device, cancel
+	m.trackDevice(tunnelCtx, device, cancel)
 	m.logs.Addf(LogInfo, "TUN 已启用（接口 %s，%d 条路由）", device.InterfaceName(), len(routes))
 	return nil
+}
+
+// UnexpectedStops signals that a device stopped independently of a mode
+// switch. Read Active again to see if route cleanup needs a retry.
+func (m *TunMode) UnexpectedStops() <-chan struct{} { return m.unexpected }
+
+func (m *TunMode) trackDevice(ctx context.Context, device TunDevice, cancel context.CancelFunc) {
+	m.tunnel, m.cancel = device, cancel
+	watched, ok := device.(interface{ Done() <-chan struct{} })
+	if !ok {
+		return
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-watched.Done():
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		// A normal stop cancels this device's context before closing it.
+		// Ignore a delayed event from a previously closed device.
+		if ctx.Err() != nil {
+			return
+		}
+		m.logs.Add(LogError, "TUN 设备意外停止，正在清理系统路由")
+		cleanup, finish := context.WithTimeout(context.Background(), 15*time.Second)
+		defer finish()
+		_ = m.stop(cleanup) // stop logs failures and keeps cleanup retryable
+		select {
+		case m.unexpected <- struct{}{}:
+		default:
+		}
+	}()
 }
 
 // Active reports whether the TUN data plane is running.
@@ -191,7 +232,7 @@ func (m *TunMode) stop(ctx context.Context) error {
 	if m.systemRoutes != nil {
 		if err := m.systemRoutes.Remove(ctx); err != nil {
 			m.logs.Addf(LogError, "移除 TUN 系统路由失败：%v", err)
-			return fmt.Errorf("移除 TUN 系统路由失败，TUN 仍保持运行：%w", err)
+			return fmt.Errorf("移除 TUN 系统路由失败，请关闭 TUN 重试：%w", err)
 		}
 	}
 	device, cancel := m.tunnel, m.cancel

@@ -453,7 +453,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			ui.OnCleanup(options.Controller.unbind)
 		}
 
-		go w.watchBackend(c, ctx, stateCh, unsubState, logCh, unsubLogs, updateCh, unsubUpdate)
+		go w.watchBackend(c, ctx, state.Stats, stateCh, unsubState, logCh, unsubLogs, updateCh, unsubUpdate)
 
 		w.render()
 	}
@@ -462,6 +462,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 func (w *workspace) watchBackend(
 	c *ui.Context,
 	ctx context.Context,
+	lastStats app.TrafficStats,
 	stateCh <-chan struct{},
 	unsubState func(),
 	logCh <-chan struct{},
@@ -476,10 +477,20 @@ func (w *workspace) watchBackend(
 	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	lastStats := w.stats.Peek()
+	var tunStopped <-chan struct{}
+	if w.options.TUN != nil {
+		tunStopped = w.options.TUN.UnexpectedStops()
+	}
 
 	for {
 		select {
+		case <-tunStopped:
+			w.postNetworkState(c)
+			c.Post(func() {
+				if ctx.Err() == nil {
+					kit.ToastWarning(c, "TUN 设备意外停止，请检查网络状态和日志")
+				}
+			})
 		case <-stateCh:
 			next := w.service.State()
 			lastStats = next.Stats

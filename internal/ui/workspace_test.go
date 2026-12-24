@@ -1121,6 +1121,39 @@ type noopTestTunDevice struct{}
 func (noopTestTunDevice) InterfaceName() string { return "nelan0" }
 func (noopTestTunDevice) Close() error          { return nil }
 
+type exitingTunDevice struct {
+	noopTestTunDevice
+	done chan struct{}
+}
+
+func (d exitingTunDevice) Done() <-chan struct{} { return d.done }
+
+func TestHomeReflectsUnexpectedTunStop(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	device := exitingTunDevice{done: make(chan struct{})}
+	mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) { return device, nil })
+	defer mode.Close(t.Context())
+	if err := mode.Set(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{TUN: mode}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, "TUN 模式"); !ok || !sw.Checked {
+		t.Fatal("expected an active tunnel")
+	}
+	close(device.done)
+	waitForAuthText(t, tt, "TUN 设备意外停止")
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, "TUN 模式"); !ok || sw.Checked {
+		t.Fatal("switch remained on after device failure")
+	}
+}
+
 func TestHomeModeSwitchSpinnerAligned(t *testing.T) {
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 	if err != nil {

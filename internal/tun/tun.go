@@ -47,6 +47,7 @@ type Tunnel struct {
 	tun    io.ReadWriteCloser
 	stack  *packetStack
 	cancel context.CancelFunc
+	done   chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -97,7 +98,7 @@ func newTunnel(ctx context.Context, device io.ReadWriteCloser, name string, pref
 		cancel()
 		return nil, errors.Join(err, device.Close())
 	}
-	tunnel := &Tunnel{name: name, tun: device, stack: packets, cancel: cancel}
+	tunnel := &Tunnel{name: name, tun: device, stack: packets, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		<-ctx.Done()
 		_ = tunnel.Close()
@@ -109,6 +110,9 @@ func newTunnel(ctx context.Context, device io.ReadWriteCloser, name string, pref
 // installs the route CIDRs on it.
 func (t *Tunnel) InterfaceName() string { return t.name }
 
+// Done closes when the data plane stops, including after a device I/O error.
+func (t *Tunnel) Done() <-chan struct{} { return t.done }
+
 // Close stops the data plane and releases the interface. In-flight connections
 // are dropped with the tunnel. Close is safe to call more than once; every
 // call after the first returns that call's error.
@@ -117,6 +121,7 @@ func (t *Tunnel) Close() error {
 		t.cancel()
 		t.closeErr = t.tun.Close()
 		t.stack.Close()
+		close(t.done)
 	})
 	return t.closeErr
 }

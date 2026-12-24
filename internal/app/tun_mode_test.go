@@ -33,6 +33,60 @@ type fakeTunnel struct {
 func (f *fakeTunnel) InterfaceName() string { return f.name }
 func (f *fakeTunnel) Close() error          { f.closed = true; return f.closeErr }
 
+type watchedTunnel struct {
+	*fakeTunnel
+	done chan struct{}
+}
+
+func (d watchedTunnel) Done() <-chan struct{} { return d.done }
+
+func TestTunUnexpectedStopCleansRoutesAndAllowsRetry(t *testing.T) {
+	for _, failRemoval := range []bool{false, true} {
+		device := watchedTunnel{&fakeTunnel{name: "test"}, make(chan struct{})}
+		routes := &fakeRouteManager{device: device.fakeTunnel}
+		if failRemoval {
+			routes.removeErr = errors.New("retry")
+		}
+		mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
+			func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) { return device, nil })
+		mode.WithRoutes(routes)
+		if err := mode.Set(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		close(device.done)
+		select {
+		case <-mode.UnexpectedStops():
+		case <-time.After(2 * time.Second):
+			t.Fatal("device exit was not observed")
+		}
+		if mode.Active() != failRemoval || (len(routes.installed) > 0) != failRemoval {
+			t.Fatalf("unexpected cleanup state with removal failure = %v", failRemoval)
+		}
+		routes.removeErr = nil
+		if err := mode.Close(t.Context()); err != nil || mode.Active() || len(routes.installed) != 0 {
+			t.Fatalf("pending routes were not cleaned up: %v", err)
+		}
+	}
+}
+
+func TestTunCancellationDuringStartup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
+		func(startCtx context.Context, _ []netip.Prefix, _ tun.Dial) (app.TunDevice, error) {
+			cancel()
+			select {
+			case <-startCtx.Done():
+				return nil, startCtx.Err()
+			case <-time.After(time.Second):
+				return nil, errors.New("startup ignored cancellation")
+			}
+		})
+	if err := mode.Set(ctx, true); !errors.Is(err, context.Canceled) || mode.Active() {
+		t.Fatalf("startup result = %v, active = %v", err, mode.Active())
+	}
+}
+
 func TestTunModeUsesServiceRoutesAndDialer(t *testing.T) {
 	db := netip.MustParseAddr("192.0.2.5")
 	off := netip.MustParseAddr("192.0.2.8")

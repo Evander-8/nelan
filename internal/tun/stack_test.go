@@ -16,7 +16,45 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
+	singtun "github.com/mythologyli/sing-tun"
 )
+
+type callbackDevice struct{ singtun.Tun }
+
+func (callbackDevice) ReadPacket() ([]byte, func(), error) {
+	return nil, nil, io.ErrClosedPipe
+}
+
+func (callbackDevice) ReadFunc(copyPacket func([]byte)) error {
+	data := []byte("packet")
+	copyPacket(data)
+	clear(data) // the driver owns the buffer once the callback returns
+	return nil
+}
+
+func TestPacketDeviceCopiesInsideReadCallback(t *testing.T) {
+	var buf [32]byte
+	n, err := (packetDevice{Tun: callbackDevice{}}).Read(buf[:])
+	if err != nil || string(buf[:n]) != "packet" {
+		t.Fatalf("packet was not copied within the protected read: %q, %v", buf[:n], err)
+	}
+}
+
+func TestTunnelSignalsDeviceFailure(t *testing.T) {
+	device, kernel := net.Pipe()
+	defer kernel.Close()
+	tunnel, err := newTunnel(t.Context(), device, "test", interfacePrefix, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunnel.Close()
+	_ = kernel.Close()
+	select {
+	case <-tunnel.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("device failure did not stop the tunnel")
+	}
+}
 
 func pipePackets(ctx context.Context, source *channel.Endpoint, target io.Writer) {
 	for {

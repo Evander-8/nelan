@@ -24,15 +24,12 @@ import (
 type packetDevice struct{ tun.Tun }
 
 func (d packetDevice) Read(p []byte) (int, error) {
-	if windows, ok := d.Tun.(interface {
-		ReadPacket() ([]byte, func(), error)
-	}); ok {
-		packet, release, err := windows.ReadPacket()
-		if err != nil {
-			return 0, err
-		}
-		defer release()
-		return copy(p, packet), nil
+	if windows, ok := d.Tun.(interface{ ReadFunc(func([]byte)) error }); ok {
+		// ReadFunc keeps the Wintun session alive until the copy and the
+		// driver's release both finish, even when Close runs concurrently.
+		var n int
+		err := windows.ReadFunc(func(packet []byte) { n = copy(p, packet) })
+		return n, err
 	}
 	n, err := d.Tun.Read(p)
 	if runtime.GOOS == "darwin" && n >= 4 {
