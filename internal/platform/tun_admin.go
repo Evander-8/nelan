@@ -47,22 +47,32 @@ func readAdminMessage(r io.Reader, limit uint32) ([]byte, error) {
 	return data, err
 }
 
-func (r *Routes) prepareAdminPlan(ctx context.Context, prefixes []netip.Prefix) ([]byte, error) {
+type adminPlan struct {
+	prefixes []netip.Prefix
+	wire     []byte
+}
+
+func (r *Routes) prepareAdminPlan(ctx context.Context, prefixes []netip.Prefix) (adminPlan, error) {
 	// The kernel assigns a new utunN. No existing route can belong to it.
 	plan, err := planPrefixes("", prefixes)
 	if err != nil {
-		return nil, err
+		return adminPlan{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, err := r.pending(ctx, plan); err != nil {
-		return nil, err
+		return adminPlan{}, err
 	}
-	data, err := json.Marshal(prefixes)
-	if len(data) > maxPlanSize {
-		return nil, errors.New("TUN 路由列表过大")
+	// The stack, local index and helper must use exactly the same list.
+	result := adminPlan{prefixes: make([]netip.Prefix, len(plan))}
+	for i, route := range plan {
+		result.prefixes[i] = route.Prefix
 	}
-	return data, err
+	result.wire, err = json.Marshal(result.prefixes)
+	if len(result.wire) > maxPlanSize {
+		return adminPlan{}, errors.New("TUN 路由列表过大")
+	}
+	return result, err
 }
 
 func readAdminPlan(r io.Reader) ([]netip.Prefix, error) {
@@ -139,8 +149,27 @@ func (a *adminRoutes) change(ctx context.Context, action byte, entry Route) erro
 	return nil
 }
 
-func serveAdminRoutes(conn io.ReadWriter, backend routesBackend, name string, prefixes []netip.Prefix) error {
+func serveAdminRoutes(conn io.ReadWriter, backend routesBackend, name string, prefixes []netip.Prefix) (result error) {
 	written := make(map[netip.Prefix]bool)
+	// The parent can exit between any two messages, including before receiving
+	// an add acknowledgement. Retain the utun descriptor until this finishes.
+	defer func() {
+		if len(written) == 0 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		for prefix := range written {
+			if ctx.Err() != nil {
+				result = errors.Join(result, ctx.Err())
+				return
+			}
+			entry := Route{Prefix: prefix, Interface: name}
+			if err := applyAdminRoute(ctx, backend, written, delRoute, entry); err != nil {
+				result = errors.Join(result, err)
+			}
+		}
+	}()
 	for {
 		var request [5]byte
 		if _, err := io.ReadFull(conn, request[:]); err != nil {
@@ -175,15 +204,28 @@ func applyAdminRoute(ctx context.Context, backend routesBackend, written map[net
 	}
 	if action == addRoute {
 		if len(current) != 0 {
+			if written[entry.Prefix] && len(current) == 1 && current[0] == entry {
+				return nil
+			}
 			return errors.New("网段已有系统路由，已保留原路由")
 		}
 		if err := backend.Install(ctx, entry); err != nil {
+			// The command may already have applied the route before its
+			// verification timed out. Check again while this utun is pinned.
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				check, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if live, lookupErr := backend.Lookup(check, entry.Prefix); lookupErr == nil && slices.Contains(live, entry) {
+					written[entry.Prefix] = true
+				}
+			}
 			return err
 		}
 		written[entry.Prefix] = true
 		return nil
 	}
 	if !written[entry.Prefix] || !slices.Contains(current, entry) {
+		delete(written, entry.Prefix)
 		return nil
 	}
 	if err := backend.Remove(ctx, entry); err != nil {

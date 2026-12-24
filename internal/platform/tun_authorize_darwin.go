@@ -191,7 +191,7 @@ func (r *Routes) StartAuthorizedTUN(ctx context.Context, prefixes []netip.Prefix
 		conn.Close()
 		return nil, err
 	}
-	if err := writeAdminMessage(conn, plan); err != nil {
+	if err := writeAdminMessage(conn, plan.wire); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -200,13 +200,13 @@ func (r *Routes) StartAuthorizedTUN(ctx context.Context, prefixes []netip.Prefix
 		conn.Close()
 		return nil, err
 	}
-	device, err := tun.StartUTUN(ctx, fd, prefixes, dial)
+	device, err := tun.StartUTUN(ctx, fd, plan.prefixes, dial)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
 	r.mu.Lock()
-	admin := newAdminRoutes(r.backend, conn, device.InterfaceName(), prefixes)
+	admin := newAdminRoutes(r.backend, conn, device.InterfaceName(), plan.prefixes)
 	r.backend = admin
 	r.mu.Unlock()
 	go func() {

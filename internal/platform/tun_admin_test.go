@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -21,12 +22,15 @@ func TestAdminPreflightBeforePromptAndRecheck(t *testing.T) {
 		t.Fatalf("conflict = %v", err)
 	}
 	system.routes = nil
-	plan, err := r.prepareAdminPlan(ctx, prefixes)
+	plan, err := r.prepareAdminPlan(ctx, append([]netip.Prefix{netip.MustParsePrefix("10.9.8.7/8")}, prefixes...))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !slices.Equal(plan.prefixes, prefixes) {
+		t.Fatalf("noncanonical helper index: %v", plan.prefixes)
+	}
 	var wire bytes.Buffer
-	if err := writeAdminMessage(&wire, plan); err != nil {
+	if err := writeAdminMessage(&wire, plan.wire); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := readAdminPlan(&wire); err != nil || !slices.Equal(got, prefixes) {
@@ -107,6 +111,70 @@ func TestAdminRejectsInvalidPlansAndCommands(t *testing.T) {
 	for _, request := range [][]byte{{3, 0, 0, 0, 0}, {1, 255, 255, 255, 255}, {1, 0}} {
 		if serveAdminRoutes(bytes.NewBuffer(request), nil, "utun5", testPrefixes()) == nil {
 			t.Errorf("accepted %v", request)
+		}
+	}
+}
+
+type delayedAdminInstall struct{ *fakeRoutesBackend }
+
+func (b delayedAdminInstall) Install(ctx context.Context, route Route) error {
+	if err := b.fakeRoutesBackend.Install(ctx, route); err != nil {
+		return err
+	}
+	return context.DeadlineExceeded
+}
+
+func TestAdminInstallTimeoutKeepsOwnershipForRollback(t *testing.T) {
+	system := delayedAdminInstall{&fakeRoutesBackend{}}
+	entry := Route{Prefix: testPrefixes()[0], Interface: "utun5"}
+	written := make(map[netip.Prefix]bool)
+	if err := applyAdminRoute(t.Context(), system, written, addRoute, entry); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("install = %v", err)
+	}
+	if err := applyAdminRoute(t.Context(), system, written, addRoute, entry); err != nil || len(system.installs) != 1 {
+		t.Fatalf("retry = %v, %d writes", err, len(system.installs))
+	}
+	if err := applyAdminRoute(t.Context(), system, written, delRoute, entry); err != nil || len(system.routes) != 0 {
+		t.Fatalf("rollback = %v, remaining = %v", err, system.routes)
+	}
+}
+
+func TestAdminCleanupOnParentExit(t *testing.T) {
+	for _, brokenReply := range []bool{false, true} {
+		prefixes := testPrefixes()
+		backend := &fakeRoutesBackend{}
+		parent, helper := net.Pipe()
+		defer parent.Close()
+		done := make(chan error, 1)
+		go func() {
+			defer helper.Close()
+			done <- serveAdminRoutes(helper, backend, "utun4", prefixes)
+		}()
+		if _, err := parent.Write([]byte{addRoute, 0, 0, 0, 0}); err != nil {
+			t.Fatal(err)
+		}
+		if !brokenReply {
+			if _, err := readAdminMessage(parent, maxReplySize); err != nil {
+				t.Fatal(err)
+			}
+			backend.routes[0].Interface = "en0"
+			if _, err := parent.Write([]byte{addRoute, 0, 0, 0, 1}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readAdminMessage(parent, maxReplySize); err != nil {
+				t.Fatal(err)
+			}
+		}
+		parent.Close()
+		err := <-done
+		if brokenReply && !errors.Is(err, io.ErrClosedPipe) || !brokenReply && err != nil {
+			t.Fatalf("unexpected exit error: %v", err)
+		}
+		if len(backend.removes) != 1 || backend.removes[0].Interface != "utun4" {
+			t.Fatalf("cleanup = %v", backend.removes)
+		}
+		if brokenReply && len(backend.routes) != 0 || !brokenReply && (len(backend.routes) != 1 || backend.routes[0].Interface != "en0") {
+			t.Fatalf("unexpected remaining routes: %v", backend.routes)
 		}
 	}
 }
