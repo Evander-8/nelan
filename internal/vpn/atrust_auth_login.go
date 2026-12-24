@@ -189,13 +189,23 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 	var step atrustAuthStep
 	switch method {
 	case "auth/psw":
+		if strings.TrimSpace(settings.Username) == "" {
+			return nil, errors.New("请输入账号")
+		}
+		if settings.Password == "" {
+			return nil, errors.New("请输入密码")
+		}
 		data, err := sess.loginPassword(ctx, settings.Username, settings.Password, domain)
 		if err != nil {
 			return nil, err
 		}
 		step = atrustStepFromData(data)
 	case "auth/smsCheckCode":
-		if err := sess.loginPrimarySMS(ctx, settings.Phone, domain); err != nil {
+		phone := strings.TrimSpace(settings.Phone)
+		if phone == "" {
+			return nil, errors.New("请输入手机号")
+		}
+		if err := sess.loginPrimarySMS(ctx, phone, domain); err != nil {
 			return nil, err
 		}
 	case "auth/cas":

@@ -114,6 +114,31 @@ func TestResumeOnlyNeverStartsPrimaryLogin(t *testing.T) {
 	}
 }
 
+func TestATrustRequiresCredentialsOnlyWhenStartingPrimaryLogin(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/passport/v1/public/authConfig" {
+			t.Errorf("unexpected login attempt with missing credentials: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":0,"authServerInfoList":[{"authType":"auth/psw"},{"authType":"auth/smsCheckCode"}]}}`)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		settings Settings
+		want     string
+	}{
+		{Settings{Method: "auth/psw", Username: " ", Password: "pass"}, "请输入账号"},
+		{Settings{Method: "auth/psw", Username: "alice"}, "请输入密码"},
+		{Settings{Method: "auth/smsCheckCode", Phone: " "}, "请输入手机号"},
+	} {
+		tc.settings.Gateway = server.URL
+		if _, err := Connect(t.Context(), tc.settings, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected %q, got %v", tc.want, err)
+		}
+	}
+}
+
 func TestChallengeHandlerPreservesCodeKindAndDeviceMessage(t *testing.T) {
 	gateway, _ := url.Parse("https://vpn.example.org")
 	var captured []Challenge
