@@ -1,0 +1,29 @@
+name: 使用求助
+description: 咨询接入点配置、认证方式、网络模式或覆写用法。
+title: "[求助] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先查看[快速上手](https://github.com/Voemp/nelan#快速上手)并[搜索已有问题](https://github.com/Voemp/nelan/issues?q=is%3Aissue)。标题示例「如何让两个接入点分别使用独立 SOCKS5 端口？」。
+        **内容公开可见。** 请用接入点 A、app.example.com 等代称，勿上传完整配置、日志或抓包。
+  - type: textarea
+    id: question
+    attributes:
+      label: 想完成的操作与具体疑问
+      description: 请说明使用目标，以及需要帮助的步骤。
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 使用环境与已尝试的操作
+      description: 请尽量提供 nelan 和系统版本、接入协议、网络模式、已尝试的步骤及结果。尚未安装可直接说明。
+    validations:
+      required: true
+  - type: checkboxes
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 我已检查标题、正文和附件，已移除账号、密码、验证码、SPA 安全码、Cookie、令牌、设备标识和真实网络信息。
+          required: true

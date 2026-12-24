@@ -1,0 +1,71 @@
+name: 故障报告
+description: 报告安装、登录、分流、界面或更新等异常。
+title: "[故障] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先[搜索已有 Issue](https://github.com/Voemp/nelan/issues?q=is%3Aissue)，每条只报告一个问题。标题写明触发条件和现象，例如「Windows 休眠恢复后接入点未自动重连」。
+        **内容公开可见。** 请勿上传完整配置、抓包或凭据文件。请用 gateway.example.com、应用 A 等替换真实网关、内网地址和资源名称。
+  - type: input
+    id: version
+    attributes:
+      label: nelan 版本
+      description: 源码构建请填提交号。安装失败可填安装包文件名。
+      placeholder: v0.3.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 系统版本与处理器架构
+      placeholder: Windows 11 24H2 x64 或 macOS 15.5 Apple Silicon
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: 涉及的接入协议
+      options:
+        - aTrust
+        - EasyConnect
+        - 两者均涉及
+        - 不涉及或不确定
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与出现频率
+      description: 登录问题请说明认证方式。分流问题请说明接入点数量、流量入口及第三方代理客户端。偶发问题可描述最近一次发生前的操作。
+      placeholder: |
+        1. 登录一个 aTrust 接入点，启用应用 A 的分流。
+        2. 开启系统代理，用浏览器访问应用 A。
+        3. 电脑休眠后唤醒，再次访问。尝试 3 次，出现 2 次。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 请注明失败发生在哪一步，并保留脱敏后的错误原文和错误码。若升级后才出现，请注明上一个正常版本。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏后的排查信息（选填）
+      description: 可从「日志」页摘取出错前后几行。分流异常可补充「覆写 → 路由诊断」的命中结果和对应的 [分流] 日志。无法安全脱敏时请留空。
+      render: text
+  - type: checkboxes
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 我已检查标题、正文和附件，已移除账号、密码、验证码、SPA 安全码、Cookie、令牌、设备标识和真实网络信息。
+          required: true

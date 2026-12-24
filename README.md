@@ -158,4 +158,8 @@ nelan 采用 [GNU Affero General Public License v3.0](LICENSE) 开源许可。
 
 ## 社区
 
-项目也在 [LINUX DO](https://linux.do/) 社区分享与交流，欢迎前往反馈使用体验或通过 [GitHub Issues](https://github.com/Voemp/nelan/issues) 提交问题与建议。
+欢迎在 [LINUX DO](https://linux.do/) 交流使用体验。提交前请先[搜索已有 Issue](https://github.com/Voemp/nelan/issues?q=is%3Aissue)，相同问题可在原帖补充新线索。
+
+[新建 Issue](https://github.com/Voemp/nelan/issues/new/choose) 时请选择「故障报告」「功能建议」或「使用求助」。每条只讨论一个问题，标题写明场景和现象，例如「Windows 休眠恢复后接入点未自动重连」。
+
+**Issue 公开可见。** 请检查标题、正文、日志和截图，移除账号、密码、验证码、SPA 安全码、Cookie、令牌和设备标识。用 `gateway.example.com`、接入点 A 等代称替换真实网关、内网地址和资源名称。请勿上传完整配置、抓包或凭据文件。

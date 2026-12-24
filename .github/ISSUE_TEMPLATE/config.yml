@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 快速上手与网络模式说明
+    url: https://github.com/Voemp/nelan#快速上手
+    about: 查看登录步骤、分流配置以及 TUN、系统代理和 SOCKS5 的适用范围。
