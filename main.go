@@ -178,6 +178,7 @@ func runMain() bool {
 	})
 	mygo.App.OnQuitCanceled(func() {
 		quitting.Store(false)
+		updateMgr.RestartCanceled()
 	})
 	mygo.App.OnQuit(func() {
 		cancelTray()

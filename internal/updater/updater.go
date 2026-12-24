@@ -196,32 +196,28 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 	if m == nil {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.mu.Lock()
+	// Once Install has replaced the app, a new check against the running
+	// version cannot describe what will run on restart.
 	switch m.state.Status {
-	case StatusChecking, StatusDownloading, StatusInstalling:
+	case StatusChecking, StatusDownloading, StatusReady, StatusInstalling:
 		m.mu.Unlock()
 		return nil
 	}
 	backend := m.opts.Backend
 	currentVer := m.state.CurrentVersion
-	m.mu.Unlock()
-
-	if !backend.Enabled() {
-		return m.handleUpdatesDisabled(silent)
-	}
-
-	m.mu.Lock()
-	switch m.state.Status {
-	case StatusChecking, StatusDownloading, StatusInstalling:
-		m.mu.Unlock()
-		return nil
-	}
 	m.state.Status = StatusChecking
 	m.state.Error = ""
 	m.state.LastCheckSilent = silent
 	m.notifyLocked()
 	m.mu.Unlock()
 
+	if !backend.Enabled() {
+		return m.handleUpdatesDisabled(silent)
+	}
 	rel, err := backend.Check(ctx)
 	if err != nil {
 		if errors.Is(err, mygo.ErrUpdatesDisabled) {
@@ -258,22 +254,15 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 	}
 
 	m.mu.Lock()
-	sameReady := m.state.Installed && m.state.LatestVersion == latestVer
-	if !sameReady {
-		m.pending = rel
-		m.state.Status = StatusAvailable
-		m.state.DownloadedBytes = 0
-		m.state.TotalBytes = 0
-		m.state.Progress = 0
-		m.state.Installed = false
-	} else {
-		m.state.Status = StatusReady
+	m.pending = rel
+	m.state = State{
+		CurrentVersion:  currentVer,
+		Status:          StatusAvailable,
+		LatestVersion:   latestVer,
+		ReleaseNotes:    rel.Notes,
+		ReleaseDate:     rel.Date,
+		LastCheckSilent: silent,
 	}
-	m.state.LatestVersion = latestVer
-	m.state.ReleaseNotes = rel.Notes
-	m.state.ReleaseDate = rel.Date
-	m.state.Error = ""
-	m.state.LastCheckSilent = silent
 	m.notifyLocked()
 	m.mu.Unlock()
 
@@ -282,27 +271,18 @@ func (m *Manager) check(ctx context.Context, silent bool) error {
 }
 
 func (m *Manager) handleUpdatesDisabled(silent bool) error {
-	if silent {
-		m.mu.Lock()
-		if m.state.Status != StatusIdle || m.state.Error != "" || !m.state.LastCheckSilent {
-			m.state.Status = StatusIdle
-			m.state.Error = ""
-			m.state.LastCheckSilent = true
-			m.notifyLocked()
-		}
-		m.mu.Unlock()
-		return nil
-	}
-
 	m.mu.Lock()
 	m.pending = nil
-	m.state.Status = StatusError
-	m.state.LatestVersion = ""
-	m.state.Installed = false
-	m.state.Error = errUpdatesDisabledMessage
-	m.state.LastCheckSilent = false
+	m.state = State{CurrentVersion: m.state.CurrentVersion, Status: StatusIdle, LastCheckSilent: silent}
+	if !silent {
+		m.state.Status = StatusError
+		m.state.Error = errUpdatesDisabledMessage
+	}
 	m.notifyLocked()
 	m.mu.Unlock()
+	if silent {
+		return nil
+	}
 	m.logf("WARN", "%s", errUpdatesDisabledMessage)
 	return mygo.ErrUpdatesDisabled
 }
@@ -327,6 +307,9 @@ func (m *Manager) setCheckError(err error, silent bool) {
 func (m *Manager) Download(ctx context.Context) error {
 	if m == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	switch m.state.Status {
@@ -356,7 +339,7 @@ func (m *Manager) Download(ctx context.Context) error {
 	m.mu.Unlock()
 
 	var (
-		progMu     sync.Mutex
+		finished   bool
 		lastProg   float32 = -1
 		lastTotal  int64   = -1
 		lastNotify time.Time
@@ -377,40 +360,36 @@ func (m *Manager) Download(ctx context.Context) error {
 			}
 		}
 
-		progMu.Lock()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if finished {
+			return
+		}
 		now := time.Now()
 		// Official mygo.Updater falls back from delta to full archive when delta patching fails,
 		// resetting downloaded bytes and changing total; reset progress smoothly on that transition.
 		reset := (lastTotal > 0 && total != lastTotal) || prog < lastProg
 		completed := total > 0 && downloaded >= total && lastProg < 1
 		shouldNotify := reset || completed || prog-lastProg >= 0.01 || lastNotify.IsZero() || now.Sub(lastNotify) >= 80*time.Millisecond
-		if shouldNotify {
-			lastProg = prog
-			lastTotal = total
-			lastNotify = now
-		}
-		progMu.Unlock()
-
 		if !shouldNotify {
 			return
 		}
-
-		m.mu.Lock()
-		if m.state.Status == StatusDownloading {
-			m.state.DownloadedBytes = downloaded
-			m.state.TotalBytes = total
-			m.state.Progress = prog
-			m.notifyLocked()
-		}
-		m.mu.Unlock()
+		lastProg, lastTotal, lastNotify = prog, total, now
+		m.state.DownloadedBytes = downloaded
+		m.state.TotalBytes = total
+		m.state.Progress = prog
+		m.notifyLocked()
 	}
 
-	if err := rel.Install(ctx, progress); err != nil {
-		m.mu.Lock()
+	err := rel.Install(ctx, progress)
+	m.mu.Lock()
+	finished = true
+	if err != nil {
 		m.state.Status = StatusError
 		m.state.Error = fmt.Sprintf("下载更新失败：%v", err)
 		m.state.Progress = 0
 		m.state.DownloadedBytes = 0
+		m.state.TotalBytes = 0
 		m.state.Installed = false
 		m.state.LastCheckSilent = false
 		m.notifyLocked()
@@ -419,7 +398,6 @@ func (m *Manager) Download(ctx context.Context) error {
 		return err
 	}
 
-	m.mu.Lock()
 	if m.state.TotalBytes <= 0 && m.state.DownloadedBytes > 0 {
 		m.state.TotalBytes = m.state.DownloadedBytes
 	}
@@ -436,11 +414,15 @@ func (m *Manager) Download(ctx context.Context) error {
 }
 
 // InstallAndRestart relaunches the application into the already-installed update.
-func (m *Manager) InstallAndRestart(_ context.Context) error {
+func (m *Manager) InstallAndRestart(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	if m.state.Status == StatusInstalling {
 		m.mu.Unlock()
 		return nil
@@ -465,6 +447,16 @@ func (m *Manager) InstallAndRestart(_ context.Context) error {
 		backend.Relaunch()
 	}
 	return nil
+}
+
+// RestartCanceled keeps the installed update actionable if quitting was vetoed.
+func (m *Manager) RestartCanceled() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state.Status == StatusInstalling && m.state.Installed {
+		m.state.Status = StatusReady
+		m.notifyLocked()
+	}
 }
 
 func normalizeVersion(v string) string {

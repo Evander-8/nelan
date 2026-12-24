@@ -357,6 +357,98 @@ func TestManagerDownloadErrorPreservesPendingForRetry(t *testing.T) {
 	}
 }
 
+func TestReadyUpdateSurvivesRecheckAndCanceledRestart(t *testing.T) {
+	restarts := 0
+	backend := &fakeBackend{enabled: true, relaunch: func() { restarts++ }}
+	backend.checkFn = func(context.Context) (*Release, error) {
+		return &Release{Version: "1.2.3", Install: func(context.Context, func(int64, int64)) error {
+			return nil
+		}}, nil
+	}
+	mgr := NewManager(Options{Backend: backend})
+	if err := mgr.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Download(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	backend.checkFn = nil
+	if err := mgr.CheckSilent(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := mgr.State(); !st.Installed || st.Status != StatusReady || st.LatestVersion != "1.2.3" {
+		t.Fatalf("check lost the installed update: %+v", st)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := mgr.InstallAndRestart(ctx); !errors.Is(err, context.Canceled) || restarts != 0 || mgr.State().Status != StatusReady {
+		t.Fatalf("canceled restart = %v, restarts = %d", err, restarts)
+	}
+	if err := mgr.InstallAndRestart(t.Context()); err != nil || restarts != 1 {
+		t.Fatalf("restart = %v, restarts = %d", err, restarts)
+	}
+	mgr.RestartCanceled()
+	if st := mgr.State(); st.Status != StatusReady || !st.Installed {
+		t.Fatalf("vetoed quit left the app stuck restarting: %+v", st)
+	}
+	if err := mgr.InstallAndRestart(t.Context()); err != nil || restarts != 2 {
+		t.Fatalf("restart retry = %v, restarts = %d", err, restarts)
+	}
+}
+
+func TestDisabledSilentCheckDropsStaleRelease(t *testing.T) {
+	backend := &fakeBackend{enabled: true, checkFn: func(context.Context) (*Release, error) {
+		return &Release{Version: "1.2.3", Notes: "release notes", Install: func(context.Context, func(int64, int64)) error {
+			t.Error("disabled updater ran a stale installer")
+			return nil
+		}}, nil
+	}}
+	mgr := NewManager(Options{Backend: backend})
+	if err := mgr.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	backend.enabled = false
+	if err := mgr.CheckSilent(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := mgr.State(); st.Status != StatusIdle || st.LatestVersion != "" || st.ReleaseNotes != "" {
+		t.Errorf("stale release in idle state: %+v", st)
+	}
+	if err := mgr.Download(t.Context()); err == nil {
+		t.Fatal("disabled updater still allowed a download")
+	}
+}
+
+func TestDownloadRetryIgnoresLateProgress(t *testing.T) {
+	var stale func(int64, int64)
+	var mgr *Manager
+	backend := &fakeBackend{enabled: true}
+	backend.checkFn = func(context.Context) (*Release, error) {
+		return &Release{Version: "1.2.3", Install: func(_ context.Context, progress func(int64, int64)) error {
+			if stale == nil {
+				stale = progress
+				return errors.New("interrupted")
+			}
+			progress(1, 10)
+			stale(99, 100)
+			if st := mgr.State(); st.DownloadedBytes != 1 || st.TotalBytes != 10 {
+				t.Errorf("old callback overwrote retry progress: %+v", st)
+			}
+			return nil
+		}}, nil
+	}
+	mgr = NewManager(Options{Backend: backend})
+	if err := mgr.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Download(t.Context()); err == nil {
+		t.Fatal("first attempt should fail")
+	}
+	if err := mgr.Download(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestManagerConcurrentSubscribeFanOut(t *testing.T) {
 	mgr := NewManager(Options{
 		CurrentVersion: "0.1.0",
