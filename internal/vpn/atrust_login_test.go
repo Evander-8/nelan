@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -158,32 +159,150 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 	}
 }
 
-func TestAuthenticateATrustSecondaryTOTPChain(t *testing.T) {
+func TestAuthenticateATrustSecondaryTokenChain(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var tokenSeen bool
+	const viaCheck = `{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}`
+	for _, tc := range []struct {
+		name, passwordData, checkData, codeKind string
+	}{
+		{
+			name:         "TOTP after authCheck",
+			passwordData: viaCheck,
+			checkData:    `{"nextService":"auth/token","nextServiceList":[{"authType":"auth/totp","authId":"a1"}]}`,
+			codeKind:     "totp",
+		},
+		{
+			name:         "TOTP directly after password",
+			passwordData: `{"ticket":"tk-1","nextService":"auth/token","nextServiceList":[{"authType":"auth/token","subType":"totp","authId":"a1"}]}`,
+			codeKind:     "totp",
+		},
+		{
+			name:         "token without type after password",
+			passwordData: `{"ticket":"tk-1","nextService":"auth/token"}`,
+			codeKind:     "totp",
+		},
+		{
+			name:         "token without subtype after authCheck",
+			passwordData: viaCheck,
+			checkData:    `{"nextService":"auth/token","nextServiceList":[{"authType":"auth/token","authId":"a1"}]}`,
+			codeKind:     "totp",
+		},
+		{
+			name:         "default token subtype after authCheck",
+			passwordData: viaCheck,
+			checkData:    `{"nextService":"auth/token","nextServiceList":[{"authType":"auth/token","subType":"default"}]}`,
+			codeKind:     "totp",
+		},
+		{
+			name:         "RADIUS directly after password",
+			passwordData: `{"ticket":"tk-1","nextService":"auth/token","nextServiceList":[{"authType":"auth/radius","authId":"a2"}]}`,
+			codeKind:     "radius",
+		},
+		{
+			name:         "RADIUS subtype in service list only",
+			passwordData: `{"ticket":"tk-1","nextServiceList":[{"authType":"auth/token","subType":" RADIUS "}]}`,
+			codeKind:     "radius",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testATrustSecondaryToken(t, key, tc.passwordData, tc.checkData, tc.codeKind)
+		})
+	}
+}
+
+func TestATrustTokenStepPrefersExplicitMethod(t *testing.T) {
+	step := atrustStepFromData(atrustModifyPwdData{
+		NextService: "auth/token",
+		NextServiceList: []atrustAuthServiceInfo{
+			{AuthType: "auth/sms", AuthID: "sms"},
+			{AuthType: "auth/token", AuthID: "generic"},
+			{AuthType: "auth/challenge", AuthID: "challenge"},
+		},
+	})
+	if step.Service != "auth/challenge" || step.AuthID != "challenge" {
+		t.Fatalf("unexpected challenge step: %+v", step)
+	}
+}
+
+func TestATrustUnknownTokenMethodDoesNotPromptForTOTP(t *testing.T) {
+	ctx := context.Background()
+	sess := &atrustPwdSession{challenges: challengeHandler(ctx, nil, func(context.Context, Challenge) (Answer, error) {
+		t.Error("unexpected prompt for unsupported token method")
+		return Answer{}, context.Canceled
+	})}
+	for _, service := range []atrustAuthServiceInfo{
+		{AuthType: "auth/token", SubType: "unknown"},
+		{AuthType: "auth/unknown"},
+	} {
+		step := atrustStepFromData(atrustModifyPwdData{
+			NextService:     "auth/token",
+			NextServiceList: []atrustAuthServiceInfo{service},
+		})
+		if err := sess.continueAuth(ctx, step); err == nil {
+			t.Errorf("accepted unsupported token method %+v", service)
+		}
+	}
+}
+
+func TestATrustTokenChallengeFailure(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/passport/v1/auth/token" {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"code":75500001,"message":"动态口令不正确"}`)
+	}))
+	defer server.Close()
+	gateway, _ := url.Parse(server.URL)
+	sess := newATrustPwdSession(gateway.Host, nil, nil)
+	defer sess.httpClient.CloseIdleConnections()
+	ctx := context.Background()
+	step := atrustStepFromData(atrustModifyPwdData{NextService: "auth/token"})
+	sess.challenges = challengeHandler(ctx, gateway, func(context.Context, Challenge) (Answer, error) {
+		return Answer{}, context.Canceled
+	})
+	if err := sess.continueAuth(ctx, step); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled challenge returned %v", err)
+	}
+	sess.challenges = challengeHandler(ctx, gateway, func(context.Context, Challenge) (Answer, error) {
+		return Answer{Text: "000000"}, nil
+	})
+	err := sess.continueAuth(ctx, step)
+	if err == nil || !strings.Contains(err.Error(), "动态口令不正确") || !strings.Contains(err.Error(), "75500001") {
+		t.Fatalf("gateway rejection returned %v", err)
+	}
+}
+
+func testATrustSecondaryToken(t *testing.T, key *rsa.PrivateKey, passwordData, checkData, codeKind string) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
 		case "/passport/v1/auth/psw":
-			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
+			fmt.Fprintf(w, `{"code":0,"data":%s}`, passwordData)
 		case "/controller/v1/public/endpointStrategy", "/controller/v1/public/reportEnv":
 			fmt.Fprint(w, `{"code":0}`)
 		case "/passport/v1/auth/authCheck":
-			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sess-1", Path: "/"})
-			fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/token","nextServiceList":[{"authType":"auth/totp","authId":"a1"}]}}`)
+			if checkData == "" {
+				t.Error("unexpected authCheck before token verification")
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprintf(w, `{"code":0,"data":%s}`, checkData)
 		case "/passport/v1/auth/token":
-			tokenSeen = true
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode token: %v", err)
 			}
-			if body["totpToken"] != "123456" || body["username"] != "alice@local" {
+			if r.Method != http.MethodPost || body[codeKind+"Token"] != "012345" || body["username"] != "alice@local" {
 				t.Errorf("unexpected token body: %+v", body)
 			}
+			if codeKind == "totp" && (body["action"] != "auth" || body["isPrevEffect"] != false || body["skipSecondaryAuth"] != float64(0)) {
+				t.Errorf("unexpected TOTP parameters: %+v", body)
+			}
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sess-1", Path: "/"})
 			fmt.Fprint(w, `{"code":0,"data":{"nextService":""}}`)
 		case "/passport/v1/user/onlineInfo":
 			fmt.Fprint(w, `{"code":0,"data":{"username":"alice"}}`)
@@ -197,21 +316,21 @@ func TestAuthenticateATrustSecondaryTOTPChain(t *testing.T) {
 
 	host := strings.TrimPrefix(server.URL, "https://")
 	gateway, _ := url.Parse(server.URL)
-	var asked Challenge
+	var prompts int
 	result, err := authenticateATrust(context.Background(), gateway, host, Settings{
 		Gateway: server.URL, Method: "auth/psw", Username: "alice", Password: "oldpass", Domain: "local",
 	}, nil, func(_ context.Context, ch Challenge) (Answer, error) {
-		asked = ch
-		return Answer{Text: "123456"}, nil
+		prompts++
+		if ch.Kind != "code" || ch.CodeKind != codeKind || !ch.CanSkipSecondaryAuth {
+			t.Fatalf("unexpected %s challenge: %+v", codeKind, ch)
+		}
+		return Answer{Text: "012345"}, nil
 	})
 	if err != nil {
 		t.Fatalf("authenticateATrust failed: %v", err)
 	}
-	if !tokenSeen || asked.Kind != "code" || asked.CodeKind != "totp" {
-		t.Fatalf("TOTP challenge not completed: tokenSeen=%v challenge=%+v", tokenSeen, asked)
-	}
-	if result.Username != "alice" {
-		t.Fatalf("username = %q, want alice", result.Username)
+	if prompts != 1 || result.Username != "alice" || result.SID != "sess-1" {
+		t.Fatalf("unexpected login result: prompts=%d username=%q sid=%q", prompts, result.Username, result.SID)
 	}
 }
 

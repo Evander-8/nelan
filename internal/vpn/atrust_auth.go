@@ -167,7 +167,6 @@ type atrustPwdSession struct {
 	deviceID          string
 	macAddresses      []string
 	username          string
-	nextService       string
 	csrfToken         string
 	pubKey            string
 	pubKeyExp         string
@@ -445,16 +444,10 @@ func (s *atrustPwdSession) loginPassword(ctx context.Context, username, password
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 			Data    struct {
-				Ticket               string          `json:"ticket"`
-				GraphCheckCodeEnable int             `json:"graphCheckCodeEnable"`
-				NextService          string          `json:"nextService"`
-				AntiReplayRand       string          `json:"antiReplayRand"`
-				ModifyPwdCode        atrustFlexInt   `json:"modifyPwdCode"`
-				ModifyPwdMessage     string          `json:"modifyPwdMessage"`
-				PswStrategy          json.RawMessage `json:"pswStrategy"`
-				Username             string          `json:"username"`
-				Domain               string          `json:"domain"`
-				PwdRulePrompt        string          `json:"pwdRulePrompt"`
+				atrustModifyPwdData
+				Ticket               string `json:"ticket"`
+				GraphCheckCodeEnable int    `json:"graphCheckCodeEnable"`
+				AntiReplayRand       string `json:"antiReplayRand"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &re); err != nil {
@@ -495,16 +488,7 @@ func (s *atrustPwdSession) loginPassword(ctx context.Context, username, password
 		}
 		s.ticket = re.Data.Ticket
 		s.username = fullUser
-		s.nextService = re.Data.NextService
-		return atrustModifyPwdData{
-			NextService:      re.Data.NextService,
-			ModifyPwdCode:    re.Data.ModifyPwdCode,
-			ModifyPwdMessage: re.Data.ModifyPwdMessage,
-			PswStrategy:      re.Data.PswStrategy,
-			Username:         re.Data.Username,
-			Domain:           re.Data.Domain,
-			PwdRulePrompt:    re.Data.PwdRulePrompt,
-		}, nil
+		return re.Data.atrustModifyPwdData, nil
 	}
 	return atrustModifyPwdData{}, errors.New("图形验证码校验次数过多，请重试")
 }
