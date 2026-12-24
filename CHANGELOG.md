@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.3.3
 
 ### 登录与保活
 - 修复 aTrust 接入点配置安全码后，获取认证方式或登录时出现 `tls: bad record MAC` 的问题。
