@@ -77,11 +77,13 @@ func TestGenerateOverride_WholeZonesKeepsGatewaysDirect(t *testing.T) {
 		{ID: "p2", Name: "离线", Gateway: "https://login.example.com"},
 		{ID: "p3", Name: "其他", Gateway: "https://vpn.example.org"},
 		{ID: "p4", Name: "地址", Gateway: "https://192.0.2.1"},
+		{ID: "p5", Name: "旧配置", Gateway: "Legacy.Example.com:8443"},
+		{ID: "p6", Name: "主机名", Gateway: "other.example.com"},
 	}
 	for _, format := range []OverrideFormat{OverrideYAML, OverrideJS, OverrideRuleSet} {
 		content := GenerateOverride(profiles, OverrideOptions{Format: format, OnlyOnline: true, WholeZones: true}).Content
 		zone := strings.Index(content, "DOMAIN-SUFFIX,example.com")
-		for _, host := range []string{"vpn.example.com", "login.example.com"} {
+		for _, host := range []string{"vpn.example.com", "login.example.com", "legacy.example.com", "other.example.com"} {
 			if at := strings.Index(content, "DOMAIN,"+host+",DIRECT"); at < 0 || at > zone {
 				t.Errorf("%s: %s 应在后缀规则之前直连：\n%s", format, host, content)
 			}

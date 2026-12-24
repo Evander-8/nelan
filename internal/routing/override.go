@@ -142,8 +142,14 @@ func directGateways(profiles []OverrideProfile, groups []overrideGroup, opts Ove
 	}
 	var hosts []string
 	for _, profile := range profiles {
-		gateway, err := url.Parse(profile.Gateway)
-		if err != nil {
+		// Existing profiles can contain just host[:port]. url.Parse would
+		// otherwise read the hostname as a path or a scheme and omit DIRECT.
+		raw := strings.TrimSpace(profile.Gateway)
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		gateway, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(gateway.Scheme, "https") || gateway.User != nil {
 			continue
 		}
 		host := normalize(gateway.Hostname())
