@@ -25,7 +25,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
 	"nelan/internal/store"
@@ -33,6 +32,7 @@ import (
 	"nelan/internal/ui"
 	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
+	"nelan/internal/vpn"
 )
 
 type memSecrets struct {
@@ -1902,9 +1902,19 @@ func TestOverridePageAndRouteTester(t *testing.T) {
 	// Switch to Override page via Ctrl+3
 	tt.Key(ui.Cmd, ui.Key3)
 	tt.Frame()
-	if !tt.HasText("覆写") || !tt.HasText("YAML 覆写") || !tt.HasText("2 域名 · 1 CIDR") {
+	if !tt.HasText("覆写") || !tt.HasText("JS 脚本") || !tt.HasText("YAML 覆写") || !tt.HasText("2 域名 · 1 CIDR") {
 		t.Fatalf("覆写页面初始渲染不正确：%v", tt.Texts())
 	}
+	if !tt.HasText("function main(config) {") {
+		t.Fatalf("覆写页面应默认显示 JS 脚本：%v", tt.Texts())
+	}
+
+	// Switch to YAML tab for YAML-specific checks.
+	if err := tt.Click("YAML 覆写"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
 	if !tt.HasText("'IP-CIDR,10.30.0.0/24,nelan,no-resolve'") {
 		t.Fatalf("YAML 默认应包含 no-resolve CIDR 规则：%v", tt.Texts())
 	}
@@ -3004,12 +3014,12 @@ func TestNonClickableCardsHaveNoHover(t *testing.T) {
 			t.Fatalf("未找到卡片 %q", label)
 		}
 		for _, forbidden := range []string{"在线运行", "待机", "运行状态", "正在连接"} {
-		if tt.HasText(forbidden) {
-			t.Fatalf("Hero 卡片不应渲染 %q：%v", forbidden, tt.Texts())
+			if tt.HasText(forbidden) {
+				t.Fatalf("Hero 卡片不应渲染 %q：%v", forbidden, tt.Texts())
+			}
 		}
-	}
 
-	restImg := tt.Image()
+		restImg := tt.Image()
 
 		// Hover on the card's top-padding area away from any child buttons or switches.
 		hoverPt := ui.Point{X: rect.X + rect.W/2, Y: rect.Y + 4}
@@ -3202,7 +3212,7 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 1. YAML mode: no guide comments, labels, aligned 36px controls, and generous code preview.
+	// 1. JS mode (default): no guide comments, labels, aligned 36px controls, and generous code preview.
 	removedGuides := []string{
 		"粘贴到 Clash Verge Rev",
 		"在 Clash Verge Rev / Mihomo Party 中新建 JS 覆写脚本",
@@ -3219,7 +3229,7 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 			t.Fatalf("%s 模式不应显示 \"Clash Verge\" 字样：%v", mode, tt.Texts())
 		}
 	}
-	assertNoGuideText("YAML")
+	assertNoGuideText("JS")
 	for _, wantText := range []string{"接入点范围", "代理节点名称", "规则筛选", "输出格式"} {
 		if !tt.HasText(wantText) {
 			t.Fatalf("覆写控制卡片缺少标签 %q：%v", wantText, tt.Texts())
@@ -3257,17 +3267,17 @@ func TestOverridePageConfigCardAndLayout(t *testing.T) {
 	}
 
 	if info, found := tt.AccessByRole(ui.RoleTextField, "代理节点名称"); !found || info.Disabled {
-		t.Fatalf("YAML 模式下代理节点名称应可用：found=%v info=%+v", found, info)
+		t.Fatalf("JS 模式下代理节点名称应可用：found=%v info=%+v", found, info)
 	}
 
-	// 2. JS mode: no guide comments, proxy name stays enabled.
-	if err := tt.Click("JS 脚本"); err != nil {
+	// 2. YAML mode: no guide comments, proxy name stays enabled.
+	if err := tt.Click("YAML 覆写"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(240 * time.Millisecond)
-	assertNoGuideText("JS")
+	assertNoGuideText("YAML")
 	if info, found := tt.AccessByRole(ui.RoleTextField, "代理节点名称"); !found || info.Disabled {
-		t.Fatalf("JS 模式下代理节点名称应可用：found=%v info=%+v", found, info)
+		t.Fatalf("YAML 模式下代理节点名称应可用：found=%v info=%+v", found, info)
 	}
 
 	// 3. RuleSet mode: no guide comments, proxy name disabled with hint.

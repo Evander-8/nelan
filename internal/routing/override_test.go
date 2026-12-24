@@ -110,8 +110,10 @@ func TestGenerateOverrideJS_FormatAndIdempotencyBoilerplate(t *testing.T) {
 		`type: "socks5",`,
 		`server: "127.0.0.1",`,
 		"port: 7891,",
-		"udp: false,",
-		"(p) => p && p.name !== proxy.name",
+		"udp: false },",
+		"const proxies = [",
+		"const index = config.proxies.findIndex((p) => p && p.name === proxy.name);",
+		"for (const proxy of proxies) {",
 		"config.proxies.push(proxy);",
 		"// 学校VPN · 办公系统",
 		`"DOMAIN,oa.edu.example,CampusSocks",`,
@@ -119,8 +121,8 @@ func TestGenerateOverrideJS_FormatAndIdempotencyBoilerplate(t *testing.T) {
 		`"DOMAIN-SUFFIX,lib.edu.example,CampusSocks",`,
 		"// 学校VPN · 校园网",
 		`"IP-CIDR,10.20.0.0/16,CampusSocks",`,
-		"const ruleSet = new Set(nelanRules);",
-		"config.rules = nelanRules.concat(existingRules.filter((r) => !ruleSet.has(r)));",
+		"const ruleSet = new Set(rules);",
+		"config.rules = rules.concat(existingRules.filter((r) => !ruleSet.has(r)));",
 		"return config;",
 	}
 	for _, snippet := range requiredSnippets {
@@ -394,7 +396,7 @@ func TestGenerateOverride_EmptyAndInvalidInputs(t *testing.T) {
 				t.Fatalf("unexpected empty YAML:\n%s", res.Content)
 			}
 		case OverrideJS:
-			if !strings.Contains(res.Content, "const nelanRules = [];") || !strings.Contains(res.Content, "function main(config)") {
+			if !strings.Contains(res.Content, "const rules = [];") || !strings.Contains(res.Content, "function main(config)") {
 				t.Fatalf("unexpected empty JS:\n%s", res.Content)
 			}
 		case OverrideRuleSet:
@@ -402,6 +404,246 @@ func TestGenerateOverride_EmptyAndInvalidInputs(t *testing.T) {
 				t.Fatalf("unexpected empty ruleset:\n%s", res.Content)
 			}
 		}
+	}
+}
+
+func TestGenerateOverride_DedicatedSOCKS5PortsHybrid(t *testing.T) {
+	profiles := []OverrideProfile{
+		{
+			ID:           "p1",
+			Name:         "公司,内网",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    1081,
+			Resources: []Resource{
+				{AppID: "a", AppName: "App A", Domain: "a.corp.example", Protocol: "tcp"},
+			},
+		},
+		{
+			ID:     "p2",
+			Name:   "学校",
+			Online: true,
+			Resources: []Resource{
+				{AppID: "b", AppName: "App B", Domain: "b.edu.example", Protocol: "tcp"},
+			},
+		},
+		{
+			ID:           "p3",
+			Name:         "研发",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    2083,
+			Resources: []Resource{
+				{AppID: "c", AppName: "App C", Domain: "c.dev.example", Protocol: "tcp"},
+			},
+		},
+	}
+
+	yamlRes := GenerateOverride(profiles, OverrideOptions{Format: OverrideYAML})
+	yamlSnippets := []string{
+		"  - name: \"nelan\"\n",
+		"    port: 1080\n",
+		"  - name: \"nelan-公司-内网\"\n",
+		"    port: 1081\n",
+		"  - name: \"nelan-研发\"\n",
+		"    port: 2083\n",
+		"'DOMAIN,a.corp.example,nelan-公司-内网'",
+		"'DOMAIN,b.edu.example,nelan'",
+		"'DOMAIN,c.dev.example,nelan-研发'",
+	}
+	for _, want := range yamlSnippets {
+		if !strings.Contains(yamlRes.Content, want) {
+			t.Fatalf("YAML output missing %q:\n%s", want, yamlRes.Content)
+		}
+	}
+	if got := strings.Count(yamlRes.Content, "  - name: "); got != 3 {
+		t.Fatalf("YAML proxy count = %d, want 3:\n%s", got, yamlRes.Content)
+	}
+
+	jsRes := GenerateOverride(profiles, OverrideOptions{Format: OverrideJS})
+	jsSnippets := []string{
+		`name: "nelan",`,
+		"port: 1080,",
+		`name: "nelan-公司-内网",`,
+		"port: 1081,",
+		`name: "nelan-研发",`,
+		"port: 2083,",
+		`"DOMAIN,a.corp.example,nelan-公司-内网",`,
+		`"DOMAIN,b.edu.example,nelan",`,
+		`"DOMAIN,c.dev.example,nelan-研发",`,
+	}
+	for _, want := range jsSnippets {
+		if !strings.Contains(jsRes.Content, want) {
+			t.Fatalf("JS output missing %q:\n%s", want, jsRes.Content)
+		}
+	}
+}
+
+func TestGenerateOverride_AllDedicatedOmitsUnifiedProxy(t *testing.T) {
+	profiles := []OverrideProfile{
+		{
+			ID:           "p1",
+			Name:         "One",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    1081,
+			Resources:    []Resource{{AppID: "a", AppName: "A", Domain: "one.corp.example"}},
+		},
+		{
+			ID:           "p2",
+			Name:         "Two",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    2082,
+			Resources:    []Resource{{AppID: "b", AppName: "B", Domain: "two.corp.example"}},
+		},
+	}
+
+	yamlRes := GenerateOverride(profiles, OverrideOptions{Format: OverrideYAML})
+	if strings.Contains(yamlRes.Content, "  - name: \"nelan\"\n") || strings.Contains(yamlRes.Content, "port: 1080") {
+		t.Fatalf("all-dedicated YAML must omit unified proxy:\n%s", yamlRes.Content)
+	}
+	for _, want := range []string{
+		"  - name: \"nelan-One\"\n",
+		"    port: 1081\n",
+		"  - name: \"nelan-Two\"\n",
+		"    port: 2082\n",
+		"'DOMAIN,one.corp.example,nelan-One'",
+		"'DOMAIN,two.corp.example,nelan-Two'",
+	} {
+		if !strings.Contains(yamlRes.Content, want) {
+			t.Fatalf("YAML output missing %q:\n%s", want, yamlRes.Content)
+		}
+	}
+
+	jsRes := GenerateOverride(profiles, OverrideOptions{Format: OverrideJS})
+	if strings.Contains(jsRes.Content, `name: "nelan",`) || strings.Contains(jsRes.Content, "port: 1080,") {
+		t.Fatalf("all-dedicated JS must omit unified proxy:\n%s", jsRes.Content)
+	}
+	for _, want := range []string{
+		`name: "nelan-One",`,
+		"port: 1081,",
+		`name: "nelan-Two",`,
+		"port: 2082,",
+		`"DOMAIN,one.corp.example,nelan-One",`,
+		`"DOMAIN,two.corp.example,nelan-Two",`,
+	} {
+		if !strings.Contains(jsRes.Content, want) {
+			t.Fatalf("JS output missing %q:\n%s", want, jsRes.Content)
+		}
+	}
+}
+
+func TestGenerateOverride_DedicatedScopeFiltersAndFallbacks(t *testing.T) {
+	profiles := []OverrideProfile{
+		{
+			ID:           "p1",
+			Name:         "One",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    1081,
+			Resources:    []Resource{{AppID: "a", AppName: "A", Domain: "one.corp.example"}},
+		},
+		{
+			ID:           "p2",
+			Name:         "Two",
+			Online:       false,
+			SOCKSEnabled: true,
+			SOCKSPort:    2082,
+			Resources:    []Resource{{AppID: "b", AppName: "B", Domain: "two.corp.example"}},
+		},
+	}
+
+	scoped := GenerateOverride(profiles, OverrideOptions{Format: OverrideYAML, ProfileID: "p1"})
+	if strings.Contains(scoped.Content, "name: \"nelan\"\n") || strings.Contains(scoped.Content, "name: \"nelan-Two\"") {
+		t.Fatalf("scoped dedicated profile must only emit its own proxy:\n%s", scoped.Content)
+	}
+	if !strings.Contains(scoped.Content, "'DOMAIN,one.corp.example,nelan-One'") {
+		t.Fatalf("scoped rule missing dedicated target:\n%s", scoped.Content)
+	}
+
+	onlineOnly := GenerateOverride(profiles, OverrideOptions{Format: OverrideYAML, OnlyOnline: true})
+	if !strings.Contains(onlineOnly.Content, "name: \"nelan-One\"") {
+		t.Fatalf("online dedicated profile should be included:\n%s", onlineOnly.Content)
+	}
+	if strings.Contains(onlineOnly.Content, "nelan-Two") || strings.Contains(onlineOnly.Content, "two.corp.example") {
+		t.Fatalf("offline dedicated profile should be filtered:\n%s", onlineOnly.Content)
+	}
+	if strings.Contains(onlineOnly.Content, "name: \"nelan\"\n") || strings.Contains(onlineOnly.Content, "port: 1080") {
+		t.Fatalf("only a dedicated profile remains online; unified proxy should be omitted:\n%s", onlineOnly.Content)
+	}
+
+	invalidPort := GenerateOverride([]OverrideProfile{{
+		ID:           "p1",
+		Name:         "One",
+		Online:       true,
+		SOCKSEnabled: true,
+		SOCKSPort:    0,
+		Resources:    []Resource{{AppID: "a", AppName: "A", Domain: "one.corp.example"}},
+	}}, OverrideOptions{Format: OverrideYAML})
+	if strings.Contains(invalidPort.Content, "name: \"nelan-One\"") {
+		t.Fatalf("invalid dedicated port must fall back to unified:\n%s", invalidPort.Content)
+	}
+	if !strings.Contains(invalidPort.Content, "'DOMAIN,one.corp.example,nelan'") {
+		t.Fatalf("fallback rule should target unified proxy:\n%s", invalidPort.Content)
+	}
+}
+
+func TestGenerateOverride_DedicatedNameCollisions(t *testing.T) {
+	profiles := []OverrideProfile{
+		{
+			ID:           "p1",
+			Name:         "A,B",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    1081,
+			Resources:    []Resource{{AppID: "a", AppName: "A", Domain: "one.corp.example"}},
+		},
+		{
+			ID:           "p2",
+			Name:         "A-B",
+			Online:       true,
+			SOCKSEnabled: true,
+			SOCKSPort:    1082,
+			Resources:    []Resource{{AppID: "b", AppName: "B", Domain: "two.corp.example"}},
+		},
+	}
+	res := GenerateOverride(profiles, OverrideOptions{Format: OverrideYAML})
+	for _, want := range []string{
+		"  - name: \"nelan-A-B\"\n",
+		"  - name: \"nelan-A-B-2\"\n",
+		"'DOMAIN,one.corp.example,nelan-A-B'",
+		"'DOMAIN,two.corp.example,nelan-A-B-2'",
+	} {
+		if !strings.Contains(res.Content, want) {
+			t.Fatalf("collision test missing %q:\n%s", want, res.Content)
+		}
+	}
+	if strings.Contains(res.Content, "nelan-A,B") {
+		t.Fatalf("dedicated proxy name must not contain commas:\n%s", res.Content)
+	}
+}
+
+func TestGenerateOverride_RuleSetUnaffectedByDedicatedPorts(t *testing.T) {
+	profiles := []OverrideProfile{{
+		ID:           "p1",
+		Name:         "One",
+		Online:       true,
+		SOCKSEnabled: true,
+		SOCKSPort:    1081,
+		Resources: []Resource{
+			{AppID: "a", AppName: "A", Domain: "one.corp.example"},
+			{AppID: "a", AppName: "A", Domain: "*.one.corp.example"},
+		},
+	}}
+	res := GenerateOverride(profiles, OverrideOptions{Format: OverrideRuleSet, ProxyName: "nelan"})
+	for _, forbidden := range []string{"nelan-One", "1081", "1080", "port:"} {
+		if strings.Contains(res.Content, forbidden) {
+			t.Fatalf("ruleset must not contain proxy target or port %q:\n%s", forbidden, res.Content)
+		}
+	}
+	if res.TotalRules != 2 || !strings.Contains(res.Content, "  - 'DOMAIN,one.corp.example'") || !strings.Contains(res.Content, "  - 'DOMAIN-SUFFIX,one.corp.example'") {
+		t.Fatalf("unexpected ruleset output:\n%s", res.Content)
 	}
 }
 

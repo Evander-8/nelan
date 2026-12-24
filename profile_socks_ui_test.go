@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/ui"
+	"nelan/internal/vpn"
 )
 
 func TestProfileModalDedicatedSOCKSDefaultsOffAndPersists(t *testing.T) {
@@ -103,6 +108,105 @@ func TestProfileModalDedicatedSOCKSDefaultsOffAndPersists(t *testing.T) {
 	}
 	if !tt.HasText("独立 SOCKS5") {
 		t.Fatalf("接入点卡片应显示独立 SOCKS5 标记：%v", tt.Texts())
+	}
+	assertCleanUI(t, tt)
+}
+
+func TestOverridePageUsesDedicatedSOCKS5Ports(t *testing.T) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), newMemSecrets(), func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+		if strings.Contains(settings.Gateway, "office.example.com") {
+			return &fakeSession{resources: []routing.Resource{
+				{AppID: "office", AppName: "办公", Domain: "office.corp.example", Protocol: "tcp"},
+			}}, nil
+		}
+		return &fakeSession{resources: []routing.Resource{
+			{AppID: "dev", AppName: "研发", Domain: "dev.corp.example", Protocol: "tcp"},
+		}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	unifiedPort := reserveFreeLoopbackPort(t)
+	dedicatedPort := reserveFreeLoopbackPort(t)
+	for dedicatedPort == unifiedPort {
+		dedicatedPort = reserveFreeLoopbackPort(t)
+	}
+	if err := service.UpdateSettings(store.Settings{
+		ListenAddress:              "127.0.0.1",
+		SOCKSPort:                  unifiedPort,
+		SOCKSEnabled:               store.BoolPtr(true),
+		HealthCheckIntervalSeconds: 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SaveProfileWithPassword(store.Profile{
+		ID:           "p-office",
+		Name:         "办公",
+		Gateway:      "office.example.com",
+		Method:       "auth/psw",
+		Username:     "alice",
+		Remember:     true,
+		SOCKSEnabled: true,
+		SOCKSPort:    dedicatedPort,
+	}, "pw1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SaveProfileWithPassword(store.Profile{
+		ID:       "p-dev",
+		Name:     "研发",
+		Gateway:  "dev.example.com",
+		Method:   "auth/psw",
+		Username: "bob",
+		Remember: true,
+	}, "pw2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Connect("p-office", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Connect("p-dev", ""); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := service.State()
+		if len(st.Profiles) == 2 && st.Profiles[0].Status == app.Online && st.Profiles[1].Status == app.Online {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st := service.State(); len(st.Profiles) != 2 || st.Profiles[0].Status != app.Online || st.Profiles[1].Status != app.Online {
+		t.Fatalf("接入点未上线：%+v", st.Profiles)
+	}
+
+	tt := ui.NewTester(workspace.View(service, "127.0.0.1:"+strconv.Itoa(unifiedPort), workspace.NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	if err := tt.Click("覆写"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("function main(config) {") {
+		t.Fatalf("覆写页应默认选中 JS 脚本：%v", tt.Texts())
+	}
+	if err := tt.Click("YAML 覆写"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+
+	for _, want := range []string{
+		`  - name: "nelan"`,
+		`  - name: "nelan-办公"`,
+		`    port: ` + strconv.Itoa(unifiedPort),
+		`    port: ` + strconv.Itoa(dedicatedPort),
+		`  - 'DOMAIN,office.corp.example,nelan-办公'`,
+		`  - 'DOMAIN,dev.corp.example,nelan'`,
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("覆写预览缺少 %q：%v", want, tt.Texts())
+		}
 	}
 	assertCleanUI(t, tt)
 }

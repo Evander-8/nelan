@@ -18,8 +18,8 @@ import (
 )
 
 var overrideFormatTabs = []kit.TabItem{
-	{ID: string(routing.OverrideYAML), Label: "YAML 覆写"},
 	{ID: string(routing.OverrideJS), Label: "JS 脚本"},
+	{ID: string(routing.OverrideYAML), Label: "YAML 覆写"},
 	{ID: string(routing.OverrideRuleSet), Label: "规则集"},
 }
 
@@ -124,19 +124,32 @@ func (w *workspace) renderOverridePage() {
 			}
 		}
 
+		settings := store.NormalizeSettings(w.service.Settings())
+		storeProfiles := make([]store.Profile, len(st.Profiles))
+		for i := range st.Profiles {
+			storeProfiles[i] = st.Profiles[i].Profile
+		}
+		resolvedSocks := app.ResolveProfileSOCKSPorts(storeProfiles, settings.SOCKSPort)
+
 		profiles := make([]routing.OverrideProfile, 0, len(st.Profiles))
-		for _, p := range st.Profiles {
+		for i, p := range st.Profiles {
+			socksPort := 0
+			if i < len(resolvedSocks) {
+				socksPort = resolvedSocks[i].Port
+			}
 			profiles = append(profiles, routing.OverrideProfile{
-				ID:        p.ID,
-				Name:      p.Name,
-				Online:    p.Status == app.Online,
-				Resources: p.Resources,
-				Disabled:  p.Disabled,
+				ID:           p.ID,
+				Name:         p.Name,
+				Online:       p.Status == app.Online,
+				Resources:    p.Resources,
+				Disabled:     p.Disabled,
+				SOCKSEnabled: p.SOCKSEnabled,
+				SOCKSPort:    socksPort,
 			})
 		}
 
-		listenHost := "127.0.0.1"
-		listenPort := 1080
+		listenHost := settings.ListenAddress
+		listenPort := settings.SOCKSPort
 		if addr := w.socksAddr.Get(); addr != "" {
 			if h, pStr, err := net.SplitHostPort(addr); err == nil {
 				if h != "" {
@@ -145,14 +158,6 @@ func (w *workspace) renderOverridePage() {
 				if pNum, err := strconv.Atoi(pStr); err == nil && pNum > 0 {
 					listenPort = pNum
 				}
-			}
-		} else {
-			settings := w.service.Settings()
-			if settings.ListenAddress != "" {
-				listenHost = settings.ListenAddress
-			}
-			if settings.SOCKSPort > 0 {
-				listenPort = settings.SOCKSPort
 			}
 		}
 
@@ -558,8 +563,8 @@ func (w *workspace) renderOverridePage() {
 							}
 							pillText := fmt.Sprintf("%s → %s ×", choice.Target.Address(), profileName)
 							ui.ButtonBase().
-								Label("移除路由归属 "+choice.Target.Address()).
-								Key("choice-pill-"+choice.Target.Address()).
+								Label("移除路由归属 " + choice.Target.Address()).
+								Key("choice-pill-" + choice.Target.Address()).
 								BaseStyle(choicePillStyle).
 								OnClick(func() {
 									w.run(func() error {
@@ -672,7 +677,7 @@ func overrideFormatSubtitle(format string) string {
 	case routing.OverrideRuleSet:
 		return "Mihomo Rule-Provider payload"
 	default:
-		return "Mihomo 合并覆写"
+		return "Mihomo 覆写片段（含完整 proxies / rules）"
 	}
 }
 

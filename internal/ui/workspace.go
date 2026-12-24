@@ -404,7 +404,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			logsLevel:      ui.NewSignal(""),
 			logsSearch:     ui.NewSignal(""),
 
-			overrideFormat:      ui.NewSignal(string(routing.OverrideYAML)),
+			overrideFormat:      ui.NewSignal(string(routing.OverrideJS)),
 			overrideScopeLabel:  ui.NewSignal(overrideScopeAllLabel),
 			overrideProxyName:   ui.NewSignal("nelan"),
 			overrideNoResolve:   ui.NewSignal(true),

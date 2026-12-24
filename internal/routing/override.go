@@ -23,11 +23,13 @@ const (
 
 // OverrideProfile describes an access profile and its resources for override generation.
 type OverrideProfile struct {
-	ID        string
-	Name      string
-	Online    bool
-	Resources []Resource
-	Disabled  map[string]bool
+	ID           string
+	Name         string
+	Online       bool
+	Resources    []Resource
+	Disabled     map[string]bool
+	SOCKSEnabled bool // prefer the profile's dedicated SOCKS5 listener
+	SOCKSPort    int  // resolved dedicated port; invalid falls back to unified
 }
 
 // OverrideOptions controls filtering, proxy target, and formatting of GenerateOverride.
@@ -73,8 +75,16 @@ type overrideRuleKey struct {
 }
 
 type overrideGroup struct {
-	label string
-	rules []overrideRule
+	label      string
+	rules      []overrideRule
+	profileIdx int
+	target     string
+}
+
+type overrideProxy struct {
+	name string
+	host string
+	port int
 }
 
 // GenerateOverride builds a deterministic Mihomo override configuration
@@ -97,14 +107,15 @@ func GenerateOverride(profiles []OverrideProfile, opts OverrideOptions) Override
 		}
 	}
 	res.TotalRules = res.DomainCount + res.SuffixCount + res.CIDRCount
+	proxies := assignOverrideTargets(groups, profiles, opts)
 
 	switch opts.Format {
 	case OverrideJS:
-		res.Content = renderOverrideJS(groups, opts, res.TotalRules)
+		res.Content = renderOverrideJS(groups, proxies, opts, res.TotalRules)
 	case OverrideRuleSet:
 		res.Content = renderOverrideRuleSet(groups, opts, res.TotalRules)
 	default:
-		res.Content = renderOverrideYAML(groups, opts, res.TotalRules)
+		res.Content = renderOverrideYAML(groups, proxies, opts, res.TotalRules)
 	}
 	return res
 }
@@ -115,7 +126,7 @@ func normalizeOverrideOptions(opts OverrideOptions) OverrideOptions {
 	default:
 		opts.Format = OverrideYAML
 	}
-	opts.ProxyName = sanitizeSingleLine(opts.ProxyName)
+	opts.ProxyName = sanitizeProxyNameComponent(opts.ProxyName)
 	if opts.ProxyName == "" {
 		opts.ProxyName = "nelan"
 	}
@@ -164,7 +175,7 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 			gk := groupKey{profileIdx: pIdx, appKey: appID}
 			grp, exists := groupMap[gk]
 			if !exists {
-				grp = &overrideGroup{label: profileLabel + " · " + appLabel}
+				grp = &overrideGroup{label: profileLabel + " · " + appLabel, profileIdx: pIdx}
 				groupMap[gk] = grp
 				groupOrder = append(groupOrder, gk)
 			}
@@ -190,12 +201,106 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 		}
 		if len(filtered) > 0 {
 			result = append(result, overrideGroup{
-				label: grp.label,
-				rules: filtered,
+				label:      grp.label,
+				rules:      filtered,
+				profileIdx: grp.profileIdx,
 			})
 		}
 	}
 	return result
+}
+
+// assignOverrideTargets picks a proxy target for every rule group. Profiles with
+// a valid dedicated SOCKS5 listener get their own proxy node; the rest share the
+// unified node. The unified node is omitted when every included rule group uses
+// a dedicated port.
+func assignOverrideTargets(groups []overrideGroup, profiles []OverrideProfile, opts OverrideOptions) []overrideProxy {
+	usedNames := map[string]struct{}{opts.ProxyName: {}}
+	dedicated := make(map[int]overrideProxy)
+	dedicatedOrder := make([]int, 0)
+	unifiedUsed := false
+
+	for i := range groups {
+		g := &groups[i]
+		var profile OverrideProfile
+		if g.profileIdx >= 0 && g.profileIdx < len(profiles) {
+			profile = profiles[g.profileIdx]
+		}
+		if profile.SOCKSEnabled && profile.SOCKSPort >= 1 && profile.SOCKSPort <= 65535 && profile.SOCKSPort != opts.ListenPort {
+			proxy, ok := dedicated[g.profileIdx]
+			if !ok {
+				proxy = overrideProxy{
+					name: dedicatedOverrideProxyName(opts.ProxyName, profile, g.profileIdx, usedNames),
+					host: opts.ListenHost,
+					port: profile.SOCKSPort,
+				}
+				dedicated[g.profileIdx] = proxy
+				dedicatedOrder = append(dedicatedOrder, g.profileIdx)
+			}
+			g.target = proxy.name
+			continue
+		}
+		g.target = opts.ProxyName
+		unifiedUsed = true
+	}
+
+	// Keep the historical unified proxy when there are no rules yet.
+	if len(groups) == 0 {
+		unifiedUsed = true
+	}
+
+	proxies := make([]overrideProxy, 0, len(dedicatedOrder)+1)
+	if unifiedUsed {
+		proxies = append(proxies, overrideProxy{
+			name: opts.ProxyName,
+			host: opts.ListenHost,
+			port: opts.ListenPort,
+		})
+	}
+	for _, idx := range dedicatedOrder {
+		proxies = append(proxies, dedicated[idx])
+	}
+	return proxies
+}
+
+func dedicatedOverrideProxyName(base string, profile OverrideProfile, index int, used map[string]struct{}) string {
+	label := sanitizeProxyNameComponent(profile.Name)
+	if label == "" {
+		label = sanitizeProxyNameComponent(profile.ID)
+	}
+	if label == "" {
+		label = fmt.Sprintf("接入点%d", index+1)
+	}
+
+	candidate := base + "-" + label
+	if _, exists := used[candidate]; !exists {
+		used[candidate] = struct{}{}
+		return candidate
+	}
+	for n := 2; ; n++ {
+		candidate = base + "-" + label + "-" + strconv.Itoa(n)
+		if _, exists := used[candidate]; !exists {
+			used[candidate] = struct{}{}
+			return candidate
+		}
+	}
+}
+
+func sanitizeProxyNameComponent(s string) string {
+	s = sanitizeSingleLine(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == ',' || r == '，' {
+			b.WriteRune('-')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func extractResourceRules(r Resource) []overrideRule {
@@ -385,21 +490,24 @@ func formatClashRule(r overrideRule, proxyName string, noResolve, withProxy bool
 	return b.String()
 }
 
-func renderOverrideYAML(groups []overrideGroup, opts OverrideOptions, totalRules int) string {
+func renderOverrideYAML(groups []overrideGroup, proxies []overrideProxy, opts OverrideOptions, totalRules int) string {
 	var b strings.Builder
 	b.WriteString("# nelan 自动生成的 Mihomo / Clash 覆写配置\n")
+	b.WriteString("# 提示：本配置包含完整 proxies / rules；可作为独立配置使用，若合并覆写会整体覆盖同名列表字段，请改用 JS 脚本。\n")
 	b.WriteString("proxies:\n")
-	b.WriteString("  - name: ")
-	b.WriteString(quoteDoubleEscaped(opts.ProxyName))
-	b.WriteByte('\n')
-	b.WriteString("    type: socks5\n")
-	b.WriteString("    server: ")
-	b.WriteString(yamlHostScalar(opts.ListenHost))
-	b.WriteByte('\n')
-	b.WriteString("    port: ")
-	b.WriteString(strconv.Itoa(opts.ListenPort))
-	b.WriteByte('\n')
-	b.WriteString("    udp: false\n")
+	for _, proxy := range proxies {
+		b.WriteString("  - name: ")
+		b.WriteString(quoteDoubleEscaped(proxy.name))
+		b.WriteByte('\n')
+		b.WriteString("    type: socks5\n")
+		b.WriteString("    server: ")
+		b.WriteString(yamlHostScalar(proxy.host))
+		b.WriteByte('\n')
+		b.WriteString("    port: ")
+		b.WriteString(strconv.Itoa(proxy.port))
+		b.WriteByte('\n')
+		b.WriteString("    udp: false\n")
+	}
 
 	if totalRules == 0 {
 		b.WriteString("rules: []\n")
@@ -415,7 +523,7 @@ func renderOverrideYAML(groups []overrideGroup, opts OverrideOptions, totalRules
 			b.WriteByte('\n')
 		}
 		for _, r := range g.rules {
-			ruleLine := formatClashRule(r, opts.ProxyName, opts.NoResolve, true)
+			ruleLine := formatClashRule(r, g.target, opts.NoResolve, true)
 			b.WriteString("  - ")
 			b.WriteString(yamlSingleOrDoubleQuote(ruleLine))
 			b.WriteByte('\n')
@@ -450,34 +558,34 @@ func renderOverrideRuleSet(groups []overrideGroup, opts OverrideOptions, totalRu
 	return b.String()
 }
 
-func renderOverrideJS(groups []overrideGroup, opts OverrideOptions, totalRules int) string {
+func renderOverrideJS(groups []overrideGroup, proxies []overrideProxy, opts OverrideOptions, totalRules int) string {
 	var b strings.Builder
 	b.WriteString("// nelan 自动生成的 Mihomo 覆写脚本\n")
 	b.WriteString("function main(config) {\n")
 	b.WriteString("  config = config || {};\n")
-	b.WriteString("  const proxy = {\n")
-	b.WriteString("    name: ")
-	b.WriteString(quoteDoubleEscaped(opts.ProxyName))
-	b.WriteString(",\n")
-	b.WriteString("    type: \"socks5\",\n")
-	b.WriteString("    server: ")
-	b.WriteString(quoteDoubleEscaped(opts.ListenHost))
-	b.WriteString(",\n")
-	b.WriteString("    port: ")
-	b.WriteString(strconv.Itoa(opts.ListenPort))
-	b.WriteString(",\n")
-	b.WriteString("    udp: false,\n")
-	b.WriteString("  };\n")
-	b.WriteString("  config.proxies = (Array.isArray(config.proxies) ? config.proxies : []).filter(\n")
-	b.WriteString("    (p) => p && p.name !== proxy.name\n")
-	b.WriteString("  );\n")
-	b.WriteString("  config.proxies.push(proxy);\n\n")
+	b.WriteString("  const proxies = [\n")
+	for _, proxy := range proxies {
+		b.WriteString("    { name: ")
+		b.WriteString(quoteDoubleEscaped(proxy.name))
+		b.WriteString(", type: \"socks5\", server: ")
+		b.WriteString(quoteDoubleEscaped(proxy.host))
+		b.WriteString(", port: ")
+		b.WriteString(strconv.Itoa(proxy.port))
+		b.WriteString(", udp: false },\n")
+	}
+	b.WriteString("  ];\n")
+	b.WriteString("  config.proxies = Array.isArray(config.proxies) ? config.proxies : [];\n")
+	b.WriteString("  for (const proxy of proxies) {\n")
+	b.WriteString("    const index = config.proxies.findIndex((p) => p && p.name === proxy.name);\n")
+	b.WriteString("    if (index >= 0) config.proxies[index] = proxy;\n")
+	b.WriteString("    else config.proxies.push(proxy);\n")
+	b.WriteString("  }\n\n")
 
 	if totalRules == 0 {
 		b.WriteString("  // 当前暂无可用内网规则，请先连接接入点并启用应用\n")
-		b.WriteString("  const nelanRules = [];\n\n")
+		b.WriteString("  const rules = [];\n\n")
 	} else {
-		b.WriteString("  const nelanRules = [\n")
+		b.WriteString("  const rules = [\n")
 		for _, g := range groups {
 			if opts.IncludeComments {
 				b.WriteString("    // ")
@@ -485,7 +593,7 @@ func renderOverrideJS(groups []overrideGroup, opts OverrideOptions, totalRules i
 				b.WriteByte('\n')
 			}
 			for _, r := range g.rules {
-				ruleLine := formatClashRule(r, opts.ProxyName, opts.NoResolve, true)
+				ruleLine := formatClashRule(r, g.target, opts.NoResolve, true)
 				b.WriteString("    ")
 				b.WriteString(quoteDoubleEscaped(ruleLine))
 				b.WriteString(",\n")
@@ -495,8 +603,8 @@ func renderOverrideJS(groups []overrideGroup, opts OverrideOptions, totalRules i
 	}
 
 	b.WriteString("  const existingRules = Array.isArray(config.rules) ? config.rules : [];\n")
-	b.WriteString("  const ruleSet = new Set(nelanRules);\n")
-	b.WriteString("  config.rules = nelanRules.concat(existingRules.filter((r) => !ruleSet.has(r)));\n")
+	b.WriteString("  const ruleSet = new Set(rules);\n")
+	b.WriteString("  config.rules = rules.concat(existingRules.filter((r) => !ruleSet.has(r)));\n")
 	b.WriteString("  return config;\n")
 	b.WriteString("}\n")
 	return b.String()
