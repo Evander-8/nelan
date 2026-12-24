@@ -585,7 +585,7 @@ func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (
 		if errors.Is(err, ErrSessionExpired) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("接入点无法连接目标 %s", target.Address())
+		return nil, fmt.Errorf("接入点无法连接目标 %s：%s", target.Address(), sanitizeDetail(err.Error(), 200))
 	}
 	return conn, nil
 }
