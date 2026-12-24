@@ -1,12 +1,45 @@
 package store_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"nelan/internal/store"
 )
+
+func TestProfileIDsCannotAliasOrLoseStoredCredentials(t *testing.T) {
+	for name, id := range map[string]string{
+		"missing": "", "blank": "  \t", "duplicate": "office",
+		"nul": "a\x00b", "oversized": strings.Repeat("x", 256-len(".password")+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := store.Config{Version: 1, Profiles: []store.Profile{
+				{ID: "office", Name: "Campus", Gateway: "https://a.example.test"},
+				{ID: id, Name: "Campus", Gateway: "https://b.example.test"},
+			}}
+			data, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Load(path); err == nil {
+				t.Error("Load accepted an invalid profile ID")
+			}
+			if err := store.Save(path, cfg); err == nil {
+				t.Error("Save accepted an invalid profile ID")
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
+				t.Fatal("invalid profile IDs must not cause the original file to be rewritten")
+			}
+		})
+	}
+}
 
 func TestLoadMissingConfigReturnsDefaults(t *testing.T) {
 	cfg, err := store.Load(filepath.Join(t.TempDir(), "missing.json"))

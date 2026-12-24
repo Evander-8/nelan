@@ -451,7 +451,10 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		profile.HIDHostname = ""
 		profile.HIDRegister = false
 	}
-	if profile.ID == "" || profile.Name == "" {
+	if err := store.ValidateProfileID(profile.ID); err != nil {
+		return err
+	}
+	if profile.Name == "" {
 		return errors.New("请填写接入点名称")
 	}
 	gateway, _, err := vpn.ParseGateway(profile.Gateway)

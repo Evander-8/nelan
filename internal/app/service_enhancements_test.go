@@ -61,6 +61,25 @@ func (m *memorySecrets) Delete(key string) error {
 	return nil
 }
 
+func TestProfileRejectsUnusableIDBeforeAccessingSecrets(t *testing.T) {
+	secrets := newMemorySecrets()
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	secrets.fail = true
+	for _, id := range []string{" ", "a\x00b", strings.Repeat("x", 248)} {
+		profile := store.Profile{ID: id, Name: "Campus", Gateway: "vpn.example.test", Remember: true}
+		if err := service.SaveProfileWithCredentials(profile, "pw", "fc14116030915409", false); err == nil || !strings.Contains(err.Error(), "ID") {
+			t.Fatalf("bad ID should be rejected before touching the vault, got %v", err)
+		}
+	}
+	if len(service.State().Profiles) != 0 {
+		t.Fatal("invalid profile was published")
+	}
+}
+
 func TestSaveProfileWithPasswordAndHasSavedPassword(t *testing.T) {
 	secrets := newMemorySecrets()
 	var seenPassword string

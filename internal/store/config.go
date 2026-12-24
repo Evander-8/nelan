@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"nelan/internal/routing"
 )
@@ -113,6 +114,29 @@ type Config struct {
 	Settings Settings  `json:"settings,omitempty"`
 }
 
+// ValidateProfileID checks the key used for sessions, listeners and credentials.
+// MyGo secret keys are limited to 256 bytes, including the longest suffix.
+func ValidateProfileID(id string) error {
+	if strings.TrimSpace(id) == "" || strings.ContainsRune(id, 0) || !utf8.ValidString(id) || len(id) > 256-len(".password") {
+		return errors.New("接入点 ID 无效")
+	}
+	return nil
+}
+
+func validateProfileIDs(profiles []Profile) error {
+	seen := make(map[string]int, len(profiles))
+	for i, p := range profiles {
+		if err := ValidateProfileID(p.ID); err != nil {
+			return fmt.Errorf("配置中第 %d 个%w", i+1, err)
+		}
+		if previous, ok := seen[p.ID]; ok {
+			return fmt.Errorf("配置中第 %d 和第 %d 个接入点 ID 重复", previous+1, i+1)
+		}
+		seen[p.ID] = i
+	}
+	return nil
+}
+
 func Load(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -128,11 +152,17 @@ func Load(path string) (Config, error) {
 	if config.Version != 1 {
 		return Config{}, fmt.Errorf("不支持的配置版本 %d", config.Version)
 	}
+	if err := validateProfileIDs(config.Profiles); err != nil {
+		return Config{}, err
+	}
 	config.Settings = NormalizeSettings(config.Settings)
 	return config, nil
 }
 
 func Save(path string, config Config) error {
+	if err := validateProfileIDs(config.Profiles); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
