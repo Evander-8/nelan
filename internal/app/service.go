@@ -89,36 +89,37 @@ type connection struct {
 	passphrase       string
 	startup          bool
 	expiring         bool
-	rotated          bool                    // A refreshed SID may still need fresh tunnel setup if a node rejects it.
-	zones            map[string]*profileZone // of the last session; kept while it is renewed
+	rotated          bool      // A refreshed SID may still need fresh tunnel setup if a node rejects it.
+	scope            *dnsScope // retained while the session is renewed
 }
 
 type Service struct {
-	mu             sync.Mutex
-	path           string
-	config         store.Config
-	secrets        Secrets
-	connect        Connector
-	detectWithSPA  func(context.Context, string, string) (vpn.GatewayAuth, error)
-	changePassword PasswordChanger
-	notifier       func(NotifyEvent)
-	logs           *LogStore
-	changed        chan struct{}
-	subscribers    map[chan struct{}]struct{}
-	settingsWake   chan struct{}
-	connections    map[string]*connection
-	routes         *routing.Snapshot
-	internal       *internalNames
-	generation     uint64
-	conflict       *routing.Conflict
-	flows          map[*flow]struct{}
-	activeFlows    atomic.Int64
-	totalConns     atomic.Int64
-	rxBytes        atomic.Int64
-	txBytes        atomic.Int64
-	nextPrompt     uint64
-	workers        sync.WaitGroup
-	closed         bool
+	mu              sync.Mutex
+	path            string
+	config          store.Config
+	secrets         Secrets
+	connect         Connector
+	detectWithSPA   func(context.Context, string, string) (vpn.GatewayAuth, error)
+	changePassword  PasswordChanger
+	notifier        func(NotifyEvent)
+	logs            *LogStore
+	changed         chan struct{}
+	subscribers     map[chan struct{}]struct{}
+	settingsWake    chan struct{}
+	connections     map[string]*connection
+	routes          *routing.Snapshot
+	internal        *internalNames
+	generation      uint64
+	conflict        *routing.Conflict
+	conflictAnswers []resolvedProfile
+	flows           map[*flow]struct{}
+	activeFlows     atomic.Int64
+	totalConns      atomic.Int64
+	rxBytes         atomic.Int64
+	txBytes         atomic.Int64
+	nextPrompt      uint64
+	workers         sync.WaitGroup
+	closed          bool
 }
 
 func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
@@ -826,65 +827,22 @@ func (s *Service) rebuildLocked() {
 	if s.conflict != nil {
 		prevTarget := s.conflict.Target
 		var conflict *routing.Conflict
-		_, err := s.routes.Select(s.conflict.Target)
+		_, _, err := s.selectRouteLocked(routeRequest{target: s.conflict.Target, resolved: s.conflictAnswers})
 		if errors.As(err, &conflict) {
 			s.conflict = conflict
 		} else {
 			s.conflict = nil
+			s.conflictAnswers = nil
 			s.logs.Addf(LogInfo, "路由归属冲突已解决：%s", prevTarget.Address())
 		}
 	}
 	for flow := range s.flows {
-		if flow.pinned {
-			if !s.pinnedFlowValidLocked(flow) {
-				delete(s.flows, flow)
-				_ = flow.Conn.Close()
-			}
-			continue
-		}
-		if flow.profileBound {
-			if !s.profileBoundFlowValidLocked(flow) {
-				delete(s.flows, flow)
-				_ = flow.Conn.Close()
-			}
-			continue
-		}
-		id, err := s.routes.Select(flow.target)
-		if err != nil || id != flow.profileID {
+		id, actual, err := s.selectRouteLocked(flow.request)
+		if err != nil || id != flow.profileID || actual != flow.actual {
 			delete(s.flows, flow)
 			_ = flow.Conn.Close()
 		}
 	}
 	s.activeFlows.Store(int64(len(s.flows)))
 	s.signalLocked()
-}
-
-func (s *Service) profileBoundFlowValidLocked(flow *flow) bool {
-	index := s.profileIndex(flow.profileID)
-	if index < 0 {
-		return false
-	}
-	current := s.connections[flow.profileID]
-	if current == nil || current.status != Online || current.session == nil {
-		return false
-	}
-	_, disabled, matched := findMatchingResource(current.resources, s.config.Profiles[index].Disabled, flow.target)
-	return matched && !disabled
-}
-
-func (s *Service) pinnedFlowValidLocked(flow *flow) bool {
-	index := s.profileIndex(flow.profileID)
-	if index < 0 {
-		return false
-	}
-	profile := s.config.Profiles[index]
-	if !profile.SOCKSEnabled {
-		return false
-	}
-	current := s.connections[flow.profileID]
-	if current == nil || current.status != Online || current.session == nil {
-		return false
-	}
-	_, disabled, matched := findMatchingResource(current.resources, profile.Disabled, flow.target)
-	return matched && !disabled
 }

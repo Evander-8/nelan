@@ -17,12 +17,13 @@ import (
 type RouteVerdict string
 
 const (
-	RouteMatched   RouteVerdict = "matched"
-	RouteDisabled  RouteVerdict = "disabled"
-	RouteOffline   RouteVerdict = "offline"
-	RouteConflict  RouteVerdict = "conflict"
-	RouteUnmatched RouteVerdict = "unmatched"
-	RouteInvalid   RouteVerdict = "invalid"
+	RouteMatched      RouteVerdict = "matched"
+	RouteDisabled     RouteVerdict = "disabled"
+	RouteOffline      RouteVerdict = "offline"
+	RouteConflict     RouteVerdict = "conflict"
+	RouteUnmatched    RouteVerdict = "unmatched"
+	RouteInvalid      RouteVerdict = "invalid"
+	RouteLookupFailed RouteVerdict = "lookup-failed"
 )
 
 type RouteCandidate struct {
@@ -47,6 +48,9 @@ type RouteTestResult struct {
 	Message     string // crisp localized explanation of the effective routing action!
 	Candidates  []RouteCandidate
 	Target      routing.Target
+	ResolvedIP  string
+	CanResolve  bool
+	generation  uint64
 }
 
 // TestRoute evaluates how rawInput would be routed right now without mutating
@@ -64,20 +68,21 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.testRouteLocked(result, routeRequest{target: target})
+}
+
+func (s *Service) testRouteLocked(result RouteTestResult, request routeRequest) RouteTestResult {
+	result.generation = s.generation
 	if s.closed {
 		result.Verdict = RouteInvalid
 		result.Message = "客户端已关闭"
 		return result
 	}
-
-	routes := s.routes
-
-	var selectedID string
-	var selectErr error
-	if routes == nil {
-		selectErr = routing.ErrUnmatched
-	} else {
-		selectedID, selectErr = routes.Select(target)
+	target := request.target
+	selectedID, actual, selectErr := s.selectRouteLocked(request)
+	_, result.CanResolve = s.lookupKeyLocked(request, selectErr)
+	if actual != target {
+		result.ResolvedIP = actual.Host
 	}
 
 	profileNames := make(map[string]string, len(s.config.Profiles))
@@ -88,10 +93,11 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 		if current == nil || len(current.resources) == 0 {
 			continue
 		}
-		res, disabled, ok := findMatchingResource(current.resources, profile.Disabled, target)
-		if !ok {
+		match, err := s.matchLocked(request, profile)
+		if err != nil {
 			continue
 		}
+		res, disabled := match.resource, match.disabled
 		candidates = append(candidates, RouteCandidate{
 			ProfileID:   profile.ID,
 			ProfileName: profile.Name,
@@ -104,13 +110,7 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 	}
 	result.Candidates = candidates
 
-	var savedChoiceID string
-	for _, choice := range s.config.Choices {
-		if choice.Target == target {
-			savedChoiceID = choice.ProfileID
-			break
-		}
-	}
+	savedChoiceID := s.choiceLocked(target)
 
 	if selectErr == nil {
 		result.Verdict = RouteMatched
@@ -225,109 +225,56 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 	return result
 }
 
-// ResolveRoute continues an unmatched TestRoute result the way connections do:
-// it asks the resolving gateways for the internal addresses of the host and
-// tests those only against the same gateway's resources. It returns result
-// unchanged when that adds nothing, and may wait for the network.
-func (s *Service) ResolveRoute(ctx context.Context, result RouteTestResult) RouteTestResult {
-	if result.Verdict != RouteUnmatched {
-		return result
-	}
-	results, _ := s.lookupInternalByProfile(ctx, result.Target.Host, "")
-	var addresses []netip.Addr
-	for _, candidateResult := range results {
-		for _, address := range candidateResult.addresses {
-			ip := address.Unmap()
-			if !ip.Is4() || slices.Contains(addresses, ip) {
-				continue
-			}
-			addresses = append(addresses, ip)
-			literal := result.Target
-			literal.Host = ip.String()
-			resolved, ok := s.routeResultForProfile(candidateResult.profileID, literal)
-			if !ok {
-				continue
-			}
-			resolved.Input, resolved.Normalized = result.Input, result.Normalized
-			resolved.Message = fmt.Sprintf("内网解析为 %s，%s", ip, resolved.Message)
-			return resolved
-		}
-	}
-	if len(addresses) > 0 {
-		result.Message = fmt.Sprintf("内网解析为 %s，不在任何接入点的资源范围内；%s", formatAddresses(addresses), result.Message)
-	}
-	return result
-}
-
-func (s *Service) routeResultForProfile(profileID string, target routing.Target) (RouteTestResult, bool) {
+// RouteTestCurrent reports whether the test still describes the current routes.
+func (s *Service) RouteTestCurrent(result RouteTestResult) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	index := s.profileIndex(profileID)
-	if index < 0 || s.closed {
-		return RouteTestResult{}, false
+	return !s.closed && result.generation == s.generation
+}
+
+// ResolveRoute continues a local test using the same DNS scopes, IP resources
+// and ownership rules as a live dial. Diagnostics never publish a live conflict.
+func (s *Service) ResolveRoute(ctx context.Context, result RouteTestResult) RouteTestResult {
+	if !result.CanResolve {
+		return result
 	}
-	profile := s.config.Profiles[index]
-	current := s.connections[profileID]
-	var resources []routing.Resource
-	if current != nil {
-		resources = current.resources
+	s.mu.Lock()
+	names := s.internal
+	request := routeRequest{target: result.Target}
+	_, _, err := s.selectRouteLocked(request)
+	key, ok := s.lookupKeyLocked(request, err)
+	valid := result.generation == s.generation && !s.closed
+	s.mu.Unlock()
+	if !valid || !ok {
+		return s.TestRoute(result.Input)
 	}
-	res, disabled, matched := findMatchingResource(resources, profile.Disabled, target)
-	if !matched {
-		return RouteTestResult{}, false
+	answers, lookupErr := s.lookupInternal(ctx, names, key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || names != s.internal {
+		return s.testRouteLocked(RouteTestResult{Input: result.Input, Normalized: result.Normalized, Target: result.Target}, request)
 	}
-	online := current != nil && current.status == Online
-	result := RouteTestResult{
-		Input:       target.Address(),
-		Normalized:  target.Address(),
-		ProfileID:   profile.ID,
-		ProfileName: profile.Name,
-		AppID:       res.AppID,
-		AppName:     res.AppName,
-		RuleSummary: formatRuleSummary(res),
-		Target:      target,
-		Candidates: []RouteCandidate{{
-			ProfileID:   profile.ID,
-			ProfileName: profile.Name,
-			Online:      online,
-			AppID:       res.AppID,
-			AppName:     res.AppName,
-			Disabled:    disabled,
-			RuleSummary: formatRuleSummary(res),
-		}},
-	}
-	appDisplay := displayAppName(res.AppName, res.AppID)
-	if disabled {
-		result.Verdict = RouteDisabled
-		switch {
-		case appDisplay != "" && profile.Name != "":
-			result.Message = fmt.Sprintf("目标应用「%s」（接入点「%s」）已停用，请求将被拒绝", appDisplay, profile.Name)
-		case profile.Name != "":
-			result.Message = fmt.Sprintf("接入点「%s」中的目标应用已停用，请求将被拒绝", profile.Name)
-		default:
-			result.Message = "目标应用已停用，请求将被拒绝"
+	result.CanResolve = false
+	if lookupErr != nil && !isUnknownName(lookupErr) {
+		result.Verdict = RouteLookupFailed
+		result.Message = "内网域名解析失败，请检查接入点连接后重试"
+		if errors.Is(lookupErr, routing.ErrOffline) {
+			result.Verdict = RouteOffline
+			result.Message = "负责解析此域名的接入点未连接"
 		}
-		return result, true
+		return result
 	}
-	if !online {
-		result.Verdict = RouteOffline
-		if profile.Name != "" {
-			result.Message = fmt.Sprintf("目标接入点「%s」未连接，请求将被拒绝", profile.Name)
-		} else {
-			result.Message = "目标接入点未连接，请求将被拒绝"
-		}
-		return result, true
+	if len(answers) == 0 {
+		return result
 	}
-	result.Verdict = RouteMatched
-	switch {
-	case profile.Name != "" && appDisplay != "":
-		result.Message = fmt.Sprintf("已匹配接入点「%s」的应用「%s」，将通过隧道转发", profile.Name, appDisplay)
-	case profile.Name != "":
-		result.Message = fmt.Sprintf("已匹配接入点「%s」，将通过隧道转发", profile.Name)
-	default:
-		result.Message = fmt.Sprintf("已匹配接入点 %s，将通过隧道转发", profile.ID)
+	request.resolved = answers
+	resolved := s.testRouteLocked(RouteTestResult{Input: result.Input, Normalized: result.Normalized, Target: result.Target}, request)
+	addresses := resolved.ResolvedIP
+	if addresses == "" {
+		addresses = formatAddresses(request.addresses())
 	}
-	return result, true
+	resolved.Message = fmt.Sprintf("内网解析为 %s，%s", addresses, resolved.Message)
+	return resolved
 }
 
 func parseDiagnosticTarget(rawInput string) (routing.Target, string) {

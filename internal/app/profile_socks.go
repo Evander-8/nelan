@@ -5,13 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
-	"slices"
 	"strings"
 
-	"nelan/internal/routing"
 	"nelan/internal/store"
-	"nelan/internal/vpn"
 )
 
 // DefaultProfileSOCKSPort is the first auto-assigned dedicated SOCKS5 port.
@@ -169,55 +165,5 @@ func validateUnifiedSOCKSPort(profiles []store.Profile, unifiedPort int) error {
 // unmatched name is resolved only by this profile's own gateway DNS/published
 // hosts and matched only against this profile's resources.
 func (s *Service) dialProfileTunnel(ctx context.Context, profileID, network, address string) (net.Conn, error) {
-	target, err := routing.ParseTarget(network, address)
-	if err != nil {
-		return nil, err
-	}
-	dest := target.Address()
-	const source = "独立 SOCKS5"
-
-	conn, err := s.dialTunnelProfile(ctx, source, "", target, profileID, true)
-	if err == nil {
-		return conn, nil
-	}
-	if !errors.Is(err, errProfileNoMatch) {
-		return nil, err
-	}
-	if _, isIP := netip.ParseAddr(target.Host); isIP == nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
-		return nil, routing.ErrUnmatched
-	}
-	results, lookupErr := s.lookupInternalByProfile(ctx, target.Host, profileID)
-	if errors.Is(lookupErr, routing.ErrOffline) || errors.Is(lookupErr, vpn.ErrSessionExpired) || ctx.Err() != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, lookupErr
-	}
-	var addresses []netip.Addr
-	for _, result := range results {
-		for _, address := range result.addresses {
-			ip := address.Unmap()
-			if !ip.Is4() || slices.Contains(addresses, ip) {
-				continue
-			}
-			addresses = append(addresses, ip)
-			literal := target
-			literal.Host = ip.String()
-			conn, err := s.dialTunnelProfile(ctx, source, target.Address(), literal, profileID, true)
-			if err == nil {
-				return conn, nil
-			}
-			if errors.Is(err, errProfileNoMatch) {
-				continue
-			}
-			return nil, err
-		}
-	}
-	if len(addresses) > 0 {
-		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s（内网地址 %s 不在接入点的资源范围内）", source, dest, formatAddresses(addresses))
-	} else {
-		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
-	}
-	return nil, routing.ErrUnmatched
+	return s.dialTunnelOnly(ctx, "独立 SOCKS5", profileID, network, address)
 }

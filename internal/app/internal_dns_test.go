@@ -141,14 +141,6 @@ func openDNSService(t *testing.T, gateways map[string]dnsTestGateway, profiles [
 	return service
 }
 
-func dnsZoneNames(service *app.Service) []string {
-	var names []string
-	for _, zone := range service.InternalZones() {
-		names = append(names, zone.Name)
-	}
-	return names
-}
-
 func TestInternalDNSResolutionScopeAndCache(t *testing.T) {
 	ipRange := netip.MustParseAddr("10.1.0.0")
 	ipRangeLast := netip.MustParseAddr("10.1.0.255")
@@ -180,10 +172,6 @@ func TestInternalDNSResolutionScopeAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-
-	if got := dnsZoneNames(service); !slices.Contains(got, "example.com") || !slices.Contains(got, "example.org") {
-		t.Fatalf("InternalZones = %v", got)
-	}
 
 	dial := func(address, want string) {
 		t.Helper()
@@ -234,13 +222,191 @@ func TestInternalDNSResolutionScopeAndCache(t *testing.T) {
 	if state.lookupCount() != before {
 		t.Fatalf("excluded names reached gateway DNS: before=%d after=%d hosts=%v", before, state.lookupCount(), state.lookupHosts())
 	}
-	for _, host := range []string{"10.1.0.5", "foo.local", "com.cn", "bad..example.com", "vpn.example.org"} {
-		if addresses, err := service.LookupInternal(ctx, host); len(addresses) != 0 || err != nil {
-			t.Fatalf("LookupInternal(%q) = (%v, %v), want empty", host, addresses, err)
+
+}
+
+func TestSharedDNSAnswersRespectProfileResourcesAndChoices(t *testing.T) {
+	ip := netip.MustParseAddr("10.9.0.10")
+	other := netip.MustParseAddr("10.9.0.11")
+	for _, tc := range []struct {
+		name         string
+		second       netip.Addr
+		firstMatches bool
+	}{
+		{"only second matches", ip, false},
+		{"same IP", ip, true},
+		{"split DNS", other, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateways := make(map[string]dnsTestGateway)
+			var profiles []store.Profile
+			const host = "shared.example.org"
+			for _, id := range []string{"A", "B"} {
+				answer, rule := tc.second, tc.second
+				if id == "A" {
+					answer, rule = ip, ip
+					if !tc.firstMatches {
+						rule = other
+					}
+				}
+				gateways[id] = dnsTestGateway{
+					hasDNS: true, state: &dnsTestState{answers: map[string][]netip.Addr{host: {answer}}},
+					resources: []routing.Resource{{AppID: id, First: rule, Last: rule, FirstPort: 443, LastPort: 443, Protocol: "tcp"}},
+				}
+				profiles = append(profiles, store.Profile{ID: id, Name: id, Username: id, Gateway: "vpn-" + id + ".example.org"})
+			}
+			service := openDNSService(t, gateways, profiles)
+			ctx := t.Context()
+			diagnose := func() app.RouteTestResult { return service.ResolveRoute(ctx, service.TestRoute(host)) }
+			if tc.firstMatches {
+				result := diagnose()
+				if result.Verdict != app.RouteConflict || len(result.Candidates) != 2 || result.Target.Host != host || service.State().Conflict != nil {
+					t.Fatalf("diagnostic should report both DNS sources without changing live state: %+v", result)
+				}
+				conn, err := service.DialHTTPContext(ctx, "tcp", host+":443")
+				if conn != nil {
+					conn.Close()
+				}
+				var conflict *routing.Conflict
+				if !errors.As(err, &conflict) || conflict.Target != result.Target || !slices.Equal(conflict.Candidates, []string{"A", "B"}) {
+					t.Fatalf("live DNS conflict = %+v, err = %v", conflict, err)
+				}
+				if err := service.Choose(conflict.Target, "B"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := diagnose()
+			if result.Verdict != app.RouteMatched || result.ProfileID != "B" || !strings.Contains(result.Message, tc.second.String()) {
+				t.Fatalf("diagnostic = %+v, want B", result)
+			}
+			conn, err := service.DialSOCKSContext(ctx, "tcp", host+":443")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if got := gateways["B"].state.dialedAddresses(); !slices.Equal(got, []string{tc.second.String() + ":443"}) || len(gateways["A"].state.dialedAddresses()) != 0 {
+				t.Fatalf("incorrect DNS attribution A=%v B=%v", gateways["A"].state.dialedAddresses(), got)
+			}
+			if err := service.SetChoice(result.Target, "A"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write([]byte("old flow")); err == nil {
+				t.Fatal("old flow survived a change of ownership")
+			}
+		})
+	}
+}
+
+func TestDNSResultsCannotOutliveRouteChanges(t *testing.T) {
+	ip := netip.MustParseAddr("10.2.3.4")
+	started, release := make(chan struct{}), make(chan struct{})
+	state := &dnsTestState{started: started, delay: release, answers: map[string][]netip.Addr{"stale.example.org": {ip}}}
+	gateway := dnsTestGateway{hasDNS: true, state: state, resources: []routing.Resource{{AppID: "net", First: ip, Last: ip, FirstPort: 443, LastPort: 443, Protocol: "tcp"}}}
+	service := openDNSService(t, map[string]dnsTestGateway{"A": gateway}, []store.Profile{{ID: "A", Name: "A", Gateway: "vpn.example.org", Username: "A"}})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	errs := make(chan error, 1)
+	go func() {
+		conn, err := service.DialSOCKSContext(ctx, "tcp", "stale.example.org:443")
+		if conn != nil {
+			conn.Close()
+		}
+		errs <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := service.Disconnect("A", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Connect("A", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitForProfileOnline(t, service, "A")
+	close(release)
+	if err := <-errs; err == nil || len(state.dialedAddresses()) != 0 {
+		t.Fatalf("stale answer used by new session: %v, %v", err, state.dialedAddresses())
+	}
+}
+
+func TestResolvedIPChoicesAndDisabledRulesApplyToHTTP(t *testing.T) {
+	ip := netip.MustParseAddr("10.2.3.4")
+	host := "inside.example.org"
+	state := &dnsTestState{answers: map[string][]netip.Addr{host: {ip}}}
+	resources := []routing.Resource{{AppID: "net", First: ip, Last: ip, FirstPort: 443, LastPort: 443, Protocol: "tcp"}}
+	service := openDNSService(t, map[string]dnsTestGateway{
+		"A": {hasDNS: true, state: state, resources: resources},
+		"B": {hasDNS: true, state: &dnsTestState{}, resources: resources},
+	}, []store.Profile{
+		{ID: "A", Name: "A", Gateway: "vpn.example.org", Username: "A"},
+		{ID: "B", Name: "B", Gateway: "vpn.example.edu", Username: "B"},
+	})
+	ctx := t.Context()
+	expect := func(want error, verdict app.RouteVerdict) {
+		t.Helper()
+		conn, err := service.DialHTTPContext(ctx, "tcp", host+":443")
+		if conn != nil {
+			conn.Close()
+		}
+		result := service.ResolveRoute(ctx, service.TestRoute(host))
+		if !errors.Is(err, want) || result.Verdict != verdict || len(state.dialedAddresses()) != 0 {
+			t.Fatalf("dial=%v, diagnostic=%+v, want %v and %v", err, result, want, verdict)
 		}
 	}
-	if state.lookupCount() != before {
-		t.Fatalf("LookupInternal sent excluded host to gateway DNS: %v", state.lookupHosts())
+	if err := service.SetEnabled("A", "net", false); err != nil {
+		t.Fatal(err)
+	}
+	expect(routing.ErrDisabled, app.RouteDisabled)
+	if err := service.SetEnabled("A", "net", true); err != nil {
+		t.Fatal(err)
+	}
+	literal := routing.Target{Network: "tcp", Host: ip.String(), Port: 443}
+	if err := service.SetChoice(literal, "B"); err != nil {
+		t.Fatal(err)
+	}
+	expect(routing.ErrOffline, app.RouteOffline)
+	if err := service.DeleteChoice(literal); err != nil {
+		t.Fatal(err)
+	}
+	target := service.TestRoute(host).Target
+	if err := service.SetChoice(target, "A"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := service.DialHTTPContext(ctx, "tcp", target.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := service.DeleteChoice(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("old flow")); err == nil {
+		t.Fatal("flow survived removal of its DNS owner")
+	}
+}
+
+func TestDNSScopeRespectsDisabledHostsInsideGatewayZone(t *testing.T) {
+	ip := netip.MustParseAddr("10.10.0.1")
+	state := &dnsTestState{answers: map[string][]netip.Addr{"blocked.example.org": {ip}, "private.apps.example.org": {ip}}}
+	gateway := dnsTestGateway{hasDNS: true, state: state, resources: []routing.Resource{
+		{AppID: "off", Domain: "blocked.example.org", FirstPort: 80, LastPort: 80, Protocol: "tcp"},
+		{AppID: "off", Domain: "*.apps.example.org", FirstPort: 80, LastPort: 80, Protocol: "tcp"},
+		{AppID: "net", First: ip, Last: ip, FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+	}}
+	service := openDNSService(t, map[string]dnsTestGateway{"A": gateway}, []store.Profile{{ID: "A", Name: "A", Gateway: "vpn.example.org", Username: "A"}})
+	if err := service.SetEnabled("A", "off", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"blocked.example.org", "private.apps.example.org"} {
+		conn, err := service.DialSOCKSContext(t.Context(), "tcp", host+":443")
+		if conn != nil {
+			conn.Close()
+		}
+		if !errors.Is(err, routing.ErrUnmatched) || state.lookupCount() != 0 {
+			t.Fatalf("%s: err=%v, lookups=%v", host, err, state.lookupHosts())
+		}
 	}
 }
 
@@ -524,14 +690,12 @@ func TestInternalDNSConcurrentReuseCancellationAndFailureCache(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			addresses, err := service.LookupInternal(ctx, "slow.example.org")
+			conn, err := service.DialSOCKSContext(ctx, "tcp", "slow.example.org:443")
 			if err != nil {
 				errs <- err
 				return
 			}
-			if !slices.Equal(addresses, []netip.Addr{netip.MustParseAddr("10.40.0.5")}) {
-				errs <- errors.New("unexpected addresses")
-			}
+			conn.Close()
 		}()
 	}
 	select {
@@ -570,7 +734,7 @@ func TestInternalDNSConcurrentReuseCancellationAndFailureCache(t *testing.T) {
 	cancelCtx, cancelLookup := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancelLookup()
 	start := time.Now()
-	if _, err := blockedService.LookupInternal(cancelCtx, "blocked.example.org"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := blockedService.DialSOCKSContext(cancelCtx, "tcp", "blocked.example.org:443"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("canceled lookup err = %v, want DeadlineExceeded", err)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -583,7 +747,8 @@ func TestInternalDNSConcurrentReuseCancellationAndFailureCache(t *testing.T) {
 	}
 	close(blockRelease)
 
-	state2 := &dnsTestState{lookupErr: errors.New("boom")}
+	failure := errors.New("DNS unavailable")
+	state2 := &dnsTestState{lookupErr: failure}
 	gateway2 := dnsTestGateway{
 		hasDNS: true,
 		state:  state2,
@@ -594,11 +759,11 @@ func TestInternalDNSConcurrentReuseCancellationAndFailureCache(t *testing.T) {
 	service2 := openDNSService(t, map[string]dnsTestGateway{"A": gateway2}, []store.Profile{
 		{ID: "A", Name: "A网", Gateway: "https://vpn.example.org", Username: "A"},
 	})
-	if _, err := service2.LookupInternal(ctx, "fail.example.org"); err == nil {
-		t.Fatal("expected lookup failure")
+	if _, err := service2.DialHTTPContext(ctx, "tcp", "fail.example.org:443"); !errors.Is(err, failure) {
+		t.Fatalf("expected original lookup failure, got %v", err)
 	}
-	if _, err := service2.LookupInternal(ctx, "fail.example.org"); err == nil {
-		t.Fatal("expected cached lookup failure")
+	if _, err := service2.DialHTTPContext(ctx, "tcp", "fail.example.org:443"); !errors.Is(err, failure) {
+		t.Fatalf("expected cached lookup failure, got %v", err)
 	}
 	if got := state2.lookupCount(); got != 1 {
 		t.Fatalf("failed lookup was retried before its cache expired: %d", got)
@@ -624,7 +789,7 @@ func TestInternalDNSSessionExpiredIsReported(t *testing.T) {
 	if err := service.UpdateSettings(settings); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.LookupInternal(t.Context(), "expired.example.org"); !errors.Is(err, vpn.ErrSessionExpired) {
+	if _, err := service.DialHTTPContext(t.Context(), "tcp", "expired.example.org:443"); !errors.Is(err, vpn.ErrSessionExpired) {
 		t.Fatalf("err = %v, want ErrSessionExpired", err)
 	}
 }

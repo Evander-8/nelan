@@ -3,13 +3,10 @@ package app
 import (
 	"context"
 	"errors"
-	"maps"
 	"net"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"nelan/internal/routing"
@@ -25,80 +22,77 @@ const (
 	internalCacheSize     = 1024
 )
 
-// internalResolver is implemented by sessions whose gateway can resolve names
-// of its own network.
 type internalResolver interface {
 	PublishedHosts() map[string][]netip.Addr
 	HasDNS() bool
-	LookupInternal(ctx context.Context, host string) ([]netip.Addr, error)
+	LookupInternal(context.Context, string) ([]netip.Addr, error)
 }
 
-// InternalZone is a registrable domain whose names online gateways resolve.
-type InternalZone struct {
-	Name string
-	// Hosts are the exact resource/published names in it, sorted; wildcards
-	// start with "*.".
-	Hosts []string
-	// Owned reports that the zone belongs to the organization behind the
-	// gateway, so all of its names may be resolved by its DNS.
-	Owned bool
+// Only the gateway's own registrable domain is eligible as a whole.
+// An explicit disabled name also takes precedence over that implicit scope.
+type dnsScope struct {
+	gatewayZone   string
+	exact, suffix map[string]bool
+	published     map[string]bool
+	hasDNS        bool
 }
 
-type profileZone struct {
-	exact     map[string]struct{} // enabled resource hosts and published hosts
-	wildcards map[string]struct{} // suffixes of enabled "*.suffix" resources
-	wide      bool                // the gateway's own registrable domain with DNS
-}
-
-func (z *profileZone) allows(host string) bool {
-	if z == nil {
-		return false
+func newDNSScope(profile store.Profile, current *connection, gateway string) *dnsScope {
+	resolver, ok := current.session.(internalResolver)
+	if !ok {
+		return nil
 	}
-	if z.wide {
-		return true
+	scope := &dnsScope{hasDNS: resolver.HasDNS(), exact: make(map[string]bool), suffix: make(map[string]bool), published: make(map[string]bool)}
+	if scope.hasDNS {
+		scope.gatewayZone = routing.InternalZone(gateway)
 	}
-	if _, ok := z.exact[host]; ok {
-		return true
+	hasIP := false
+	for _, resource := range current.resources {
+		if (resource.Protocol != "tcp" && resource.Protocol != "all") || resource.FirstPort > resource.LastPort || resource.LastPort == 0 {
+			continue
+		}
+		if resource.Domain == "" {
+			hasIP = hasIP || (resource.First.Unmap().Is4() && resource.Last.Unmap().Is4())
+			continue
+		}
+		domain := normalizeHost(resource.Domain)
+		if routing.InternalZone(domain) == "" {
+			continue
+		}
+		names := scope.exact
+		if suffix, wildcard := strings.CutPrefix(domain, "*."); wildcard {
+			names, domain = scope.suffix, suffix
+		}
+		names[domain] = names[domain] || !profile.Disabled[resource.AppID]
 	}
-	for suffix := range z.wildcards {
-		if strings.HasSuffix(host, "."+suffix) {
-			return true
+	// A lookup cannot add a route to a profile with no IPv4 rules.
+	if !hasIP {
+		return nil
+	}
+	for host, addresses := range resolver.PublishedHosts() {
+		if len(addresses) > 0 {
+			scope.published[normalizeHost(host)] = true
 		}
 	}
-	return false
+	return scope
 }
 
-type internalProfile struct {
-	id    string
-	zones map[string]*profileZone
+func normalizeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
-type internalPending struct {
-	done      chan struct{}
-	waiters   int
-	ctx       context.Context
-	cancel    context.CancelFunc
-	abandoned bool
-	answer    internalAnswer
-}
-
-// internalNames says which profiles resolve which names. rebuildLocked replaces
-// it as a whole, which also forgets cached addresses from old sessions/config.
-type internalNames struct {
-	zones        []InternalZone
-	profiles     []internalProfile
-	gatewayHosts map[string]struct{}
-
-	mu      sync.Mutex
-	cache   map[string]internalAnswer
-	pending map[string]*internalPending
-}
-
-type internalAnswer struct {
-	addresses []netip.Addr
-	byProfile map[string][]netip.Addr
-	err       error
-	expires   time.Time
+func (scope *dnsScope) allows(host, zone string) bool {
+	if scope == nil || (!scope.hasDNS && !scope.published[host]) {
+		return false
+	}
+	if enabled, ok := scope.exact[host]; ok {
+		return enabled
+	}
+	_, parent, _ := strings.Cut(host, ".")
+	if suffix := routing.ParentZone(parent, func(name string) bool { _, ok := scope.suffix[name]; return ok }); suffix != "" {
+		return scope.suffix[suffix]
+	}
+	return scope.published[host] || scope.gatewayZone == zone
 }
 
 type internalCandidate struct {
@@ -107,528 +101,230 @@ type internalCandidate struct {
 	session internalResolver
 }
 
-// buildInternalNamesLocked needs the current s.routes and s.connections. A
-// profile keeps its zones while a dropped session logs in again so names do not
-// flip to their public answers in between.
-func (s *Service) buildInternalNamesLocked() *internalNames {
-	names := &internalNames{
-		cache:        make(map[string]internalAnswer),
-		pending:      make(map[string]*internalPending),
-		gatewayHosts: make(map[string]struct{}),
-	}
-	for _, profile := range s.config.Profiles {
-		if host := gatewayHost(profile); host != "" {
-			names.gatewayHosts[host] = struct{}{}
-		}
-	}
-	merged := make(map[string]*profileZone)
-	for _, profile := range s.config.Profiles {
-		current := s.connections[profile.ID]
-		if current == nil || current.status == Offline {
-			continue
-		}
-		if current.status == Online {
-			current.zones = s.profileZonesLocked(profile, current)
-		}
-		if len(current.zones) == 0 {
-			continue
-		}
-		names.profiles = append(names.profiles, internalProfile{id: profile.ID, zones: maps.Clone(current.zones)})
-		for name, zone := range current.zones {
-			all := merged[name]
-			if all == nil {
-				all = &profileZone{exact: make(map[string]struct{}), wildcards: make(map[string]struct{})}
-				merged[name] = all
-			}
-			maps.Copy(all.exact, zone.exact)
-			maps.Copy(all.wildcards, zone.wildcards)
-			all.wide = all.wide || zone.wide
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(merged)) {
-		zone := merged[name]
-		hosts := make([]string, 0, len(zone.exact)+len(zone.wildcards))
-		for host := range zone.exact {
-			hosts = append(hosts, host)
-		}
-		for suffix := range zone.wildcards {
-			hosts = append(hosts, "*."+suffix)
-		}
-		slices.Sort(hosts)
-		names.zones = append(names.zones, InternalZone{
-			Name: name, Hosts: slices.Compact(hosts), Owned: zone.wide,
-		})
-	}
-	return names
-}
-
-func (s *Service) profileZonesLocked(profile store.Profile, current *connection) map[string]*profileZone {
-	resolver, ok := current.session.(internalResolver)
-	if !ok {
-		return nil
-	}
-	zones := make(map[string]*profileZone)
-	get := func(name string) *profileZone {
-		zone := zones[name]
-		if zone == nil {
-			zone = &profileZone{exact: make(map[string]struct{}), wildcards: make(map[string]struct{})}
-			zones[name] = zone
-		}
-		return zone
-	}
-	hasDNS := resolver.HasDNS()
-	published := resolver.PublishedHosts()
-	seen := ""
-	for _, resource := range current.resources {
-		// Consecutive resources often repeat a domain for several ports.
-		if resource.Domain == "" || resource.Domain == seen || profile.Disabled[resource.AppID] {
-			continue
-		}
-		if resource.Protocol != "tcp" && resource.Protocol != "all" {
-			continue
-		}
-		seen = resource.Domain
-		raw := normalizeHost(strings.TrimSpace(resource.Domain))
-		if raw == "" || raw == "*" {
-			continue
-		}
-		zoneName := routing.InternalZone(raw)
-		if zoneName == "" {
-			continue
-		}
-		if suffix, wildcard := strings.CutPrefix(raw, "*."); wildcard {
-			if !hasDNS {
-				continue
-			}
-			suffix = normalizeHost(suffix)
-			if suffix == "" || !routing.ValidDomain(suffix) || routing.InternalZone(suffix) == "" {
-				continue
-			}
-			get(zoneName).wildcards[suffix] = struct{}{}
-			continue
-		}
-		host := normalizeHost(raw)
-		if !routing.ValidDomain(host) || routing.InternalZone(host) == "" || s.isGatewayHostLocked(host) {
-			continue
-		}
-		if !hasDNS && len(published[host]) == 0 {
-			continue // Nobody could tell its address.
-		}
-		get(zoneName).exact[host] = struct{}{}
-	}
-	for rawHost, addresses := range published {
-		host := normalizeHost(strings.TrimSpace(rawHost))
-		if !routing.ValidDomain(host) || routing.InternalZone(host) == "" || s.isGatewayHostLocked(host) {
-			continue
-		}
-		access := profileResourceAccess(current.resources, profile.Disabled, host, addresses)
-		if access == accessDisabled {
-			continue
-		}
-		get(routing.InternalZone(host)).exact[host] = struct{}{}
-	}
-	if hasDNS {
-		// The gateway's DNS may know names of its own domain that no resource
-		// publishes.
-		if gateway := gatewayHost(profile); gateway != "" {
-			if zoneName := routing.InternalZone(gateway); zoneName != "" {
-				get(zoneName).wide = true
-			}
-		}
-	}
-	return zones
-}
-
-func (s *Service) isGatewayHostLocked(host string) bool {
-	for _, profile := range s.config.Profiles {
-		if gatewayHost(profile) == host {
-			return true
-		}
-	}
-	return false
-}
-
-type internalAccess uint8
-
-const (
-	accessNone internalAccess = iota
-	accessDisabled
-	accessEnabled
-)
-
-func profileResourceAccess(resources []routing.Resource, disabled map[string]bool, host string, addresses []netip.Addr) internalAccess {
-	access := accessNone
-	for _, resource := range resources {
-		if resource.Protocol != "tcp" && resource.Protocol != "all" {
-			continue
-		}
-		matched := false
-		if resource.Domain != "" {
-			matched = domainResourceMatchesHost(resource.Domain, host)
-		} else {
-			for _, address := range addresses {
-				if addressResourceMatches(resource, address) {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
-			continue
-		}
-		if !disabled[resource.AppID] {
-			return accessEnabled
-		}
-		if access == accessNone {
-			access = accessDisabled
-		}
-	}
-	return access
-}
-
-func domainResourceMatchesHost(domain, host string) bool {
-	domain = normalizeHost(strings.TrimSpace(domain))
-	if domain == "" {
-		return false
-	}
-	if domain == "*" {
-		return true
-	}
-	if suffix, wildcard := strings.CutPrefix(domain, "*."); wildcard {
-		return suffix != "" && strings.HasSuffix(host, "."+suffix)
-	}
-	return domain == host
-}
-
-func addressResourceMatches(resource routing.Resource, address netip.Addr) bool {
-	if resource.Domain != "" || !resource.First.IsValid() || !resource.Last.IsValid() {
-		return false
-	}
-	ip, first, last := address.Unmap(), resource.First.Unmap(), resource.Last.Unmap()
-	if !ip.Is4() || !first.Is4() || !last.Is4() {
-		return false
-	}
-	return first.Compare(ip) <= 0 && last.Compare(ip) >= 0
-}
-
-func normalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-}
-
-func gatewayHost(profile store.Profile) string {
-	raw := strings.TrimSpace(profile.Gateway)
-	if raw == "" {
-		return ""
-	}
-	if !strings.Contains(raw, "://") {
-		raw = "https://" + raw
-	}
-	gateway, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	return normalizeHost(gateway.Hostname())
-}
-
-// begin returns a cached answer, or a pending lookup to wait for, or neither
-// with leader set: then the caller starts the lookup for that pending entry.
-func (n *internalNames) begin(key string) (*internalAnswer, *internalPending, bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if answer, ok := n.cache[key]; ok && time.Now().Before(answer.expires) {
-		return &answer, nil, false
-	}
-	if pending := n.pending[key]; pending != nil {
-		pending.waiters++
-		return nil, pending, false
-	}
-	lookupCtx, cancel := context.WithCancel(context.Background())
-	pending := &internalPending{done: make(chan struct{}), waiters: 1, ctx: lookupCtx, cancel: cancel}
-	n.pending[key] = pending
-	return nil, pending, true
-}
-
-func (n *internalNames) leave(key string, pending *internalPending) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if pending.waiters > 0 {
-		pending.waiters--
-	}
-	if pending.waiters == 0 {
-		pending.abandoned = true
-		if n.pending[key] == pending {
-			delete(n.pending, key)
-		}
-		pending.cancel()
-	}
-}
-
-func (n *internalNames) finish(key string, pending *internalPending, answer internalAnswer, ttl time.Duration) {
-	n.mu.Lock()
-	pending.answer = answer
-	if n.pending[key] == pending {
-		delete(n.pending, key)
-	}
-	if ttl > 0 && !pending.abandoned {
-		if len(n.cache) >= internalCacheSize {
-			clear(n.cache)
-		}
-		answer.expires = time.Now().Add(ttl)
-		n.cache[key] = answer
-	}
-	pending.cancel()
-	n.mu.Unlock()
-	close(pending.done)
-}
-
-// InternalZones returns the zones whose names the gateways resolve, sorted.
-func (s *Service) InternalZones() []InternalZone {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.internal == nil {
-		return nil
-	}
-	zones := slices.Clone(s.internal.zones)
-	for i := range zones {
-		zones[i].Hosts = slices.Clone(zones[i].Hosts)
-	}
-	return zones
-}
-
-// Generation changes whenever routes or internal zones may have changed.
-func (s *Service) Generation() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.generation
-}
-
-func validInternalHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return false
-	}
-	if !routing.ValidDomain(host) {
-		return false
-	}
-	return routing.InternalZone(host) != ""
-}
-
-// LookupInternal resolves host with the gateways responsible for its zone. It
-// returns no addresses for names outside every internal zone, nor for the
-// gateways themselves, which must stay reachable without a tunnel. The error is
-// routing.ErrOffline when a gateway that might know host is logging in again.
-func (s *Service) LookupInternal(ctx context.Context, host string) ([]netip.Addr, error) {
-	results, err := s.lookupInternalByProfile(ctx, host, "")
-	if len(results) == 0 {
-		return nil, err
-	}
-	var addresses []netip.Addr
-	for _, result := range results {
-		for _, address := range result.addresses {
-			if !slices.Contains(addresses, address) {
-				addresses = append(addresses, address)
-			}
-		}
-	}
-	if len(addresses) == 0 {
-		return nil, err
-	}
-	return addresses, nil
-}
-
 type resolvedProfile struct {
 	profileID string
 	addresses []netip.Addr
 }
 
-// lookupInternalByProfile resolves host only through the profiles whose rules
-// allow it, returning addresses attributed to the profile that resolved them.
-func (s *Service) lookupInternalByProfile(ctx context.Context, rawHost, onlyProfile string) ([]resolvedProfile, error) {
-	host := normalizeHost(rawHost)
-	if !validInternalHost(host) {
-		return nil, nil
+type internalAnswer struct {
+	results []resolvedProfile // ordered by configuration, never by response time
+	err     error
+	expires time.Time
+}
+
+type internalPending struct {
+	done    chan struct{}
+	waiters int
+	cancel  context.CancelFunc
+	answer  internalAnswer
+}
+
+type lookupKey struct{ host, profileID string }
+
+// Guarded by Service.mu. Each rebuild gets a fresh cache and cancels the old
+// lookups, so neither sessions nor routing decisions can inherit stale results.
+type internalNames struct {
+	gatewayHosts map[string]bool
+	cache        map[lookupKey]internalAnswer
+	pending      map[lookupKey]*internalPending
+}
+
+func (n *internalNames) stop() {
+	if n != nil {
+		for _, p := range n.pending {
+			p.cancel()
+		}
 	}
-	s.mu.Lock()
-	names := s.internal
-	if names == nil {
-		s.mu.Unlock()
-		return nil, nil
+}
+
+func (s *Service) buildInternalNamesLocked() *internalNames {
+	s.internal.stop()
+	names := &internalNames{gatewayHosts: make(map[string]bool), cache: make(map[lookupKey]internalAnswer), pending: make(map[lookupKey]*internalPending)}
+	for _, profile := range s.config.Profiles {
+		var host string
+		if gateway, _, err := vpn.ParseGateway(profile.Gateway); err == nil {
+			host = normalizeHost(gateway.Hostname())
+			names.gatewayHosts[host] = true
+		}
+		if current := s.connections[profile.ID]; current != nil && current.status == Online {
+			current.scope = newDNSScope(profile, current, host)
+		}
 	}
-	if _, isGateway := names.gatewayHosts[host]; isGateway {
-		s.mu.Unlock()
-		return nil, nil
+	return names
+}
+
+func (s *Service) candidatesLocked(key lookupKey) ([]internalCandidate, bool) {
+	if s.internal == nil || s.internal.gatewayHosts[key.host] || !routing.ValidDomain(key.host) {
+		return nil, false
 	}
-	zoneName := routing.InternalZone(host)
+	zone := routing.InternalZone(key.host)
+	if zone == "" {
+		return nil, false
+	}
 	var candidates []internalCandidate
 	offline := false
-	for _, profile := range names.profiles {
-		if onlyProfile != "" && profile.id != onlyProfile {
+	for _, profile := range s.config.Profiles {
+		if key.profileID != "" && profile.ID != key.profileID {
 			continue
 		}
-		zone := profile.zones[zoneName]
-		if zone == nil || !zone.allows(host) {
-			continue
-		}
-		current := s.connections[profile.id]
-		if current == nil || current.status != Online {
-			offline = true
+		current := s.connections[profile.ID]
+		if current == nil || !current.scope.allows(key.host, zone) {
 			continue
 		}
 		resolver, ok := current.session.(internalResolver)
-		if !ok {
+		if current.status != Online || !ok || current.expiring {
 			offline = true
 			continue
 		}
-		candidates = append(candidates, internalCandidate{id: profile.id, current: current, session: resolver})
+		candidates = append(candidates, internalCandidate{id: profile.ID, current: current, session: resolver})
 	}
-	s.mu.Unlock()
-	if len(candidates) == 0 {
-		if offline {
-			return nil, routing.ErrOffline
-		}
-		return nil, nil
-	}
-	key := host
-	for _, candidate := range candidates {
-		key += "\x00" + candidate.id
-	}
-	answer, err := s.lookupCached(ctx, names, key, host, candidates)
-	if err != nil {
+	return candidates, offline
+}
+
+func (s *Service) lookupInternal(ctx context.Context, names *internalNames, key lookupKey) ([]resolvedProfile, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var results []resolvedProfile
-	for _, candidate := range candidates {
-		addresses := answer.byProfile[candidate.id]
-		if len(addresses) > 0 {
-			results = append(results, resolvedProfile{profileID: candidate.id, addresses: slices.Clone(addresses)})
-		}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, net.ErrClosed
 	}
-	if len(results) > 0 {
-		return results, nil
+	if names != s.internal {
+		s.mu.Unlock()
+		return nil, errRouteChanged
 	}
-	if offline {
-		return nil, routing.ErrOffline
+	if answer, ok := names.cache[key]; ok && time.Now().Before(answer.expires) {
+		s.mu.Unlock()
+		return answer.results, answer.err
 	}
-	return nil, answer.err
-}
-
-func (s *Service) lookupCached(ctx context.Context, names *internalNames, key, host string, candidates []internalCandidate) (internalAnswer, error) {
-	if err := ctx.Err(); err != nil {
-		return internalAnswer{}, err
-	}
-	for {
-		answer, pending, leader := names.begin(key)
-		if answer != nil {
-			return *answer, nil
-		}
-		if leader {
-			go s.runInternalLookup(names, pending, key, host, candidates)
-		}
-		select {
-		case <-pending.done:
-			return pending.answer, nil
-		case <-ctx.Done():
-			names.leave(key, pending)
-			return internalAnswer{}, ctx.Err()
-		}
-	}
-}
-
-func (s *Service) runInternalLookup(names *internalNames, pending *internalPending, key, host string, candidates []internalCandidate) {
-	byProfile, err := s.askGateways(pending.ctx, host, candidates)
-	addresses := make([]netip.Addr, 0)
-	for _, candidate := range candidates {
-		for _, address := range byProfile[candidate.id] {
-			if !slices.Contains(addresses, address) {
-				addresses = append(addresses, address)
+	pending := names.pending[key]
+	if pending == nil {
+		candidates, offline := s.candidatesLocked(key)
+		if len(candidates) == 0 {
+			s.mu.Unlock()
+			if offline {
+				return nil, routing.ErrOffline
 			}
+			return nil, nil
 		}
-	}
-	answer := internalAnswer{addresses: addresses, byProfile: byProfile, err: err}
-	var ttl time.Duration
-	switch {
-	case len(addresses) > 0:
-		ttl = internalCacheTTL
-	case isUnknownName(err):
-		ttl = internalUnknownTTL
-	case pending.ctx.Err() != nil || errors.Is(err, vpn.ErrSessionExpired):
-		// Says nothing about the next lookup.
-	default:
-		ttl = internalFailureTTL
-		if pending.ctx.Err() == nil {
-			s.logs.Addf(LogWarn, "[分流] 内网解析失败 %s：%v", host, err)
+		if len(names.pending) >= internalCacheSize {
+			s.mu.Unlock()
+			return nil, errors.New("待处理的内网域名查询过多")
 		}
+		lookupCtx, cancel := context.WithTimeout(context.Background(), internalLookupTimeout)
+		pending = &internalPending{done: make(chan struct{}), cancel: cancel}
+		names.pending[key] = pending
+		s.workers.Go(func() {
+			answer := s.askGateways(lookupCtx, key.host, candidates)
+			if offline && len(answer.results) == 0 && isUnknownName(answer.err) {
+				answer.err = routing.ErrOffline
+			}
+			s.finishLookup(names, key, pending, answer)
+		})
 	}
-	names.finish(key, pending, answer, ttl)
+	pending.waiters++
+	s.mu.Unlock()
+
+	select {
+	case <-pending.done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return pending.answer.results, pending.answer.err
+	case <-ctx.Done():
+		s.mu.Lock()
+		pending.waiters--
+		if pending.waiters == 0 && names.pending[key] == pending {
+			delete(names.pending, key)
+			pending.cancel()
+		}
+		s.mu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
-func (s *Service) askGateways(ctx context.Context, host string, candidates []internalCandidate) (map[string][]netip.Addr, error) {
-	lookupCtx, cancel := context.WithTimeout(ctx, internalLookupTimeout)
-	defer cancel()
-	type lookupResult struct {
-		candidate internalCandidate
+func (s *Service) finishLookup(names *internalNames, key lookupKey, pending *internalPending, answer internalAnswer) {
+	defer pending.cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if names.pending[key] == pending {
+		delete(names.pending, key)
+		switch {
+		case s.closed:
+			answer = internalAnswer{err: net.ErrClosed}
+		case errors.Is(answer.err, vpn.ErrSessionExpired):
+			// Never retain a result from an expired session.
+		case names != s.internal:
+			answer = internalAnswer{err: errRouteChanged}
+		default:
+			ttl := internalCacheTTL
+			if isUnknownName(answer.err) {
+				ttl = internalUnknownTTL
+			} else if answer.err != nil {
+				ttl = internalFailureTTL
+				s.logs.Addf(LogWarn, "[分流] 内网解析失败 %s：%v", key.host, answer.err)
+			}
+			if len(names.cache) >= internalCacheSize {
+				clear(names.cache)
+			}
+			answer.expires = time.Now().Add(ttl)
+			names.cache[key] = answer
+		}
+	}
+	pending.answer = answer
+	close(pending.done)
+}
+
+func (s *Service) askGateways(ctx context.Context, host string, candidates []internalCandidate) internalAnswer {
+	type response struct {
+		index     int
 		addresses []netip.Addr
 		err       error
 	}
-	results := make(chan lookupResult, len(candidates))
-	for _, candidate := range candidates {
-		go func(candidate internalCandidate) {
-			addresses, err := candidate.session.LookupInternal(lookupCtx, host)
-			results <- lookupResult{candidate: candidate, addresses: addresses, err: err}
-		}(candidate)
+	replies := make(chan response, len(candidates))
+	for i, candidate := range candidates {
+		go func() {
+			addresses, err := candidate.session.LookupInternal(ctx, host)
+			replies <- response{i, addresses, err}
+		}()
 	}
-	byProfile := make(map[string][]netip.Addr, len(candidates))
-	var failed error
-	process := func(result lookupResult) {
-		if errors.Is(result.err, vpn.ErrSessionExpired) {
-			s.handleSessionExpired(result.candidate.id, result.candidate.current)
-		}
-		if result.err != nil {
-			failed = result.err
-			return
-		}
-		var found []netip.Addr
-		for _, address := range result.addresses {
-			ip := address.Unmap()
-			if !ip.Is4() || slices.Contains(found, ip) {
+	resolved := make([]resolvedProfile, len(candidates))
+	var failure error
+	for range candidates {
+		select {
+		case <-ctx.Done():
+			return internalAnswer{err: ctx.Err()}
+		case reply := <-replies:
+			candidate := candidates[reply.index]
+			if errors.Is(reply.err, vpn.ErrSessionExpired) {
+				s.handleSessionExpired(candidate.id, candidate.current)
+				return internalAnswer{err: vpn.ErrSessionExpired}
+			}
+			if reply.err != nil {
+				if !isUnknownName(reply.err) {
+					failure = reply.err
+				}
 				continue
 			}
-			found = append(found, ip)
-		}
-		if len(found) > 0 {
-			byProfile[result.candidate.id] = found
-			return
-		}
-		failed = &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
-	}
-	for remaining := len(candidates); remaining > 0; {
-		select {
-		case result := <-results:
-			remaining--
-			process(result)
-		case <-lookupCtx.Done():
-			if len(byProfile) == 0 && failed == nil {
-				failed = lookupCtx.Err()
-			}
-			for {
-				select {
-				case result := <-results:
-					process(result)
-				default:
-					if len(byProfile) == 0 && failed == nil {
-						failed = lookupCtx.Err()
-					}
-					return byProfile, failed
+			entry := &resolved[reply.index]
+			entry.profileID = candidate.id
+			for _, ip := range reply.addresses {
+				ip = ip.Unmap()
+				if ip.Is4() && !slices.Contains(entry.addresses, ip) {
+					entry.addresses = append(entry.addresses, ip)
 				}
 			}
 		}
 	}
-	if len(byProfile) == 0 && failed == nil {
-		failed = &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	resolved = slices.DeleteFunc(resolved, func(p resolvedProfile) bool { return len(p.addresses) == 0 })
+	if len(resolved) > 0 {
+		return internalAnswer{results: resolved}
 	}
-	return byProfile, failed
+	if failure == nil {
+		failure = &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	return internalAnswer{err: failure}
 }
 
 func isUnknownName(err error) bool {

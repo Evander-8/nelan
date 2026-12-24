@@ -307,12 +307,12 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		}
 		if !(renewing && autoReconnect) {
 			current.cancel()
-			s.rebuildLocked()
-		} // Otherwise replaceSession goes on; internal names must not flicker.
+		}
 		current.awaitingApproval = errors.Is(err, vpn.ErrDeviceApprovalPending) || errors.Is(err, vpn.ErrHIDApprovalPending)
 		if current.awaitingApproval && credentialWarning != "" {
 			current.problem += "。" + credentialWarning
 		}
+		s.rebuildLocked()
 		if current.awaitingApproval {
 			s.logs.Addf(LogInfo, "接入点「%s」%s", profile.Name, problem)
 		} else if !renewing {
@@ -656,6 +656,7 @@ func (s *Service) Close() {
 		return
 	}
 	s.closed = true
+	s.internal.stop()
 	type sessionSnapshot struct {
 		id   string
 		name string
@@ -717,7 +718,7 @@ func (s *Service) Close() {
 }
 
 func (s *Service) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.dialTunnelOnly(ctx, "代理", network, address)
+	return s.dialTunnelOnly(ctx, "代理", "", network, address)
 }
 
 func formatRouteDest(displayTarget, actualTarget string) string {
@@ -734,69 +735,77 @@ func formatTunnelScope(profileName, appName string) string {
 	return fmt.Sprintf("（%s）", profileName)
 }
 
-var (
-	errProfileNoMatch = errors.New("目标不在该接入点的资源范围内")
-	errRouteChanged   = errors.New("拨号期间目标路由已变更")
-)
+var errRouteChanged = errors.New("拨号期间目标路由已变更")
 
-func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network, address string) (net.Conn, error) {
-	target, err := routing.ParseTarget(network, address)
-	if err != nil {
-		return nil, err
-	}
-	dest := formatRouteDest(displayTarget, target.Address())
-
+// dialTunnel returns errDirectAllowed exclusively on an unclaimed route.
+// Session errors, including routing.ErrUnmatched, never authorize a retry
+// outside the tunnel.
+func (s *Service) dialTunnel(ctx context.Context, source, displayTarget string, request routeRequest) (net.Conn, error) {
 	s.mu.Lock()
-	if s.closed {
+	id, actual, err := s.selectRouteLocked(request)
+	if key, ok := s.lookupKeyLocked(request, err); ok {
+		names := s.internal
 		s.mu.Unlock()
-		return nil, net.ErrClosed
+		answers, lookupErr := s.lookupInternal(ctx, names, key)
+		if lookupErr != nil && !isUnknownName(lookupErr) {
+			return nil, lookupErr
+		}
+		s.mu.Lock()
+		if s.closed || s.internal != names {
+			s.mu.Unlock()
+			return nil, errRouteChanged
+		}
+		if len(answers) > 0 {
+			request.resolved = answers
+			if request.dedicated == "" {
+				request.owner = key.profileID
+			}
+			displayTarget = request.target.Address()
+			id, actual, err = s.selectRouteLocked(request)
+		}
 	}
-	id, err := s.routes.Select(target)
+	dest := formatRouteDest(displayTarget, actual.Address())
 	if err != nil {
 		var conflict *routing.Conflict
 		switch {
 		case errors.As(err, &conflict):
 			shouldLog := s.conflict == nil || s.conflict.Target != conflict.Target
 			s.conflict = conflict
+			s.conflictAnswers = request.resolved
 			s.signalLocked()
 			if shouldLog {
-				s.logs.Addf(LogWarn, "检测到路由归属冲突：%s（%d 个候选接入点）", target.Address(), len(conflict.Candidates))
+				s.logs.Addf(LogWarn, "检测到路由归属冲突：%s（%d 个候选接入点）", request.target.Address(), len(conflict.Candidates))
 			}
 		case errors.Is(err, routing.ErrDisabled):
 			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（应用已停用） %s", source, dest)
 		case errors.Is(err, routing.ErrOffline):
 			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
 		case errors.Is(err, routing.ErrUnmatched):
-			err = &routeMiss{}
+			if addresses := request.addresses(); len(addresses) > 0 {
+				s.logs.Addf(LogInfo, "[分流] %s -> %s 内网地址 %s 不在对应接入点的资源范围内", source, dest, formatAddresses(addresses))
+			}
+			err = errDirectAllowed
 		}
 		s.mu.Unlock()
 		return nil, err
 	}
 	current := s.connections[id]
 	index := s.profileIndex(id)
-	profileName := id
-	var disabled map[string]bool
-	if index >= 0 {
-		if name := strings.TrimSpace(s.config.Profiles[index].Name); name != "" {
-			profileName = name
-		}
-		disabled = s.config.Profiles[index].Disabled
-	}
-	var appName string
-	if current != nil {
-		if res, _, ok := findMatchingResource(current.resources, disabled, target); ok {
-			appName = strings.TrimSpace(res.AppName)
-		}
-	}
-	s.mu.Unlock()
-
-	if current == nil || current.session == nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
+	if current == nil || current.status != Online || current.session == nil || index < 0 {
+		s.mu.Unlock()
 		return nil, routing.ErrOffline
 	}
+	profile := s.config.Profiles[index]
+	disabled := maps.Clone(profile.Disabled)
+	res, _, _ := findMatchingResource(current.resources, disabled, actual)
+	scope := formatTunnelScope(profileDisplayName(profile), strings.TrimSpace(res.AppName))
+	session := current.session
+	s.mu.Unlock()
 
-	scope := formatTunnelScope(profileName, appName)
-	conn, err := current.session.DialContext(vpn.WithDisabledApps(ctx, disabled), target.Network, target.Address())
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := session.DialContext(vpn.WithDisabledApps(ctx, disabled), actual.Network, actual.Address())
 	if err != nil {
 		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%s", source, scope, dest, vpn.ErrorDetail(err))
 		if errors.Is(err, vpn.ErrSessionExpired) {
@@ -806,116 +815,19 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network
 	}
 
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = conn.Close()
-		return nil, net.ErrClosed
-	}
-	newID, err := s.routes.Select(target)
-	newIndex := s.profileIndex(id)
-	var currentDisabled map[string]bool
-	if newIndex >= 0 {
-		currentDisabled = s.config.Profiles[newIndex].Disabled
-	}
-	if err != nil || newID != id || s.connections[id] != current || !maps.Equal(disabled, currentDisabled) {
-		s.mu.Unlock()
-		_ = conn.Close()
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, errRouteChanged)
-		return nil, errRouteChanged
-	}
-	tracked := &flow{Conn: conn, service: s, target: target, profileID: id}
-	s.flows[tracked] = struct{}{}
-	s.activeFlows.Store(int64(len(s.flows)))
-	s.totalConns.Add(1)
-	s.signalLocked()
-	s.mu.Unlock()
-
-	s.logs.Addf(LogInfo, "[分流] %s -> 隧道%s %s", source, scope, dest)
-	return tracked, nil
-}
-
-// dialTunnelProfile dials target only through profileID and only when its own
-// resources match it. It returns errProfileNoMatch when the address/domain does
-// not match that profile, leaving resolved-name fallback to the caller.
-func (s *Service) dialTunnelProfile(ctx context.Context, source, displayTarget string, target routing.Target, profileID string, dedicated bool) (net.Conn, error) {
-	dest := formatRouteDest(displayTarget, target.Address())
-
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	index := s.profileIndex(profileID)
-	if index < 0 {
-		s.mu.Unlock()
-		return nil, errors.New("接入点已删除")
-	}
-	profile := s.config.Profiles[index]
-	if dedicated && !profile.SOCKSEnabled {
-		s.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	current := s.connections[profileID]
-	var resources []routing.Resource
-	if current != nil {
-		resources = current.resources
-	}
-	res, disabledMatch, matched := findMatchingResource(resources, profile.Disabled, target)
-	if !matched {
-		s.mu.Unlock()
-		return nil, errProfileNoMatch
-	}
-	if disabledMatch {
-		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（应用已停用） %s", source, dest)
-		s.mu.Unlock()
-		return nil, routing.ErrDisabled
-	}
-	if current == nil || current.status != Online || current.session == nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
-		s.mu.Unlock()
-		return nil, routing.ErrOffline
-	}
-	disabled := maps.Clone(profile.Disabled)
-	session := current.session
-	profileName := profileDisplayName(profile)
-	appName := strings.TrimSpace(res.AppName)
-	s.mu.Unlock()
-
-	scope := formatTunnelScope(profileName, appName)
-	conn, err := session.DialContext(vpn.WithDisabledApps(ctx, disabled), target.Network, target.Address())
-	if err != nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%s", source, scope, dest, vpn.ErrorDetail(err))
-		if errors.Is(err, vpn.ErrSessionExpired) {
-			s.handleSessionExpired(profileID, current)
+	newID, newTarget, err := s.selectRouteLocked(request)
+	index = s.profileIndex(id)
+	if err != nil || newID != id || newTarget != actual || s.connections[id] != current || index < 0 || !maps.Equal(disabled, s.config.Profiles[index].Disabled) {
+		routeErr := errRouteChanged
+		if s.closed {
+			routeErr = net.ErrClosed
 		}
-		return nil, err
-	}
-
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = conn.Close()
-		return nil, net.ErrClosed
-	}
-	index = s.profileIndex(profileID)
-	currentNow := s.connections[profileID]
-	var routeErr error
-	if index < 0 || currentNow != current || currentNow.status != Online || currentNow.session == nil {
-		routeErr = errRouteChanged
-	} else if dedicated && !s.config.Profiles[index].SOCKSEnabled {
-		routeErr = errRouteChanged
-	} else if disabledNow := s.config.Profiles[index].Disabled; !maps.Equal(disabled, disabledNow) {
-		routeErr = errRouteChanged
-	} else if _, disabledNowMatch, matchedNow := findMatchingResource(currentNow.resources, s.config.Profiles[index].Disabled, target); !matchedNow || disabledNowMatch {
-		routeErr = errRouteChanged
-	}
-	if routeErr != nil {
 		s.mu.Unlock()
 		_ = conn.Close()
 		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, routeErr)
 		return nil, routeErr
 	}
-	tracked := &flow{Conn: conn, service: s, target: target, profileID: profileID, pinned: dedicated, profileBound: !dedicated}
+	tracked := &flow{Conn: conn, service: s, request: request, actual: actual, profileID: id}
 	s.flows[tracked] = struct{}{}
 	s.activeFlows.Store(int64(len(s.flows)))
 	s.totalConns.Add(1)
@@ -928,11 +840,10 @@ func (s *Service) dialTunnelProfile(ctx context.Context, source, displayTarget s
 
 type flow struct {
 	net.Conn
-	service      *Service
-	target       routing.Target
-	profileID    string
-	pinned       bool
-	profileBound bool
+	service   *Service
+	request   routeRequest
+	actual    routing.Target
+	profileID string
 }
 
 func (f *flow) Read(p []byte) (int, error) {
