@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/mythologyli/zju-connect/client"
@@ -29,44 +31,83 @@ type sessionHealth struct {
 	// it across checks preserves the CSRF token and cookie jar state that the
 	// gateway may require for subsequent session maintenance requests.
 	control *auth.Session
+	compat  *atrustPwdSession
 }
 
-type healthConnTrackerKey struct{}
+type healthContextKey struct{}
 
-// healthConnTracker owns connections dialed during one health check. The
-// upstream auth transport has no public idle-connection cleanup, so canceling
-// the request context alone is insufficient once net/http detaches dials from
-// request cancellation. Closing tracked connections after every check avoids
-// retaining idle sockets while still allowing the control session to keep its
-// CSRF and cookie state.
-type healthConnTracker struct {
-	mu     sync.Mutex
-	closed bool
-	conns  map[net.Conn]struct{}
+// net/http may detach a dial from request cancellation. Restore the lifetime
+// of this particular check, including for dials that have not connected yet.
+func (h *sessionHealth) dialCheck(ctx context.Context, network, address string) (net.Conn, error) {
+	check, ok := ctx.Value(healthContextKey{}).(context.Context)
+	if !ok || h.dial == nil {
+		return nil, errors.New("网关连接不可用")
+	}
+	conn, err := h.dial(check, network, address)
+	if err != nil {
+		return nil, err
+	}
+	context.AfterFunc(check, func() { _ = conn.Close() })
+	return conn, nil
 }
 
-func (t *healthConnTracker) add(conn net.Conn) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		return false
+func (h *sessionHealth) refresh(ctx context.Context, previous string, data auth.ClientAuthData) (auth.LoginResult, error) {
+	check, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ctx = context.WithValue(check, healthContextKey{}, check)
+	if h.compat == nil {
+		if h.control == nil {
+			h.control = auth.NewSessionContext(context.Background(), h.gateway, nil, h.dialCheck)
+			h.control.Restore(data.DeviceID, previous, data.Cookies)
+		}
+		result, err := h.control.Refresh(ctx)
+		// Some controllers use numeric authId/pubKeyExp or quoted flags.
+		// Only retry a read-only request on that specific parsing failure.
+		var mismatch *json.UnmarshalTypeError
+		if !errors.As(err, &mismatch) {
+			return result, err
+		}
+		switch mismatch.Field {
+		case "code", "data.isLogin", "data.pubKeyExp":
+		default:
+			if !strings.HasPrefix(mismatch.Field, "data.authServerInfoList.") || !strings.HasSuffix(mismatch.Field, ".authId") {
+				return result, err
+			}
+		}
+		snapshot, err := h.control.Snapshot()
+		if err != nil {
+			return auth.LoginResult{}, err
+		}
+		data.Cookies = snapshot.Cookies
+		h.compat = newATrustLoginSession(h.gateway, data, h.dialCheck, nil, nil)
+		h.compat.httpClient.CheckRedirect = sameGatewayRedirect
 	}
-	if t.conns == nil {
-		t.conns = make(map[net.Conn]struct{})
+	defer h.compat.httpClient.CloseIdleConnections()
+	cfg, err := h.compat.fetchAuthConfig(ctx, configRefresh)
+	var status *atrustHTTPError
+	if expiredAuthConfig(err) || (errors.As(err, &status) && (status.status == http.StatusUnauthorized || status.status == http.StatusForbidden)) {
+		return auth.LoginResult{}, auth.ErrSessionInvalid
 	}
-	t.conns[conn] = struct{}{}
-	return true
-}
-
-func (t *healthConnTracker) closeAll() {
-	t.mu.Lock()
-	t.closed = true
-	conns := t.conns
-	t.conns = nil
-	t.mu.Unlock()
-	for conn := range conns {
-		_ = conn.Close()
+	if err != nil {
+		return auth.LoginResult{}, err
 	}
+	if *cfg.IsLogin != 1 {
+		return auth.LoginResult{}, auth.ErrSessionInvalid
+	}
+	if cfg.AntiMITM.Enable != 0 {
+		// Keep the upstream controller's full verification for these gateways.
+		h.compat = nil
+		return auth.LoginResult{}, errors.New("网关安全校验配置格式不兼容")
+	}
+	h.compat.csrfToken = cfg.CSRF
+	if h.compat.csrfToken == "" {
+		h.compat.csrfToken = cfg.Security.CSRF
+	}
+	snapshot, sid := h.compat.clientAuthData(true)
+	if strings.TrimSpace(sid) == "" {
+		return auth.LoginResult{}, auth.ErrSessionInvalid
+	}
+	return auth.LoginResult{SID: sid, Cookies: snapshot.Cookies}, nil
 }
 
 func (s *Session) CheckSession(ctx context.Context) error {
@@ -116,31 +157,7 @@ func (h *sessionHealth) check(ctx context.Context) error {
 	previous, data := h.sid, h.data
 	h.mu.Unlock()
 
-	tracker := &healthConnTracker{}
-	stopClose := context.AfterFunc(ctx, tracker.closeAll)
-	defer stopClose()
-	defer tracker.closeAll()
-	ctx = context.WithValue(ctx, healthConnTrackerKey{}, tracker)
-	if h.control == nil {
-		control := auth.NewSessionContext(context.Background(), h.gateway, nil, func(dialCtx context.Context, network, address string) (net.Conn, error) {
-			if h.dial == nil {
-				return nil, errors.New("网关连接不可用")
-			}
-			conn, err := h.dial(dialCtx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			tracker, _ := dialCtx.Value(healthConnTrackerKey{}).(*healthConnTracker)
-			if tracker != nil && !tracker.add(conn) {
-				_ = conn.Close()
-				return nil, net.ErrClosed
-			}
-			return conn, nil
-		})
-		control.Restore(data.DeviceID, previous, data.Cookies)
-		h.control = control
-	}
-	result, err := h.control.Refresh(ctx)
+	result, err := h.refresh(ctx, previous, data)
 	if errors.Is(err, auth.ErrSessionInvalid) {
 		return ErrSessionExpired
 	}

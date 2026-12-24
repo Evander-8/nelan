@@ -334,7 +334,7 @@ type atrustAuthConfig struct {
 	FirstAuth          json.RawMessage    `json:"firstAuth"`
 	DefaultDomain      string             `json:"defaultDomain"`
 	AuthServerInfoList []atrustAuthSource `json:"authServerInfoList"`
-	IsLogin            atrustFlexInt      `json:"isLogin"`
+	IsLogin            *atrustFlexInt     `json:"isLogin"`
 	CSRF               string             `json:"csrfToken"`
 	Ticket             string             `json:"ticket"`
 	Security           struct {
@@ -368,14 +368,27 @@ func (e *atrustConfigRejection) Error() string {
 
 var errATrustConfigFormat = errors.New("无法解析网关认证配置")
 
+type authConfigPurpose uint8
+
+const (
+	configLogin authConfigPurpose = iota
+	configSecondary
+	configCallback
+	configRefresh
+)
+
 // fetchAuthConfig reads the public configuration without starting any login steps.
-func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
+// A refresh explicitly sends needTicket=0. Browser callbacks omit this field.
+func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, purpose authConfigPurpose) (*atrustAuthConfig, error) {
 	params := auth.WithSharedParams(nil)
-	if mod {
+	if purpose == configSecondary || purpose == configCallback {
 		params.Set("mod", "1")
 	}
-	if needTicket {
+	switch purpose {
+	case configLogin, configSecondary:
 		params.Set("needTicket", "1")
+	case configRefresh:
+		params.Set("needTicket", "0")
 	}
 	u := s.baseURL + "/passport/v1/public/authConfig?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -392,29 +405,32 @@ func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket 
 		return nil, err
 	}
 	var re struct {
-		Code    atrustFlexInt   `json:"code"`
+		Code    *atrustFlexInt  `json:"code"`
 		Message string          `json:"message"`
 		Data    json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &re); err != nil {
 		return nil, errATrustConfigFormat
 	}
-	if re.Code != 0 {
-		return nil, &atrustConfigRejection{code: int(re.Code), message: sanitizeDetail(re.Message, 160)}
+	if re.Code != nil && *re.Code != 0 {
+		return nil, &atrustConfigRejection{code: int(*re.Code), message: sanitizeDetail(re.Message, 160)}
 	}
 	var cfg *atrustAuthConfig
 	if json.Unmarshal(re.Data, &cfg) != nil || cfg == nil {
+		return nil, errATrustConfigFormat
+	}
+	if purpose == configRefresh && (re.Code == nil || cfg.IsLogin == nil) {
 		return nil, errATrustConfigFormat
 	}
 	return cfg, nil
 }
 
 func (s *atrustPwdSession) authConfig(ctx context.Context) (*atrustAuthConfig, error) {
-	return s.authConfigWith(ctx, false, true)
+	return s.authConfigWith(ctx, configLogin)
 }
 
-func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
-	config, err := s.fetchAuthConfig(ctx, mod, needTicket)
+func (s *atrustPwdSession) authConfigWith(ctx context.Context, purpose authConfigPurpose) (*atrustAuthConfig, error) {
+	config, err := s.fetchAuthConfig(ctx, purpose)
 	if err != nil {
 		return nil, err
 	}

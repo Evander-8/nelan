@@ -461,7 +461,7 @@ func (w *workspace) renderSettingsPage() {
 
 				renderSettingRow(
 					"健康检查间隔（秒）",
-					"定期检测会话活性，可快捷选择或自定义秒数",
+					"aTrust 按此间隔保活，EasyConnect 每 60 秒独立保活",
 					healthIntervalErr,
 					func() {
 						ui.Row().Style(

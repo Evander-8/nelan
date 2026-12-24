@@ -52,13 +52,13 @@ func TestCheckSessionReturnsFreshStateAndReportsExpiry(t *testing.T) {
 }
 
 func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
-	calls := 0
+	var requests atomic.Int32
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" || r.URL.Query().Get("needTicket") != "0" {
 			http.NotFound(w, r)
 			return
 		}
-		calls++
+		calls := requests.Add(1)
 		wantSID := fmt.Sprintf("sid-%d", calls-1)
 		wantCSRF := ""
 		if calls > 1 {
@@ -100,7 +100,7 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 			t.Fatalf("check %d = %v, want ErrSessionRotated", i, err)
 		}
 	}
-	if calls != 2 {
+	if calls := requests.Load(); calls != 2 {
 		t.Fatalf("refresh calls = %d, want 2", calls)
 	}
 	if len(saved) != 2 || saved[1].DeviceID != "device" {
@@ -114,6 +114,94 @@ func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 	}
 	if lastSID != "sid-2" {
 		t.Fatalf("saved sid = %q, want sid-2", lastSID)
+	}
+}
+
+func TestHealthCheckCancelsInFlightDial(t *testing.T) {
+	started, stopped := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	h := sessionHealth{gateway: "gateway.test", sid: "saved", dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		close(started)
+		defer close(stopped)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return nil, net.ErrClosed
+		}
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- h.check(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dial did not start")
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("dial outlived the canceled check")
+	}
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled health check: %v", err)
+	}
+}
+
+func TestHealthCheckAcceptsLoginFieldVariants(t *testing.T) {
+	for _, data := range []string{
+		`{"code":"0","data":{"isLogin":"1"}}`,
+		`{"code":0,"data":{"isLogin":"1"}}`,
+		`{"code":0,"data":{"isLogin":1,"pubKeyExp":65537}}`,
+		`{"code":0,"data":{"isLogin":1,"authServerInfoList":[{"authId":1}]}}`,
+	} {
+		var requests atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.Method != "GET" || r.URL.Path != "/passport/v1/public/authConfig" || r.URL.Query().Get("needTicket") != "0" {
+				t.Error("health check attempted a login")
+			}
+			if c, _ := r.Cookie("sid"); c == nil || c.Value != "saved" {
+				t.Error("lost session")
+			}
+			io.WriteString(w, data)
+		}))
+		defer server.Close()
+		h := sessionHealth{gateway: strings.TrimPrefix(server.URL, "https://"), sid: "saved", dial: (&net.Dialer{}).DialContext}
+		for range 2 {
+			if err := h.check(t.Context()); err != nil {
+				t.Fatalf("gateway config %s: %v", data, err)
+			}
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("expected only one format retry, requests = %d", requests.Load())
+		}
+	}
+}
+
+func TestCompatibleHealthCheckRequiresExplicitLogin(t *testing.T) {
+	for _, tc := range []struct {
+		reply   string
+		expired bool
+	}{
+		{`{"code":"0","data":{"isLogin":"0"}}`, true},
+		{`{"code":"75500002"}`, true},
+		{`{"code":"0","data":{}}`, false},
+		{`{"data":{"isLogin":"1"}}`, false},
+		{`{"code":"0","data":{"isLogin":1,"antiMITMAttackData":{"enable":1}}}`, false},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, tc.reply)
+		}))
+		h := sessionHealth{gateway: strings.TrimPrefix(server.URL, "https://"), sid: "saved", dial: (&net.Dialer{}).DialContext}
+		err := h.check(t.Context())
+		server.Close()
+		if err == nil || errors.Is(err, ErrSessionExpired) != tc.expired {
+			t.Fatalf("gateway config %s: %v", tc.reply, err)
+		}
 	}
 }
 

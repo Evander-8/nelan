@@ -99,15 +99,10 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (Gateway
 	defer cancel()
 	sess := newATrustPwdSession(atrustAuthHost(u, port), dial, nil)
 	defer sess.httpClient.CloseIdleConnections()
-	sess.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || !isHTTPS(req.URL) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}
+	sess.httpClient.CheckRedirect = sameGatewayRedirect
 	// Match the login request without submitting credentials or continuing
 	// into the authentication chain.
-	config, err := sess.fetchAuthConfig(detectCtx, false, true)
+	config, err := sess.fetchAuthConfig(detectCtx, configLogin)
 	if err != nil {
 		if detectCtx.Err() != nil {
 			return GatewayAuth{}, localizeContextError(detectCtx.Err(), "探测网关认证方式超时，请检查网关地址和网络连接", "已取消探测网关认证方式")
@@ -118,6 +113,13 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (Gateway
 		return GatewayAuth{}, errors.New("网关未返回认证源列表，请确认接入地址或手动选择认证方式")
 	}
 	return config.gatewayAuth(), nil
+}
+
+func sameGatewayRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 || len(via) >= 5 || !isHTTPS(req.URL) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // Avoid showing the transport error verbatim: URL errors can contain

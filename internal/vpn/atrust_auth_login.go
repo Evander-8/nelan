@@ -204,7 +204,7 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 	if err != nil {
 		return nil, err
 	}
-	if config.IsLogin == 1 {
+	if config.IsLogin != nil && *config.IsLogin == 1 {
 		return nil, nil
 	}
 	if settings.ResumeOnly {
@@ -551,7 +551,7 @@ func (s *atrustPwdSession) checkPrimarySMS(ctx context.Context, code, phone, dom
 
 func (s *atrustPwdSession) completeSMS(ctx context.Context, step atrustAuthStep) (atrustAuthStep, error) {
 	if step.SMSMode == atrustSMSWithAuthID {
-		if _, err := s.authConfigWith(ctx, true, true); err != nil {
+		if _, err := s.authConfigWith(ctx, configSecondary); err != nil {
 			return atrustAuthStep{}, err
 		}
 	}
@@ -563,7 +563,7 @@ func (s *atrustPwdSession) completeSMS(ctx context.Context, step atrustAuthStep)
 		return atrustAuthStep{}, err
 	}
 	if step.SMSMode == atrustSMSWithoutAuthID {
-		if _, err := s.authConfigWith(ctx, true, true); err != nil {
+		if _, err := s.authConfigWith(ctx, configSecondary); err != nil {
 			return atrustAuthStep{}, err
 		}
 	}
@@ -1068,7 +1068,7 @@ func (s *atrustPwdSession) loginCAS(ctx context.Context, loginURL, domain string
 	if err := s.externalAuthRedirect(ctx, callback, "/passport/v1/auth/cas"); err != nil {
 		return err
 	}
-	_, err = s.authConfigWith(ctx, true, false)
+	_, err = s.authConfigWith(ctx, configCallback)
 	return err
 }
 
@@ -1084,7 +1084,7 @@ func (s *atrustPwdSession) loginHTTPSOAuth2(ctx context.Context, loginURL, domai
 	if err := s.externalAuthRedirect(ctx, callback, "/passport/v1/auth/httpsOauth2"); err != nil {
 		return err
 	}
-	_, err = s.authConfigWith(ctx, true, false)
+	_, err = s.authConfigWith(ctx, configCallback)
 	return err
 }
 
