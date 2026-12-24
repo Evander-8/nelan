@@ -405,12 +405,18 @@ func (s *Service) SaveProfile(profile store.Profile) error {
 }
 
 func (s *Service) SaveProfileWithPassword(profile store.Profile, password string) error {
+	// This convenience API explicitly requests saving the password. Forms
+	// with a separate remember checkbox use SaveProfileWithCredentials.
+	if password != "" && (profile.Method == "" || profile.Method == "auth/psw" || profile.NormalizedProtocol() == store.ProtocolEasyConnect) {
+		profile.Remember = true
+	}
 	return s.SaveProfileWithCredentials(profile, password, "", false)
 }
 
 // SaveProfileWithCredentials saves a profile together with optional password
 // and aTrust SPA security code. An empty spaCode keeps the existing saved code
-// unless clearSPA is set.
+// unless clearSPA is set. With Remember off, a supplied password is available
+// in memory for the next login only.
 func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, spaCode string, clearSPA bool) error {
 	profile.Name = strings.TrimSpace(profile.Name)
 	profile.Protocol = profile.NormalizedProtocol()
@@ -452,9 +458,6 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		return err
 	}
 	profile.Gateway = gateway.String()
-	if profile.Method == "auth/psw" && password != "" {
-		profile.Remember = true
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -513,7 +516,7 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		_ = s.secrets.Delete(profile.ID + ".spa")
 	}
 	if profile.Method == "auth/psw" && password != "" {
-		if s.secrets != nil {
+		if profile.Remember && s.secrets != nil {
 			if err := s.secrets.Set(profile.ID+".password", []byte(password)); err != nil {
 				s.logs.Addf(LogWarn, "接入点「%s」系统凭据库不可用，密码仅保留在本次运行中：%v", profile.Name, err)
 			}

@@ -148,6 +148,51 @@ func TestProfileAuthSavedSPAIsScopedToOriginalGateway(t *testing.T) {
 	assertCleanUI(t, tt)
 }
 
+func TestProfileAndLoginFormsRespectRememberOptOut(t *testing.T) {
+	for _, form := range []string{"profile", "login"} {
+		t.Run(form, func(t *testing.T) {
+			secrets := testSecrets{}
+			svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets,
+				func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+					if settings.Password != "one-time-password" {
+						return nil, errors.New("missing one-time password")
+					}
+					return &mockRouteSession{}, settings.Save([]byte("one-time-session"))
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			p := store.Profile{ID: "office", Name: "办公网", Gateway: "vpn.example.test", Method: "auth/psw", Remember: true}
+			if err := svc.SaveProfile(p); err != nil {
+				t.Fatal(err)
+			}
+			tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+			defer tt.Close()
+			defer assertCleanUI(t, tt)
+			if form == "profile" {
+				clickAuthControl(t, tt, "编辑 办公网")
+				clickAuthControl(t, tt, "密码")
+				tt.Type("one-time-password")
+				clickAuthControl(t, tt, "记住登录信息")
+				clickAuthControl(t, tt, "保存接入点")
+				waitForAuthText(t, tt, "接入点已保存")
+				clickAuthControl(t, tt, "登录 办公网")
+			} else {
+				clickAuthControl(t, tt, "登录 办公网")
+				clickAuthControl(t, tt, "密码")
+				tt.Type("one-time-password")
+				clickAuthControl(t, tt, "保存密码以便下次自动登录")
+				clickAuthControl(t, tt, "立即登录")
+			}
+			waitForAuthText(t, tt, "断开 办公网")
+			if svc.State().Profiles[0].Remember || svc.HasSavedPassword(p.ID) || len(secrets) != 0 {
+				t.Fatal("unchecking remember still retained credentials after login")
+			}
+		})
+	}
+}
+
 func TestProfileAuthOfflineManualAndAutomaticDomain(t *testing.T) {
 	svc, tt := openAuthForm(t, func(context.Context, string) (vpn.GatewayAuth, error) {
 		return vpn.GatewayAuth{}, errors.New("测试网关离线")

@@ -193,9 +193,6 @@ func (w *workspace) renderProfileModal() {
 				next.HIDHostname = ""
 				next.HIDRegister = false
 			}
-			if next.Method == "auth/psw" && pw != "" {
-				next.Remember = true
-			}
 			stopDetection()
 			detecting.Set(false)
 			saving.Set(true)
@@ -654,7 +651,7 @@ func (w *workspace) renderLoginPasswordModal() {
 	kit.ModalFor(w.loginPasswordTarget, 390, func(profileID string, panel ui.Element) {
 		p := lookup(w.state.Peek(), profileID)
 		pw := ui.NewSignal("")
-		remember := ui.NewSignal(true)
+		remember := ui.NewSignal(p.Remember)
 		errMsg := ui.NewSignal("")
 
 		submit := func() {
@@ -666,10 +663,10 @@ func (w *workspace) renderLoginPasswordModal() {
 			save := remember.Peek()
 			w.loginPasswordTarget.Set("")
 			w.run(func() error {
-				if save {
+				if save != p.Remember {
 					prof := p.Profile
-					prof.Remember = true
-					if err := w.service.SaveProfileWithPassword(prof, val); err != nil {
+					prof.Remember = save
+					if err := w.service.SaveProfile(prof); err != nil {
 						return err
 					}
 				}
