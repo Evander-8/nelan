@@ -510,6 +510,11 @@ func (w *workspace) renderProfileModal() {
 							})
 						})
 					})
+					ui.Show(func() bool {
+						return autoLogin.Get() && !remember.Get() && (isEasyConnect() || auth.methodLabel.Get() == loginMethodLabels[0])
+					}, func() {
+						ui.Text("启动时使用密码登录需勾选“记住登录信息”，否则密码只供本次登录使用。").Style(kit.TextCaption, style.TextColor(kit.Tokens.Warning))
+					})
 
 					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 						ui.Text("独立 SOCKS5 端口").Style(

@@ -297,6 +297,9 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			current.cancel()
 		}
 		current.awaitingApproval = errors.Is(err, vpn.ErrDeviceApprovalPending) || errors.Is(err, vpn.ErrHIDApprovalPending)
+		if current.awaitingApproval && credentialWarning != "" {
+			current.problem += "。" + credentialWarning
+		}
 		s.rebuildLocked()
 		if current.awaitingApproval {
 			s.logs.Addf(LogInfo, "接入点「%s」%s", profile.Name, problem)

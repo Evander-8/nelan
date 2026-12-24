@@ -119,6 +119,48 @@ func TestAutoLoginAfterRestart(t *testing.T) {
 	}
 }
 
+func TestEnablingRememberPersistsUnusedPasswordOnlyForSameIdentity(t *testing.T) {
+	for _, identityChanged := range []bool{false, true} {
+		vault := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+		path := filepath.Join(t.TempDir(), "config.json")
+		s, err := Open(path, vault, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Username: "alice"}
+		if err := s.SaveProfileWithCredentials(p, "unused", "", false); err != nil {
+			t.Fatal(err)
+		}
+		if !s.HasSavedPassword(p.ID) {
+			t.Fatal("in-memory password not available to the form")
+		}
+		if _, err := vault.Get("a.password"); !errors.Is(err, mygo.ErrSecretNotFound) {
+			t.Fatal("password saved without consent")
+		}
+		p.Remember, p.AutoLogin = true, true
+		if identityChanged {
+			p.Username = "bob"
+		}
+		err = s.SaveProfile(p)
+		s.Close()
+		if identityChanged {
+			if err == nil || !strings.Contains(err.Error(), "重新输入密码") {
+				t.Fatalf("allowed auto-login under changed identity: %v", err)
+			}
+			if _, err := vault.Get("a.password"); !errors.Is(err, mygo.ErrSecretNotFound) {
+				t.Fatal("password assigned to a new account")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value, err := vault.Get("a.password"); err != nil || string(value) != "unused" {
+			t.Fatal("explicit remember opt-in did not survive closing the app")
+		}
+	}
+}
+
 func TestProfileSavePasswordFailureDoesNotPublishChanges(t *testing.T) {
 	vault := &loginTestVault{maxSizedBaseSecrets: newMaxSizedBaseSecrets(mygo.MaxSecretSize)}
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -145,6 +187,31 @@ func TestProfileSavePasswordFailureDoesNotPublishChanges(t *testing.T) {
 	}
 	if pw, err := vault.Get("a.password"); err != nil || string(pw) != "old" {
 		t.Fatal("old credential lost")
+	}
+}
+
+func TestDeviceApprovalWarnsWhenVaultCannotKeepIdentity(t *testing.T) {
+	vault := newMaxSizedBaseSecrets(4)
+	s, err := Open(filepath.Join(t.TempDir(), "config.json"), vault,
+		func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+			_ = settings.Save([]byte(`{"deviceId":"temporary-device"}`))
+			return nil, vpn.ErrDeviceApprovalPending
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Username: "alice"}
+	if err := s.SaveProfileWithPassword(p, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, s, p.ID, Offline)
+	state := s.State().Profiles[0]
+	if !state.AwaitingApproval || !strings.Contains(state.Problem, "仅保留在本次运行中") || strings.Contains(s.Logs().FormatAll(), "temporary-device") {
+		t.Fatalf("pending approval should explain failed persistence without revealing device data: %s", state.Problem)
 	}
 }
 

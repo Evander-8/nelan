@@ -194,6 +194,37 @@ func TestFailedPasswordSaveKeepsEditorOpen(t *testing.T) {
 	}
 }
 
+func TestAutoLoginRememberHintAndOptIn(t *testing.T) {
+	secrets := testSecrets{}
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p := store.Profile{ID: "a", Name: "办公网", Gateway: "vpn.example.test", Username: "alice"}
+	if err := svc.SaveProfileWithCredentials(p, "temporary", "", false); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "应用启动时自动登录")
+	waitForAuthText(t, tt, "密码只供本次登录使用")
+	if len(secrets) != 0 {
+		t.Fatal("auto login implicitly persisted credentials")
+	}
+	clickAuthControl(t, tt, "记住登录信息")
+	if tt.HasText("密码只供本次登录使用") {
+		t.Fatal("warning still visible after opt-in")
+	}
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "接入点已保存")
+	if string(secrets["a.password"]) != "temporary" || !svc.State().Profiles[0].AutoLogin {
+		t.Fatal("lost password or auto-login setting")
+	}
+}
+
 func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
 	svc, tt := openAuthForm(t, func(_ context.Context, _ string) (vpn.GatewayAuth, error) {
 		return vpn.GatewayAuth{DefaultDomain: "local", Options: []vpn.AuthOption{

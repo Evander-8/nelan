@@ -515,8 +515,15 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 	var savedPassword string
 	if profile.Method == "auth/psw" && profile.Remember {
 		savedPassword = password
-		if resetLogin && profile.AutoLogin && password == "" && s.config.Profiles[index].Remember {
+		if resetLogin && profile.AutoLogin && password == "" {
 			return errors.New("登录身份已变更，请重新输入密码或关闭自动登录")
+		}
+		// The form allows a blank password when it still has a one-time
+		// password. Persist it on explicit opt-in only for the same identity.
+		if !isNew && !resetLogin && !s.config.Profiles[index].Remember && password == "" {
+			if current := s.connections[profile.ID]; current != nil {
+				savedPassword = current.passphrase
+			}
 		}
 	}
 	if err := s.commitProfileLocked(next, profile.ID, resetLogin, spaUpdate, savedPassword); err != nil {
