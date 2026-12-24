@@ -35,7 +35,7 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 		record(r.URL.Path)
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
-			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","isLogin":0,"authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
+			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","isLogin":0,"firstAuth":["auth/psw"],"defaultDomain":"local","authServerInfoList":[{"authType":"auth/psw","loginDomain":"corp"},{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
 		case "/passport/v1/auth/psw":
 			rawEnv, _ := base64.StdEncoding.DecodeString(r.Header.Get("x-sdp-env"))
 			if !strings.Contains(string(rawEnv), `"deviceId":"dev-keep"`) {
@@ -47,6 +47,9 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode psw: %v", err)
+			}
+			if body.Username != "alice@local" {
+				t.Errorf("login username = %q, want gateway default alice@local", body.Username)
 			}
 			if got := decryptATrustPwd(t, key, body.Password); got != "oldpass_rand-1" {
 				t.Errorf("password plaintext = %q", got)
@@ -126,7 +129,6 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 		Method:   "auth/psw",
 		Username: "alice",
 		Password: "oldpass",
-		Domain:   "local",
 		Resume:   resume,
 	}
 	result, err := authenticateATrust(context.Background(), gateway, host, settings, nil, nil)

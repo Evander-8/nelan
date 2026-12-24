@@ -3,14 +3,88 @@ package vpn
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestDetectGatewayPrimarySourcesAndDefaultDomain(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/passport/v1/public/authConfig" ||
+			r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected discovery request %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{
+			"firstAuth":[" auth/psw ","auth/cas","auth/qrcode"],
+			"defaultDomain":" local ",
+			"domains":["corp","local","sso","sms"],
+			"authServerInfoList":[
+				{"authType":"auth/smsCheckCode","loginDomain":"sms","authName":"短信验证"},
+				{"authType":"auth/psw","loginDomain":"corp","authName":"企业统一身份认证"},
+				{"authType":"auth/psw","loginDomain":"local"},
+				{"authType":" auth/psw ","loginDomain":" local ","authName":" 本地密码认证 "},
+				{"authType":"auth/cas","loginDomain":"sso","loginUrl":"https://sso.example.test/login"},
+				{"authType":"auth/qrcode","loginDomain":"local","authName":"扫码登录"}
+			]
+		}}`)
+	}))
+	defer server.Close()
+	config, err := DetectGateway(t.Context(), server.URL)
+	if err != nil || requests.Load() != 1 {
+		t.Fatalf("discovery failed: %v, requests = %d", err, requests.Load())
+	}
+	if config.DefaultDomain != "local" || len(config.Options) != 4 ||
+		config.Options[1].AuthName != "本地密码认证" || config.Options[3].Supported {
+		t.Fatalf("primary sources = %+v", config)
+	}
+	for _, tc := range []struct{ method, domain, want string }{
+		{"", "", "local"}, {"auth/psw", "  ", "local"}, {"auth/psw", " corp ", "corp"},
+		{"auth/cas", "", "sso"}, {"auth/psw", "missing", ""}, {"auth/psw", "sso", ""},
+		{"auth/smsCheckCode", "sms", ""}, {"auth/qrcode", "local", ""},
+	} {
+		opt, ok := config.Choose(tc.method, tc.domain)
+		if ok != (tc.want != "") || opt.LoginDomain != tc.want {
+			t.Errorf("Choose(%q, %q) = %+v, %v, want %q", tc.method, tc.domain, opt, ok, tc.want)
+		}
+		if tc.method == "auth/cas" && opt.loginURL != "https://sso.example.test/login" {
+			t.Errorf("CAS login URL lost: %+v", opt)
+		}
+	}
+	// An old profile must not initiate a secondary-only SMS as a primary login.
+	gateway, _ := url.Parse(server.URL)
+	_, err = authenticateATrust(t.Context(), gateway, gateway.Host, Settings{Method: "auth/smsCheckCode", Domain: "sms"}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "combination not found") || requests.Load() != 2 {
+		t.Fatalf("secondary-only SMS login = %v, requests = %d", err, requests.Load())
+	}
+}
+
+func TestATrustDomainFallbackStaysWithinMethod(t *testing.T) {
+	for _, tc := range []struct{ description, raw, want string }{
+		{"legacy", `{"authServerInfoList":[{"authType":"auth/psw"},{"authType":"auth/psw","loginDomain":"corp"},{"authType":"auth/psw","loginDomain":"local"}]}`, "corp"},
+		{"default belongs to another method", `{"defaultDomain":"sso","authServerInfoList":[{"authType":"auth/cas","loginDomain":"sso"},{"authType":"auth/psw","loginDomain":"staff"}]}`, "staff"},
+		{"only empty domain", `{"firstAuth":"auth/psw","authServerInfoList":[{"authType":"auth/psw","authName":"本地登录"}]}`, ""},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			var cfg atrustAuthConfig
+			if err := json.Unmarshal([]byte(tc.raw), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			opt, ok := cfg.gatewayAuth().Choose("auth/psw", "")
+			if !ok || opt.LoginDomain != tc.want || cfg.passwordDomain("") != tc.want {
+				t.Fatalf("login = %+v, %v, password change = %q, want %q", opt, ok, cfg.passwordDomain(""), tc.want)
+			}
+		})
+	}
+}
 
 func TestDetectGatewayNormalizesRejectsAndDeduplicates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -44,10 +118,11 @@ func TestDetectGatewayNormalizesRejectsAndDeduplicates(t *testing.T) {
 	defer server.Close()
 
 	bareHost := strings.TrimPrefix(server.URL, "https://")
-	options, err := DetectGateway(ctx, bareHost)
+	config, err := DetectGateway(ctx, bareHost)
 	if err != nil {
 		t.Fatalf("DetectGateway(%q) error = %v", bareHost, err)
 	}
+	options := config.Options
 	if len(options) != 5 {
 		t.Fatalf("got %d options, want 5: %+v", len(options), options)
 	}

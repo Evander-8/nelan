@@ -70,7 +70,7 @@ type NotifyEvent struct {
 	NeedsAuth   bool
 }
 
-type GatewayDetector func(context.Context, string) ([]vpn.AuthOption, error)
+type GatewayDetector func(context.Context, string) (vpn.GatewayAuth, error)
 
 type PasswordChanger func(context.Context, vpn.Settings, vpn.PasswordChangeRequest, func(context.Context, vpn.Challenge) (vpn.Answer, error)) error
 
@@ -93,8 +93,7 @@ type Service struct {
 	config         store.Config
 	secrets        Secrets
 	connect        Connector
-	detect         GatewayDetector
-	detectWithSPA  func(context.Context, string, string) ([]vpn.AuthOption, error)
+	detectWithSPA  func(context.Context, string, string) (vpn.GatewayAuth, error)
 	changePassword PasswordChanger
 	notifier       func(NotifyEvent)
 	logs           *LogStore
@@ -133,7 +132,6 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		config:         config,
 		secrets:        secrets,
 		connect:        connect,
-		detect:         vpn.DetectGateway,
 		detectWithSPA:  vpn.DetectGatewayWithSPA,
 		changePassword: vpn.ChangePassword,
 		logs:           NewLogStore(defaultLogCapacity),
@@ -161,12 +159,10 @@ func (s *Service) SetDetector(fn GatewayDetector) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if fn == nil {
-		s.detect = vpn.DetectGateway
 		s.detectWithSPA = vpn.DetectGatewayWithSPA
 		return
 	}
-	s.detect = fn
-	s.detectWithSPA = func(ctx context.Context, gateway, _ string) ([]vpn.AuthOption, error) {
+	s.detectWithSPA = func(ctx context.Context, gateway, _ string) (vpn.GatewayAuth, error) {
 		return fn(ctx, gateway)
 	}
 }
@@ -201,49 +197,47 @@ func (s *Service) notify(event NotifyEvent) {
 	})
 }
 
-func (s *Service) DetectGateway(ctx context.Context, gateway string) ([]vpn.AuthOption, error) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	detect := s.detect
-	s.mu.Unlock()
-	if detect == nil {
-		detect = vpn.DetectGateway
-	}
-	s.logs.Addf(LogInfo, "正在探测网关认证方式：%s", strings.TrimSpace(gateway))
-	options, err := detect(ctx, gateway)
-	if err != nil {
-		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%v", strings.TrimSpace(gateway), err)
-		return nil, err
-	}
-	s.logs.Addf(LogInfo, "网关认证方式探测完成（%s），共发现 %d 项", strings.TrimSpace(gateway), len(options))
-	return options, nil
+func (s *Service) DetectGateway(ctx context.Context, gateway string) (vpn.GatewayAuth, error) {
+	return s.DetectGatewayWithSPA(ctx, gateway, "")
 }
 
-func (s *Service) DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) ([]vpn.AuthOption, error) {
+func (s *Service) DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (vpn.GatewayAuth, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil, net.ErrClosed
+		return vpn.GatewayAuth{}, net.ErrClosed
 	}
 	detect := s.detectWithSPA
 	s.mu.Unlock()
-	if strings.TrimSpace(spaCode) == "" {
-		return s.DetectGateway(ctx, gateway)
-	}
 	if detect == nil {
 		detect = vpn.DetectGatewayWithSPA
 	}
-	s.logs.Addf(LogInfo, "正在探测网关认证方式：%s（已启用 SPA 安全码）", strings.TrimSpace(gateway))
-	options, err := detect(ctx, gateway, spaCode)
-	if err != nil {
-		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%v", strings.TrimSpace(gateway), err)
-		return nil, err
+	// Discovery can run as soon as a pasted address loses focus, before it
+	// has been validated. Never log URL credentials, paths or query strings.
+	raw := strings.TrimSpace(gateway)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
 	}
-	s.logs.Addf(LogInfo, "网关认证方式探测完成（%s），共发现 %d 项", strings.TrimSpace(gateway), len(options))
-	return options, nil
+	host := "<无效地址>"
+	if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+		host = u.Host
+	}
+	spaCode = strings.TrimSpace(spaCode)
+	if spaCode != "" {
+		s.logs.Addf(LogInfo, "正在探测网关认证方式：%s（已启用 SPA 安全码）", host)
+	} else {
+		s.logs.Addf(LogInfo, "正在探测网关认证方式：%s", host)
+	}
+	config, err := detect(ctx, gateway, spaCode)
+	if ctx.Err() == context.Canceled {
+		return vpn.GatewayAuth{}, context.Canceled
+	}
+	if err != nil {
+		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%v", host, err)
+		return vpn.GatewayAuth{}, err
+	}
+	s.logs.Addf(LogInfo, "网关认证方式探测完成（%s），共发现 %d 项", host, len(config.Options))
+	return config, nil
 }
 
 func (s *Service) Settings() store.Settings {

@@ -582,6 +582,57 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	}
 	savePNGBytesIfConfigured(t, "live_03_add_profile_modal.png", client.capturePNG(t, winID))
 
+	// Exercise the real detector from the native window against a public
+	// authConfig fixture. The default is deliberately not the first source.
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/passport/v1/public/authConfig" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{
+			"firstAuth":["auth/psw"],"defaultDomain":"local",
+			"authServerInfoList":[
+				{"authType":"auth/psw","authName":"企业统一身份认证","loginDomain":"corp"},
+				{"authType":"auth/smsCheckCode","authName":"短信验证","loginDomain":"sms"},
+				{"authType":"auth/psw","authName":"本地密码认证","loginDomain":"local"}
+			]}}`)
+	}))
+	defer gateway.Close()
+	client.setValue(t, winID, "field-profile-gateway", gateway.URL)
+	client.pressKey(t, winID, "btn-detect-gateway")
+	for until := time.Now().Add(5 * time.Second); ; {
+		client.idle(t, winID)
+		tree := client.tree(t, winID)
+		if domain, ok := tryFindNodeByKey(tree, "field-profile-domain"); ok && domain.Value == "本地密码认证 · local" {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("网关默认认证域未选中，当前值 %q", findNodeByKey(t, tree, "field-profile-domain").Value)
+		}
+	}
+	client.pressKey(t, winID, "field-profile-domain")
+	client.idle(t, winID)
+	options := client.tree(t, winID)
+	savePNGBytesIfConfigured(t, "live_03b_auth_domains.png", client.capturePNG(t, winID))
+	if treeHasLabel(options, "短信验证") {
+		t.Fatal("认证域中出现了仅用于二次验证的短信方式")
+	}
+	var corpID string
+	for _, n := range options.Nodes {
+		if n.Label == "企业统一身份认证 · corp" {
+			corpID = n.ID
+			break
+		}
+	}
+	if corpID == "" {
+		t.Fatal("认证域菜单缺少企业统一身份认证")
+	}
+	client.pressID(t, winID, corpID)
+	client.idle(t, winID)
+	if got := findNodeByKey(t, client.tree(t, winID), "field-profile-domain").Value; got != "企业统一身份认证 · corp" {
+		t.Fatalf("切换认证域后的显示值 = %q", got)
+	}
+
 	// Close modal
 	client.pressKey(t, winID, "btn-cancel-profile")
 	client.idle(t, winID)
@@ -824,12 +875,13 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 	}
 	defer service.Close()
 
-	service.SetDetector(func(_ context.Context, _ string) ([]vpn.AuthOption, error) {
-		return []vpn.AuthOption{
-			{AuthType: "auth/psw", AuthName: "密码登录", LoginDomain: "corp.example.com", Supported: true},
-			{AuthType: "auth/smsCheckCode", AuthName: "短信验证码", LoginDomain: "corp.example.com", Supported: true},
+	service.SetDetector(func(_ context.Context, _ string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "corp.example.com", Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", AuthName: "本地密码认证", LoginDomain: "local", Supported: true},
+			{AuthType: "auth/psw", AuthName: "企业统一身份认证", LoginDomain: "corp.example.com", Supported: true},
+			{AuthType: "auth/smsCheckCode", AuthName: "手机短信登录", LoginDomain: "sms", Supported: true},
 			{AuthType: "auth/wxwork", AuthName: "企业微信", Supported: false},
-		}, nil
+		}}, nil
 	})
 
 	if err := service.SaveProfileWithPassword(store.Profile{
@@ -942,7 +994,7 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, tt, "detected options shown", func() bool {
-		return tt.HasText("账号密码 · corp.example.com")
+		return tt.HasText("企业统一身份认证") && tt.HasText("corp.example.com")
 	})
 	if err := tt.Click("账号"); err != nil {
 		t.Fatal(err)

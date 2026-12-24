@@ -15,9 +15,9 @@ import (
 	"golang.org/x/net/proxy"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type memorySecrets struct {
@@ -145,6 +145,22 @@ func TestSaveProfileWithPasswordInMemoryWhenSecretsUnavailable(t *testing.T) {
 	}
 }
 
+func TestDetectGatewayRejectsSensitiveURLWithoutLoggingIt(t *testing.T) {
+	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if _, err := service.DetectGateway(t.Context(), "https://account:private@vpn.example.org:8443/callback?ticket=sample"); err == nil {
+		t.Fatal("gateway with credentials and query was accepted")
+	}
+	logs := service.Logs().FormatAll()
+	if !strings.Contains(logs, "vpn.example.org:8443") || strings.Contains(logs, "account") || strings.Contains(logs, "private") ||
+		strings.Contains(logs, "callback") || strings.Contains(logs, "ticket") {
+		t.Fatalf("unexpected discovery logs: %s", logs)
+	}
+}
+
 func TestStartAutoLoginAndDetectGateway(t *testing.T) {
 	var mu sync.Mutex
 	connected := make(map[string]int)
@@ -159,12 +175,12 @@ func TestStartAutoLoginAndDetectGateway(t *testing.T) {
 	}
 	defer service.Close()
 
-	service.SetDetector(func(_ context.Context, gw string) ([]vpn.AuthOption, error) {
-		return []vpn.AuthOption{{AuthType: "auth/psw", AuthName: "密码", Supported: true}}, nil
+	service.SetDetector(func(_ context.Context, gw string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "local", Options: []vpn.AuthOption{{AuthType: "auth/psw", LoginDomain: "local", AuthName: "密码", Supported: true}}}, nil
 	})
-	opts, err := service.DetectGateway(context.Background(), "vpn.example.org")
-	if err != nil || len(opts) != 1 || opts[0].AuthType != "auth/psw" {
-		t.Fatalf("DetectGateway = (%+v, %v)", opts, err)
+	config, err := service.DetectGateway(context.Background(), "vpn.example.org")
+	if err != nil || config.DefaultDomain != "local" || len(config.Options) != 1 || config.Options[0].AuthType != "auth/psw" {
+		t.Fatalf("DetectGateway = (%+v, %v)", config, err)
 	}
 
 	if err := service.SaveProfile(store.Profile{ID: "auto", Name: "Auto", Gateway: "vpn.example.org", Username: "auto", AutoLogin: true}); err != nil {

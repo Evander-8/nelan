@@ -2,6 +2,7 @@ package kit
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 	"time"
 
@@ -211,6 +212,39 @@ func TestSwitchAndControlledSwitch(t *testing.T) {
 		t.Fatalf("disabled ControlledSwitch fired click: %d", ctrlClicks)
 	}
 
+	assertCleanReactiveGraph(t, tt)
+}
+
+func TestFormattedSelectScrollsAndKeepsStableValues(t *testing.T) {
+	options := make([]string, 20)
+	for i := range options {
+		options[i] = "id-" + strconv.Itoa(i)
+	}
+	selected := ui.NewSignal(options[0])
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Padding(12)).Children(func() {
+			Select(selected, options, WithSelectWidth(320), WithAriaLabel("Domain"),
+				WithSelectFormat(func(id string) (string, string) { return "Office", id }))
+		})
+	}, 480, 360)
+	defer tt.Close()
+	if err := tt.Click("Domain"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(220 * time.Millisecond)
+	first, ok := tt.Find("Office · id-0")
+	if !ok || first.H < 24 {
+		t.Fatalf("first option missing or collapsed: %+v", first)
+	}
+	tt.Scroll(first.Center(), 0, 1000)
+	tt.Advance(320 * time.Millisecond)
+	if err := tt.Click("Office · id-19"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(220 * time.Millisecond)
+	if selected.Peek() != "id-19" || !tt.HasText("Office") || !tt.HasText("id-19") {
+		t.Fatalf("wrong value or label: %q, %v", selected.Peek(), tt.Texts())
+	}
 	assertCleanReactiveGraph(t, tt)
 }
 

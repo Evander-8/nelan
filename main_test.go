@@ -167,6 +167,12 @@ func reserveFreeLoopbackPort(t *testing.T) int {
 	return port
 }
 
+func testPasswordGateway(context.Context, string) (vpn.GatewayAuth, error) {
+	return vpn.GatewayAuth{Options: []vpn.AuthOption{
+		{AuthType: "auth/psw", AuthName: "密码登录", LoginDomain: "local", Supported: true},
+	}}, nil
+}
+
 func TestHomeControlCardsModesAndProfileAddDetect(t *testing.T) {
 	secrets := newMemSecrets()
 	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
@@ -175,11 +181,12 @@ func TestHomeControlCardsModesAndProfileAddDetect(t *testing.T) {
 	}
 	defer service.Close()
 
-	service.SetDetector(func(_ context.Context, gw string) ([]vpn.AuthOption, error) {
-		return []vpn.AuthOption{
+	service.SetDetector(func(_ context.Context, gw string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "corp.example.com", Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", AuthName: "其他认证源", LoginDomain: "other", Supported: true},
 			{AuthType: "auth/psw", AuthName: "密码登录", LoginDomain: "corp.example.com", Supported: true},
 			{AuthType: "auth/wxwork", AuthName: "企业微信", LoginDomain: "", Supported: false},
-		}, nil
+		}}, nil
 	})
 
 	proxyMode := app.NewProxyMode(&fakeProxySys{}, service.DialHTTPContext)
@@ -273,10 +280,10 @@ func TestHomeControlCardsModesAndProfileAddDetect(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, tt, "gateway detection finished", func() bool {
-		return tt.HasText("账号密码 · corp.example.com")
+		return tt.HasText("密码登录") && tt.HasText("corp.example.com")
 	})
-	if !tt.HasText("不支持：企业微信 (auth/wxwork)") {
-		t.Fatalf("未展示不支持的网关方式提示：%v", tt.Texts())
+	if tt.HasText("企业微信") || tt.HasText("其他认证源") {
+		t.Fatalf("未按默认域选择认证源：%v", tt.Texts())
 	}
 
 	if err := tt.Click("账号"); err != nil {
@@ -3493,6 +3500,7 @@ func TestTrayCompetingSubscriberAddProfileLoginAndSMSChallenge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
+	service.SetDetector(testPasswordGateway)
 
 	// Simulate main.go's tray tooltip watcher + another competing Changes() reader.
 	trayCtx, cancelTray := context.WithCancel(context.Background())

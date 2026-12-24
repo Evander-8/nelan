@@ -124,11 +124,11 @@ func authenticateATrust(
 	defer sess.httpClient.CloseIdleConnections()
 	sess.serverVersionInfo = data.ServerVersionInfo
 
-	isLogin, infos, err := sess.authConfigWith(ctx, false, true)
+	config, err := sess.authConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if isLogin == 1 {
+	if config.IsLogin == 1 {
 		username, err := sess.onlineInfo(ctx)
 		if err != nil {
 			return nil, err
@@ -137,30 +137,11 @@ func authenticateATrust(
 	}
 
 	method := strings.TrimSpace(settings.Method)
-	domain := strings.TrimSpace(settings.Domain)
-	if domain == "" {
-		for _, info := range infos {
-			if info.AuthType == method && strings.TrimSpace(info.LoginDomain) != "" {
-				domain = strings.TrimSpace(info.LoginDomain)
-				break
-			}
-		}
+	source, ok := config.gatewayAuth().Choose(method, settings.Domain)
+	if !ok {
+		return nil, fmt.Errorf("auth type/login domain combination not found: auth type: %s, login domain: %s", method, settings.Domain)
 	}
-	var found *auth.AuthInfo
-	for i := range infos {
-		info := &infos[i]
-		if info.AuthType != method {
-			continue
-		}
-		if domain == "" || strings.TrimSpace(info.LoginDomain) == domain {
-			found = info
-			domain = strings.TrimSpace(info.LoginDomain)
-			break
-		}
-	}
-	if found == nil {
-		return nil, fmt.Errorf("auth type/login domain combination not found: auth type: %s, login domain: %s", method, domain)
-	}
+	domain := source.LoginDomain
 
 	var step atrustAuthStep
 	switch method {
@@ -175,11 +156,11 @@ func authenticateATrust(
 			return nil, err
 		}
 	case "auth/cas":
-		if err := sess.loginCAS(ctx, found.LoginURL, domain); err != nil {
+		if err := sess.loginCAS(ctx, source.loginURL, domain); err != nil {
 			return nil, err
 		}
 	case "auth/httpsOauth2":
-		if err := sess.loginHTTPSOAuth2(ctx, found.LoginURL, domain); err != nil {
+		if err := sess.loginHTTPSOAuth2(ctx, source.loginURL, domain); err != nil {
 			return nil, err
 		}
 	default:
@@ -449,7 +430,7 @@ func (s *atrustPwdSession) checkPrimarySMS(ctx context.Context, code, phone, dom
 
 func (s *atrustPwdSession) completeSMS(ctx context.Context, step atrustAuthStep) (atrustAuthStep, error) {
 	if step.SMSMode == atrustSMSWithAuthID {
-		if _, _, err := s.authConfigWith(ctx, true, true); err != nil {
+		if _, err := s.authConfigWith(ctx, true, true); err != nil {
 			return atrustAuthStep{}, err
 		}
 	}
@@ -461,7 +442,7 @@ func (s *atrustPwdSession) completeSMS(ctx context.Context, step atrustAuthStep)
 		return atrustAuthStep{}, err
 	}
 	if step.SMSMode == atrustSMSWithoutAuthID {
-		if _, _, err := s.authConfigWith(ctx, true, true); err != nil {
+		if _, err := s.authConfigWith(ctx, true, true); err != nil {
 			return atrustAuthStep{}, err
 		}
 	}
@@ -891,7 +872,7 @@ func (s *atrustPwdSession) loginCAS(ctx context.Context, loginURL, domain string
 	if err := s.externalAuthRedirect(ctx, callback, "/passport/v1/auth/cas"); err != nil {
 		return err
 	}
-	_, _, err = s.authConfigWith(ctx, true, false)
+	_, err = s.authConfigWith(ctx, true, false)
 	return err
 }
 
@@ -907,7 +888,7 @@ func (s *atrustPwdSession) loginHTTPSOAuth2(ctx context.Context, loginURL, domai
 	if err := s.externalAuthRedirect(ctx, callback, "/passport/v1/auth/httpsOauth2"); err != nil {
 		return err
 	}
-	_, _, err = s.authConfigWith(ctx, true, false)
+	_, err = s.authConfigWith(ctx, true, false)
 	return err
 }
 
