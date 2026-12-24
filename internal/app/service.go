@@ -89,6 +89,7 @@ type connection struct {
 	passphrase       string
 	startup          bool
 	expiring         bool
+	rotated          bool // A refreshed SID may still need fresh tunnel setup if a node rejects it.
 }
 
 type Service struct {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"nelan/internal/store"
@@ -81,9 +80,20 @@ func (s *Service) monitorSessionWithInterval(ctx context.Context, profile store.
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, vpn.ErrSessionExpired) || errors.Is(err, vpn.ErrSessionRotated) {
-			s.replaceSession(profile, current, errors.Is(err, vpn.ErrSessionRotated))
+		if errors.Is(err, vpn.ErrSessionExpired) {
+			s.replaceSession(profile, current, false)
 			return
+		}
+		if errors.Is(err, vpn.ErrSessionRotated) {
+			// Refresh already installed the new SID for subsequent tunnel dials.
+			// Existing TCP streams do not need to be disconnected or reauthenticated.
+			s.mu.Lock()
+			current.rotated = true
+			s.mu.Unlock()
+			if err != vpn.ErrSessionRotated {
+				s.logs.Addf(LogWarn, "接入点「%s」会话已续期，保存新会话失败", profile.Name)
+			}
+			err = nil
 		}
 		retry = err != nil
 		if err != nil {
@@ -98,7 +108,7 @@ func (s *Service) monitorSessionWithInterval(ctx context.Context, profile store.
 	}
 }
 
-func (s *Service) replaceSession(profile store.Profile, current *connection, rotated bool) {
+func (s *Service) replaceSession(profile store.Profile, current *connection, tryResume bool) {
 	s.mu.Lock()
 	if s.closed || s.connections[profile.ID] != current {
 		s.mu.Unlock()
@@ -118,25 +128,19 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 			savedPassphrase = string(val)
 		}
 	}
-	if rotated {
-		s.logs.Addf(LogInfo, "接入点「%s」会话已续期轮换", profile.Name)
+	if tryResume {
+		s.logs.Addf(LogWarn, "接入点「%s」隧道拒绝了续期后的会话", profile.Name)
 	} else {
 		s.logs.Addf(LogWarn, "接入点「%s」会话已过期", profile.Name)
 	}
 
 	if !autoReconnect {
-		var nextResume []byte
-		if rotated {
-			nextResume = slices.Clone(current.resume)
-		} else {
-			nextResume = s.preserveSessionWithoutSIDLocked(profile, current.resume)
-		}
 		next := &connection{
 			status:     Offline,
 			problem:    "连接已断开（自动重连已关闭）",
 			resources:  current.resources,
 			passphrase: current.passphrase,
-			resume:     nextResume,
+			resume:     s.preserveSessionWithoutSIDLocked(profile, current.resume),
 		}
 		s.connections[profile.ID] = next
 		s.rebuildLocked()
@@ -156,7 +160,7 @@ func (s *Service) replaceSession(profile store.Profile, current *connection, rot
 	}
 
 	var preservedResume []byte
-	if rotated && len(current.resume) != 0 {
+	if tryResume && len(current.resume) != 0 {
 		renewCtx, renewCancel := context.WithCancel(context.Background())
 		renewConn := &connection{
 			status:     Connecting,
@@ -270,8 +274,9 @@ func (s *Service) handleSessionExpired(id string, current *connection) {
 	}
 	current.expiring = true
 	profile := s.config.Profiles[index]
+	tryResume := current.rotated
 	s.workers.Go(func() {
-		s.replaceSession(profile, current, false)
+		s.replaceSession(profile, current, tryResume)
 	})
 	s.mu.Unlock()
 }

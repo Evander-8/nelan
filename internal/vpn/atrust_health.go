@@ -15,7 +15,7 @@ import (
 
 var (
 	ErrSessionExpired = errors.New("aTrust 会话已过期")
-	ErrSessionRotated = errors.New("aTrust 会话已续期，需要重建隧道")
+	ErrSessionRotated = errors.New("aTrust 会话已续期")
 )
 
 type sessionHealth struct {

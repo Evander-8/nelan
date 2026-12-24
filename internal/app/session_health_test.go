@@ -32,6 +32,78 @@ func (s *healthTestSession) CheckSession(ctx context.Context) error {
 	return nil
 }
 
+func TestSuccessfulRotationKeepsMonitoringWithoutReconnecting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		auto bool
+		err  error
+	}{
+		{"manual", false, vpn.ErrSessionRotated},
+		{"automatic", true, vpn.ErrSessionRotated},
+		{"vault failure", true, errors.Join(vpn.ErrSessionRotated, errors.New("save failed"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts, notifications atomic.Int32
+			service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil,
+				func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+					attempts.Add(1)
+					return nil, errors.New("unexpected login")
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer service.Close()
+			settings := service.Settings()
+			settings.AutoReconnect = store.BoolPtr(tc.auto)
+			if err := service.UpdateSettings(settings); err != nil {
+				t.Fatal(err)
+			}
+			service.SetNotifier(func(NotifyEvent) { notifications.Add(1) })
+			profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test"}
+			if err := service.SaveProfile(profile); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			nextCheck := make(chan struct{})
+			sess := &healthTestSession{}
+			current := &connection{status: Online, session: sess, cancel: cancel}
+			service.connections["a"] = current
+			sess.checkFunc = func(ctx context.Context) error {
+				service.mu.Lock()
+				if current.resume == nil {
+					current.resume = []byte("rotated")
+					service.mu.Unlock()
+					return tc.err
+				}
+				service.mu.Unlock()
+				close(nextCheck)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				service.monitorSessionWithInterval(ctx, profile, current, sess, func() time.Duration { return time.Millisecond })
+			}()
+			select {
+			case <-nextCheck:
+			case <-done:
+				t.Fatal("successful refresh stopped the monitor")
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing next check after rotation")
+			}
+			cancel()
+			<-done
+			if service.connections["a"] != current || current.status != Online || sess.closed ||
+				string(current.resume) != "rotated" || attempts.Load() != 0 || notifications.Load() != 0 {
+				t.Fatalf("rotation interrupted the connection, status=%s closed=%t attempts=%d notifications=%d",
+					current.status, sess.closed, attempts.Load(), notifications.Load())
+			}
+		})
+	}
+}
+
 func TestRotateSessionKeepsOtherGatewayConnected(t *testing.T) {
 	old, refreshed, other := &healthTestSession{}, &healthTestSession{}, &healthTestSession{}
 	connector := func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
@@ -53,16 +125,28 @@ func TestRotateSessionKeepsOtherGatewayConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, cancel := context.WithCancel(context.Background())
-	current := &connection{status: Online, session: old, cancel: cancel, resume: []byte("rotated")}
+	current := &connection{status: Online, session: old, cancel: cancel, resume: []byte("rotated"), rotated: true}
 	service.connections["a"] = current
 	service.connections["b"] = &connection{status: Online, session: other}
-	service.replaceSession(profile, current, true)
+	// A node explicitly rejected the rotated SID on the next tunnel dial.
+	service.handleSessionExpired("a", current)
+	deadline := time.After(2 * time.Second)
+	for {
+		service.mu.Lock()
+		resumed := service.connections["a"].session == refreshed
+		service.mu.Unlock()
+		if resumed {
+			break
+		}
+		select {
+		case <-service.Changes():
+		case <-deadline:
+			t.Fatal("未换成续期后的会话")
+		}
+	}
 	state := service.State()
 	if state.Profiles[0].Status != Online || state.Profiles[1].Status != Online || other.closed {
 		t.Fatalf("续期后状态：%+v", state.Profiles)
-	}
-	if service.connections["a"].session != refreshed {
-		t.Fatal("未换成续期后的会话")
 	}
 }
 

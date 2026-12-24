@@ -172,7 +172,18 @@ func (s *Session) dialTCPTunnel(ctx context.Context, selector client.DomainResou
 	if err != nil {
 		return nil, err
 	}
+	conn, err := s.connectTCPTunnel(ctx, nodeAddr, sid, selector, domain, addr)
+	if errors.Is(err, ErrSessionExpired) && ctx.Err() == nil {
+		// A refresh can finish while the node is authenticating the old SID.
+		// No user data has been sent. Retry only this handshake, at most once.
+		if fresh := s.currentSID(); fresh != "" && fresh != sid {
+			return s.connectTCPTunnel(ctx, nodeAddr, fresh, selector, domain, addr)
+		}
+	}
+	return conn, err
+}
 
+func (s *Session) connectTCPTunnel(ctx context.Context, nodeAddr, sid string, selector client.DomainResource, domain string, addr *net.TCPAddr) (net.Conn, error) {
 	rawConn, err := s.dialUnderlay(ctx, "tcp", nodeAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)

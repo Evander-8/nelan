@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -49,7 +50,7 @@ func startMockTCPTunnelServer(t *testing.T, onConn func(net.Conn)) string {
 	return ln.Addr().String()
 }
 
-func readTunnelHandshake(t *testing.T, r *bufio.Reader) {
+func readTunnelHandshake(t *testing.T, r *bufio.Reader) []byte {
 	t.Helper()
 	hdr := make([]byte, 5)
 	if _, err := io.ReadFull(r, hdr); err != nil {
@@ -90,6 +91,7 @@ func readTunnelHandshake(t *testing.T, r *bufio.Reader) {
 	default:
 		t.Fatalf("unexpected dest atyp: %#x", destHdr[3])
 	}
+	return authBody
 }
 
 func writeTunnelAuthReply(t *testing.T, w io.Writer, body string) {
@@ -134,6 +136,77 @@ func newTestTunnelSession(nodeAddr string, zeroRTT bool) *Session {
 				selector: client.DomainResource{AppID: "app-ip", NodeGroupID: "g1"},
 			},
 		},
+	}
+}
+
+func TestTunnelSessionRotationDuringHandshake(t *testing.T) {
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-2", Path: "/"})
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+	}))
+	defer gateway.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	handshakes := make(chan string, 5)
+	refresh := make(chan *Session, 1)
+	nodeAddr := startMockTCPTunnelServer(t, func(c net.Conn) {
+		reader := bufio.NewReader(c)
+		var req tcpTunnelAuthRequest
+		if err := json.Unmarshal(readTunnelHandshake(t, reader), &req); err != nil {
+			t.Error(err)
+			return
+		}
+		handshakes <- req.SID
+		if req.DestAddr == "10.0.0.10:81" && req.SID == "sid-1" {
+			select {
+			case sess := <-refresh:
+				if err := sess.CheckSession(ctx); !errors.Is(err, ErrSessionRotated) {
+					t.Errorf("refresh = %v", err)
+				}
+			case <-ctx.Done():
+				return
+			}
+			writeTunnelAuthReply(t, c, `{"code":10000004,"message":"session expired"}`)
+			return
+		}
+		writeTunnelAuthReply(t, c, `{"code":0}`)
+		_, _ = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 80})
+		_, _ = io.Copy(c, reader)
+	})
+	sess := newTestTunnelSession(nodeAddr, false)
+	sess.health.gateway = strings.TrimPrefix(gateway.URL, "https://")
+	sess.health.dial = sess.dialUnderlay
+	sess.health.data.DeviceID = "dev-1"
+	refresh <- sess
+	var streams []net.Conn
+	for _, port := range []string{"80", "81", "82"} {
+		conn, err := sess.DialContext(ctx, "tcp", "10.0.0.10:"+port)
+		if err != nil {
+			t.Fatalf("dial port %s: %v", port, err)
+		}
+		defer conn.Close()
+		streams = append(streams, conn)
+	}
+	// After the SID changes, the previously established stream still works.
+	for _, conn := range streams {
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		if _, err := conn.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		var reply [2]byte
+		if _, err := io.ReadFull(conn, reply[:]); err != nil || string(reply[:]) != "ok" {
+			t.Errorf("echo after refresh: %q, %v", reply, err)
+		}
+	}
+	for i, want := range []string{"sid-1", "sid-1", "sid-2", "sid-2"} {
+		select {
+		case got := <-handshakes:
+			if got != want {
+				t.Fatalf("handshake %d SID = %q, want %q", i, got, want)
+			}
+		default:
+			t.Fatalf("missing handshake %d", i)
+		}
 	}
 }
 
