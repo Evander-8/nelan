@@ -42,32 +42,19 @@ type atrustAuthStep struct {
 }
 
 func atrustStepFromData(data atrustModifyPwdData) atrustAuthStep {
-	step := atrustAuthStep{Service: data.NextService}
-
-	var selected *atrustAuthServiceInfo
-	for i := range data.NextServiceList {
-		service := &data.NextServiceList[i]
-		if step.Service != "" && service.AuthType == step.Service {
-			selected = service
-			break
-		}
+	step := atrustAuthStep{Service: strings.TrimSpace(data.NextService)}
+	if step.Service == "" && len(data.NextServiceList) > 0 {
+		step.Service = data.NextServiceList[0].AuthType
 	}
-	if selected == nil && len(data.NextServiceList) > 0 {
-		selected = &data.NextServiceList[0]
+	if step.Service == "auth/token" {
+		return atrustTokenStep(data.NextServiceList)
 	}
-	if selected != nil {
-		step.AuthID = selected.AuthID
-		switch step.Service {
-		case "":
-			step.Service = selected.AuthType
-		case "auth/token":
-			switch selected.AuthType {
-			case "auth/totp", "auth/radius", "auth/challenge":
-				step.Service = selected.AuthType
-			case "auth/token":
-				if selected.SubType == "totp" {
-					step.Service = "auth/totp"
-				}
+	if len(data.NextServiceList) > 0 {
+		step.AuthID = data.NextServiceList[0].AuthID
+		for _, service := range data.NextServiceList {
+			if service.AuthType == step.Service {
+				step.AuthID = service.AuthID
+				break
 			}
 		}
 	}
@@ -85,6 +72,30 @@ func atrustStepFromData(data atrustModifyPwdData) atrustAuthStep {
 		}
 	}
 	return step
+}
+
+func atrustTokenStep(services []atrustAuthServiceInfo) atrustAuthStep {
+	// A bare auth/token can be a TOTP challenge. Never guess when the
+	// gateway explicitly names an unsupported method.
+	if len(services) == 0 {
+		return atrustAuthStep{Service: "auth/totp"}
+	}
+	fallback := atrustAuthStep{Service: "auth/token"}
+	for _, service := range services {
+		kind := strings.ToLower(strings.TrimSpace(service.AuthType))
+		if kind == "auth/token" || kind == "" {
+			kind = strings.ToLower(strings.TrimSpace(service.SubType))
+		}
+		kind = strings.TrimPrefix(kind, "auth/")
+		switch kind {
+		case "totp", "radius", "challenge":
+			return atrustAuthStep{Service: "auth/" + kind, AuthID: service.AuthID}
+		case "", "default":
+			// A more specific entry may follow the generic one.
+			fallback = atrustAuthStep{Service: "auth/totp", AuthID: service.AuthID}
+		}
+	}
+	return fallback
 }
 
 type atrustLoginResult struct {
@@ -151,15 +162,14 @@ func authenticateATrust(
 		return nil, fmt.Errorf("auth type/login domain combination not found: auth type: %s, login domain: %s", method, domain)
 	}
 
+	var step atrustAuthStep
 	switch method {
 	case "auth/psw":
 		data, err := sess.loginPassword(ctx, settings.Username, settings.Password, domain)
 		if err != nil {
 			return nil, err
 		}
-		if data.NextService != "" {
-			sess.nextService = data.NextService
-		}
+		step = atrustStepFromData(data)
 	case "auth/smsCheckCode":
 		if err := sess.loginPrimarySMS(ctx, settings.Phone, domain); err != nil {
 			return nil, err
@@ -179,7 +189,7 @@ func authenticateATrust(
 	if err := sess.reportEnv(ctx); err != nil {
 		return nil, err
 	}
-	if err := sess.continueAuth(ctx, atrustAuthStep{Service: sess.nextService}); err != nil {
+	if err := sess.continueAuth(ctx, step); err != nil {
 		return nil, err
 	}
 	username, err := sess.onlineInfo(ctx)
@@ -261,7 +271,7 @@ func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep
 		case "auth/modifyPwd":
 			return errATrustModifyPwdRequired
 		case "auth/token":
-			return errors.New("token authentication type is missing")
+			return errors.New("网关要求暂不支持的令牌认证类型")
 		default:
 			return fmt.Errorf("unsupported next authentication service: %s", step.Service)
 		}
