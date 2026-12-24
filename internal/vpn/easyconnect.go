@@ -19,12 +19,13 @@ import (
 )
 
 type easyConnectClient struct {
-	client   *easyconnect.Client
-	tcpOnly  bool
-	l3       *easyConnectL3Stack
-	hosts    map[string][]net.IP
-	resolver *net.Resolver
-	expired  atomic.Bool
+	client     *easyconnect.Client
+	tcpOnly    bool
+	l3         *easyConnectL3Stack
+	hosts      map[string][]net.IP
+	resolver   *net.Resolver
+	expired    atomic.Bool
+	unregister func()
 }
 
 func (ec *easyConnectClient) isExpired() bool {
@@ -43,6 +44,9 @@ func (ec *easyConnectClient) Close() {
 	}
 	if ec.client != nil {
 		ec.client.Close()
+	}
+	if ec.unregister != nil {
+		ec.unregister()
 	}
 }
 
@@ -114,6 +118,12 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 	unexpectedChallenge := func() error {
 		return errors.New("EasyConnect 隧道初始化阶段收到了意外的二次验证请求")
 	}
+	unregister := easyConnectGateways.register(server)
+	defer func() {
+		if unregister != nil {
+			unregister()
+		}
+	}()
 	ec := easyconnect.NewClient(easyconnect.Options{
 		Server:    server,
 		SessionID: twfID,
@@ -174,10 +184,11 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 	hosts := normalizeEasyConnectHosts(rawHosts)
 
 	wrapper := &easyConnectClient{
-		client:  ec,
-		tcpOnly: tcpOnly,
-		l3:      l3,
-		hosts:   hosts,
+		unregister: unregister,
+		client:     ec,
+		tcpOnly:    tcpOnly,
+		l3:         l3,
+		hosts:      hosts,
 	}
 
 	if servers, _ := ec.DNSServers(); len(servers) > 0 {
@@ -189,6 +200,7 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 		}
 	}
 
+	unregister = nil // the session owns the registration now
 	return &Session{
 		ec:           wrapper,
 		underlay:     transport,

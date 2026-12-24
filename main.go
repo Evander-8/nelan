@@ -22,12 +22,14 @@ import (
 	"nelan/internal/tun"
 	"nelan/internal/ui"
 	"nelan/internal/updater"
+	"nelan/internal/vpn"
 )
 
 func main() {
 	if runTUNHelper() {
 		return
 	}
+	vpn.ConfigureGatewayHTTP()
 	if runMain() {
 		platform.ExitClean(0)
 	}
