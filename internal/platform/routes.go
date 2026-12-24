@@ -106,12 +106,34 @@ func (r *Routes) Install(ctx context.Context, interfaceName string, prefixes []n
 	} else if found {
 		return fmt.Errorf("存在未完成的路由恢复日志 %s，请先移除旧路由再安装新路由", r.journalPath)
 	}
+	toInstall, err := r.pending(ctx, routes)
+	if err != nil {
+		return err
+	}
+	entry := routesJournal{Version: journalVersion, Interface: interfaceName}
+	for _, route := range toInstall {
+		entry.Written = append(entry.Written, route)
+		if err := writeRoutesJournal(r.journalPath, entry); err != nil {
+			return r.rollback(ctx, fmt.Errorf("写入路由恢复日志失败：%w", err))
+		}
+		if err := retryWrite(ctx, func(ctx context.Context) error {
+			return r.backend.Install(ctx, route)
+		}); err != nil {
+			return r.rollback(ctx, fmt.Errorf("安装路由 %s 失败：%w", route.Prefix, err))
+		}
+	}
+	return nil
+}
+
+// pending also runs before a macOS authorization prompt. Always check again
+// inside Install because the system table can change while the user decides.
+func (r *Routes) pending(ctx context.Context, routes []Route) ([]Route, error) {
 	var conflicts RouteConflictError
 	var toInstall []Route
 	for _, route := range routes {
 		existing, err := r.backend.Lookup(ctx, route.Prefix)
 		if err != nil {
-			return fmt.Errorf("读取前缀 %s 的现有路由失败：%w", route.Prefix, err)
+			return nil, fmt.Errorf("读取前缀 %s 的现有路由失败：%w", route.Prefix, err)
 		}
 		if len(existing) == 0 {
 			toInstall = append(toInstall, route)
@@ -128,21 +150,9 @@ func (r *Routes) Install(ctx context.Context, interfaceName string, prefixes []n
 		}
 	}
 	if len(conflicts.Existing) > 0 {
-		return &conflicts
+		return nil, &conflicts
 	}
-	entry := routesJournal{Version: journalVersion, Interface: interfaceName}
-	for _, route := range toInstall {
-		entry.Written = append(entry.Written, route)
-		if err := writeRoutesJournal(r.journalPath, entry); err != nil {
-			return r.rollback(ctx, fmt.Errorf("写入路由恢复日志失败：%w", err))
-		}
-		if err := retryWrite(ctx, func(ctx context.Context) error {
-			return r.backend.Install(ctx, route)
-		}); err != nil {
-			return r.rollback(ctx, fmt.Errorf("安装路由 %s 失败：%w", route.Prefix, err))
-		}
-	}
-	return nil
+	return toInstall, nil
 }
 
 // Remove deletes the routes a previous Install wrote. A route the user or
@@ -216,6 +226,10 @@ func planRoutes(interfaceName string, prefixes []netip.Prefix) ([]Route, error) 
 	if err := validateInterfaceName(interfaceName); err != nil {
 		return nil, err
 	}
+	return planPrefixes(interfaceName, prefixes)
+}
+
+func planPrefixes(interfaceName string, prefixes []netip.Prefix) ([]Route, error) {
 	if len(prefixes) == 0 {
 		return nil, errors.New("路由列表为空，没有可安装的路由")
 	}
