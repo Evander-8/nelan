@@ -312,8 +312,19 @@ func TestProfileAuthOfflineManualAndAutomaticDomain(t *testing.T) {
 	clickAuthControl(t, tt, "编辑 办公网")
 	clickAuthControl(t, tt, "认证域")
 	clickAuthControl(t, tt, automaticDomain)
+	if tt.HasText("手动认证域") || !tt.HasText(automaticDomain) {
+		t.Fatal("switching to automatic did not dismiss the manual domain field")
+	}
 	clickAuthControl(t, tt, "保存接入点")
-	waitForAuthText(t, tt, "编辑 办公网")
+	// The home card's edit button is already present behind the modal.
+	// The editor only closes after this save has completed successfully.
+	deadline := time.Now().Add(3 * time.Second)
+	for tt.HasText("编辑接入点") {
+		tt.Advance(20 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("saving the automatic domain did not close the editor: %v", tt.Texts())
+		}
+	}
 	if got := svc.State().Profiles[0].Domain; got != "" {
 		t.Fatalf("automatic selection retained stale domain %q", got)
 	}
