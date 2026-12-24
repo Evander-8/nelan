@@ -747,6 +747,66 @@ func (m *mockRouteSession) DialContext(context.Context, string, string) (net.Con
 }
 func (m *mockRouteSession) Close() error { return nil }
 
+func TestOverrideScopeFollowsProfileIDAcrossDuplicateNamesAndRename(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil,
+		func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+			return &mockRouteSession{resources: []routing.Resource{{
+				AppID: "office", Domain: settings.Username + ".internal.test", Protocol: "tcp", FirstPort: 443, LastPort: 443,
+			}}}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	for _, id := range []string{"first", "second"} {
+		p := store.Profile{ID: id, Name: "办公网", Gateway: id + ".example.test", Username: id, SOCKSEnabled: true}
+		if err := svc.SaveProfile(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Connect(id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.SetChoice(routing.Target{Network: "tcp", Host: "pinned.test", Port: 443}, "second"); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	clickAuthControl(t, tt, "覆写")
+	clickAuthControl(t, tt, "仅在线")
+	waitForAuthText(t, tt, "2 域名")
+	clickAuthControl(t, tt, "接入点范围")
+	clickAuthControl(t, tt, "办公网 · #2 second.example.test")
+	checkSecond := func() {
+		t.Helper()
+		if tt.HasText("first.internal.test") || !tt.HasText("second.internal.test") || !tt.HasText("port: 1082") {
+			t.Fatalf("wrong profile exported: %v", tt.Texts())
+		}
+	}
+	checkSecond()
+	if err := svc.Disconnect("second", false); err != nil {
+		t.Fatal(err)
+	}
+	p := svc.State().Profiles[1].Profile
+	p.Name = "研发网"
+	if err := svc.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	waitForAuthText(t, tt, "nelan-研发网")
+	if !tt.HasText("pinned.test:443 → 研发网 ×") {
+		t.Fatal("pinned route still shows the old profile name")
+	}
+	checkSecond()
+	if err := svc.DeleteProfile("second"); err != nil {
+		t.Fatal(err)
+	}
+	waitForAuthText(t, tt, "全部接入点")
+	if !tt.HasText("first.internal.test") || tt.HasText("second.internal.test") {
+		t.Fatal("deleting the selected profile should reset the scope to all profiles")
+	}
+}
+
 func TestOverrideRouteTestCardNoVerticalJump(t *testing.T) {
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
 		return &mockRouteSession{

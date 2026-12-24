@@ -299,7 +299,7 @@ type workspace struct {
 	logsSearchEl   ui.Element
 
 	overrideFormat      *ui.Signal[string]
-	overrideScopeLabel  *ui.Signal[string]
+	overrideScopeID     *ui.Signal[string]
 	overrideProxyName   *ui.Signal[string]
 	overrideNoResolve   *ui.Signal[bool]
 	overrideComments    *ui.Signal[bool]
@@ -405,7 +405,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			logsSearch:     ui.NewSignal(""),
 
 			overrideFormat:      ui.NewSignal(string(routing.OverrideJS)),
-			overrideScopeLabel:  ui.NewSignal(overrideScopeAllLabel),
+			overrideScopeID:     ui.NewSignal(""),
 			overrideProxyName:   ui.NewSignal("nelan"),
 			overrideNoResolve:   ui.NewSignal(true),
 			overrideComments:    ui.NewSignal(true),
@@ -611,18 +611,8 @@ func (w *workspace) handleStateTransition(prev, next app.State, c *ui.Context) {
 		w.appsTabID.Set(pickDefaultAppsTab(next, ""))
 	}
 
-	curScope := w.overrideScopeLabel.Peek()
-	if curScope != "" && curScope != overrideScopeAllLabel {
-		scopeValid := false
-		for _, p := range next.Profiles {
-			if p.Name == curScope {
-				scopeValid = true
-				break
-			}
-		}
-		if !scopeValid {
-			w.overrideScopeLabel.Set(overrideScopeAllLabel)
-		}
+	if id := w.overrideScopeID.Peek(); id != "" && lookup(next, id).ID == "" {
+		w.overrideScopeID.Set("")
 	}
 }
 

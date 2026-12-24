@@ -100,6 +100,29 @@ var (
 	)
 )
 
+func overrideScopeName(st app.State, id string) (string, string) {
+	if id == "" {
+		return overrideScopeAllLabel, ""
+	}
+	p := lookup(st, id)
+	if p.ID == "" {
+		return "", ""
+	}
+	duplicate := p.Name == overrideScopeAllLabel
+	var position int
+	for i, other := range st.Profiles {
+		if other.ID == id {
+			position = i + 1
+		} else if other.Name == p.Name {
+			duplicate = true
+		}
+	}
+	if duplicate {
+		return p.Name, fmt.Sprintf("#%d %s", position, strings.TrimPrefix(p.Gateway, "https://"))
+	}
+	return p.Name, ""
+}
+
 func (w *workspace) renderOverridePage() {
 	c := ui.Current()
 
@@ -113,16 +136,6 @@ func (w *workspace) renderOverridePage() {
 
 	overrideResult := ui.NewMemo(func() routing.OverrideResult {
 		st := w.state.Get()
-		scopeLabel := w.overrideScopeLabel.Get()
-		profileID := ""
-		if scopeLabel != "" && scopeLabel != overrideScopeAllLabel {
-			for _, p := range st.Profiles {
-				if p.Name == scopeLabel {
-					profileID = p.ID
-					break
-				}
-			}
-		}
 
 		settings := store.NormalizeSettings(w.service.Settings())
 		storeProfiles := make([]store.Profile, len(st.Profiles))
@@ -166,7 +179,7 @@ func (w *workspace) renderOverridePage() {
 			ProxyName:       w.overrideProxyName.Get(),
 			ListenHost:      listenHost,
 			ListenPort:      listenPort,
-			ProfileID:       profileID,
+			ProfileID:       w.overrideScopeID.Get(),
 			OnlyEnabled:     w.overrideOnlyEnabled.Get(),
 			OnlyOnline:      w.overrideOnlyOnline.Get(),
 			NoResolve:       w.overrideNoResolve.Get(),
@@ -276,15 +289,17 @@ func (w *workspace) renderOverridePage() {
 						style.Gap(5),
 						style.Reverse(true),
 					).Children(func() {
-						kit.SelectDynamic(w.overrideScopeLabel, func() []string {
+						kit.SelectDynamic(w.overrideScopeID, func() []string {
 							st := w.state.Get()
-							opts := make([]string, 0, 1+len(st.Profiles))
-							opts = append(opts, overrideScopeAllLabel)
+							opts := make([]string, 1, 1+len(st.Profiles)) // empty ID selects all profiles
 							for _, p := range st.Profiles {
-								opts = append(opts, p.Name)
+								opts = append(opts, p.ID)
 							}
 							return opts
 						},
+							kit.WithSelectFormat(func(id string) (string, string) {
+								return overrideScopeName(w.state.Get(), id)
+							}),
 							kit.WithSelectSize(kit.SizeMD),
 							kit.WithFullWidth(),
 							kit.WithKey("select-override-scope"),
@@ -553,18 +568,20 @@ func (w *workspace) renderOverridePage() {
 						ui.Text("已固定归属：").Style(kit.TextCaption, style.NoShrink(true))
 						ui.For(func() []store.Choice {
 							return w.state.Get().Choices
-						}, func(ch store.Choice) string {
-							return ch.Target.Address() + ":" + ch.ProfileID
+						}, func(ch store.Choice) store.Choice {
+							return ch
 						}, func(ch store.Choice) {
 							choice := ch
-							profileName := lookup(w.state.Peek(), choice.ProfileID).Name
-							if profileName == "" {
-								profileName = choice.ProfileID
+							pillText := func() string {
+								profileName := lookup(w.state.Get(), choice.ProfileID).Name
+								if profileName == "" {
+									profileName = choice.ProfileID
+								}
+								return fmt.Sprintf("%s → %s ×", choice.Target.Address(), profileName)
 							}
-							pillText := fmt.Sprintf("%s → %s ×", choice.Target.Address(), profileName)
 							ui.ButtonBase().
 								Label("移除路由归属 " + choice.Target.Address()).
-								Key("choice-pill-" + choice.Target.Address()).
+								Key("choice-pill-" + choice.Target.Network + "-" + choice.Target.Address()).
 								BaseStyle(choicePillStyle).
 								OnClick(func() {
 									w.run(func() error {
