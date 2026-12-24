@@ -234,7 +234,7 @@ func (s *Service) DetectGatewayWithSPA(ctx context.Context, gateway, spaCode str
 		return vpn.GatewayAuth{}, context.Canceled
 	}
 	if err != nil {
-		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%v", host, err)
+		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%s", host, vpn.ErrorDetail(err))
 		return vpn.GatewayAuth{}, err
 	}
 	s.logs.Addf(LogInfo, "网关认证方式探测完成（%s），共发现 %d 项", host, len(config.Options))

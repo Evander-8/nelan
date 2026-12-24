@@ -73,7 +73,7 @@ func (s *Service) monitorSession(ctx context.Context, profile store.Profile, cur
 			if errors.Is(err, context.DeadlineExceeded) {
 				s.logs.Addf(LogWarn, "接入点「%s」健康检查超时", profile.Name)
 			} else {
-				s.logs.Addf(LogWarn, "接入点「%s」健康检查失败：%v", profile.Name, err)
+				s.logs.Addf(LogWarn, "接入点「%s」健康检查失败：%s", profile.Name, vpn.ErrorDetail(err))
 			}
 		}
 		interval = s.healthCheckInterval()

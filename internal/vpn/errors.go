@@ -14,12 +14,14 @@ import (
 )
 
 var (
-	codeMsgPattern     = regexp.MustCompile(`^([A-Za-z0-9_/ -]+?)\s+failed with code\s+(-?\d+)(?::\s*(.*))?$`)
-	httpStatusPattern  = regexp.MustCompile(`(?:HTTP status|HTTP|invalid status code:)\s*(\d{3})`)
-	captchaFailPattern = regexp.MustCompile(`captcha verification failed after (\d+) attempts`)
-	chainLimitPattern  = regexp.MustCompile(`authentication chain exceeded (\d+) steps`)
-	xmlTagCache        = map[string]*regexp.Regexp{}
-	secretKVPattern    = regexp.MustCompile(`(?i)\b(twfid|sid|cookie|set-cookie|password|svpn_password|csrf|csrf_rand_code|rsa_encrypt_key|token)\s*[:=]\s*[^\s;,&]+`)
+	codeMsgPattern       = regexp.MustCompile(`^([A-Za-z0-9_/ -]+?)\s+failed with code\s+(-?\d+)(?::\s*(.*))?$`)
+	httpStatusPattern    = regexp.MustCompile(`(?:HTTP status|HTTP|invalid status code:)\s*(\d{3})`)
+	captchaFailPattern   = regexp.MustCompile(`captcha verification failed after (\d+) attempts`)
+	chainLimitPattern    = regexp.MustCompile(`authentication chain exceeded (\d+) steps`)
+	xmlTagCache          = map[string]*regexp.Regexp{}
+	secretHeaderPattern  = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)\s*:[^\r\n]*`)
+	callbackQueryPattern = regexp.MustCompile(`(?i)([?&](?:code|state|data|ticket)=)[^&\s"']+`)
+	secretKVPattern      = regexp.MustCompile(`(?i)\b(twfid|sid|session[_-]?id|cookie|set-cookie|(?:old|new|svpn)?[_-]?password|pripsw|newpsw|csrf(?:[_-]?token|_rand_code)?|rsa_encrypt_key|(?:access|refresh|id|totp|radius)?[_-]?token|ticket|spa(?:secret|code))["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;,&]+)`)
 )
 
 func init() {
@@ -315,12 +317,25 @@ func cutErrorBody(full, marker string) (string, bool) {
 	return strings.TrimSpace(rest), true
 }
 
+// ErrorDetail is the display form of gateway errors, including errors from
+// transports that might include a complete login callback URL.
+func ErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeDetail(err.Error(), 512)
+}
+
 func sanitizeDetail(raw string, maxRunes int) string {
-	s := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	// Keep header boundaries until multi-value cookies and authorization
+	// headers have been removed. Redact before truncating quoted values.
+	s := secretHeaderPattern.ReplaceAllString(raw, "$1=[redacted]")
+	s = callbackQueryPattern.ReplaceAllString(s, "$1[redacted]")
+	s = secretKVPattern.ReplaceAllString(s, "$1=[redacted]")
+	s = strings.Join(strings.Fields(s), " ")
 	if s == "" {
 		return ""
 	}
-	s = secretKVPattern.ReplaceAllString(s, "$1=[redacted]")
 	if maxRunes > 0 && utf8.RuneCountInString(s) > maxRunes {
 		runes := []rune(s)
 		s = string(runes[:maxRunes]) + "…"

@@ -207,7 +207,7 @@ func (s *Service) dialProfileTunnel(ctx context.Context, profileID, network, add
 	scope := formatTunnelScope(profileName, appName)
 	conn, err := session.DialContext(vpn.WithDisabledApps(ctx, disabled), target.Network, target.Address())
 	if err != nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, err)
+		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%s", source, scope, dest, vpn.ErrorDetail(err))
 		if errors.Is(err, vpn.ErrSessionExpired) {
 			s.handleSessionExpired(profileID, current)
 		}

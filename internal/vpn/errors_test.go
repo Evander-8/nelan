@@ -6,6 +6,29 @@ import (
 	"testing"
 )
 
+func TestGatewayDiagnosticsRedactAuthenticationValues(t *testing.T) {
+	for _, raw := range []string{
+		`Get "https://vpn.example.org/passport/v1/auth/cas?ticket=private-ticket&state=private-state": EOF`,
+		`Get "https://vpn.example.org/passport/v1/auth/httpsOauth2?code=private-code&state=private-state": EOF`,
+		`{"oldPassword":"a private value", "newPassword":"private-new", "spaSecret":"private-code"}`,
+		`totpToken=private-otp&radiusToken=private-radius&csrfToken=private-csrf`,
+		`Cookie: sid=private-sid; another=private-value`,
+		`Authorization: Bearer private-authorization`,
+		`refresh_token=private-refresh access_token=private-access`,
+	} {
+		for _, localize := range []func(error) error{localizeATrustError, localizeEasyConnectError} {
+			got := localize(errors.New(raw)).Error()
+			if strings.Contains(got, "private") || !strings.Contains(got, "[redacted]") {
+				t.Errorf("sensitive diagnostic was not redacted: %s", got)
+			}
+		}
+	}
+	err := parseTCPTunnelAuthResponse(`{"code":10000004,"message":"session expired sid=private-sid"}`)
+	if !errors.Is(err, ErrSessionExpired) || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "10000004") {
+		t.Fatal("tunnel error must keep expiry and error code but omit the SID")
+	}
+}
+
 func TestLocalizeEasyConnectErrorExtractsXMLReasonWithoutSecrets(t *testing.T) {
 	tests := []struct {
 		name     string

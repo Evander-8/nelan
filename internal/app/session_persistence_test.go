@@ -563,6 +563,28 @@ func TestFailedChangeDoesNotCacheUnverifiedPassword(t *testing.T) {
 	}
 }
 
+func TestLoginErrorRedactedInProfileAndLogs(t *testing.T) {
+	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		return nil, errors.New("GET https://vpn.example.org/callback?ticket=private-value: EOF")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfile(store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, svc, "a", Offline)
+	for _, got := range []string{svc.State().Profiles[0].Problem, svc.Logs().FormatAll()} {
+		if strings.Contains(got, "private-value") || !strings.Contains(got, "EOF") {
+			t.Fatal("profile and logs should retain the failure reason without the callback ticket")
+		}
+	}
+}
+
 func TestLatePasswordChangeCannotRestoreDeletedCredentials(t *testing.T) {
 	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
 	callback := make(chan func(string), 1)

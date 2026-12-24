@@ -363,12 +363,13 @@ func parseTCPTunnelAuthResponse(data string) error {
 		return fmt.Errorf("failed to parse tcp tunnel auth response: %w", err)
 	}
 	if response.Code != 0 {
+		message := sanitizeDetail(response.Message, 200)
 		// Upstream zju-connect calls log.Fatalf on 10000004/75500002, terminating the
 		// whole desktop app; surface ErrSessionExpired instead so nelan can recover.
 		if response.Code == 10000004 || response.Code == 75500002 {
-			return fmt.Errorf("%w (code %d): %s", ErrSessionExpired, response.Code, response.Message)
+			return fmt.Errorf("%w (code %d): %s", ErrSessionExpired, response.Code, message)
 		}
-		return fmt.Errorf("tcp tunnel authentication failed (code %d): %s", response.Code, response.Message)
+		return fmt.Errorf("tcp tunnel authentication failed (code %d): %s", response.Code, message)
 	}
 	return nil
 }

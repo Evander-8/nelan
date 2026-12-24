@@ -43,7 +43,7 @@ func formatLoginProblem(err error, renewing, autoReconnect, asked bool) string {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return "连接网关超时，请检查网络后重试"
 	}
-	return err.Error()
+	return vpn.ErrorDetail(err)
 }
 
 func stripSessionBytes(raw []byte) []byte {
@@ -714,7 +714,7 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network
 	scope := formatTunnelScope(profileName, appName)
 	conn, err := current.session.DialContext(vpn.WithDisabledApps(ctx, disabled), target.Network, target.Address())
 	if err != nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, err)
+		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%s", source, scope, dest, vpn.ErrorDetail(err))
 		if errors.Is(err, vpn.ErrSessionExpired) {
 			s.handleSessionExpired(id, current)
 		}
