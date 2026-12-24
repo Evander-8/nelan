@@ -160,7 +160,7 @@ var (
 	)
 )
 
-// Controller exposes thread-safe UI actions so main.go (tray, window close,
+// Controller exposes thread-safe UI actions so the desktop app (tray, window close,
 // OS notifications) can trigger workspace modals cleanly.
 type Controller struct {
 	mu                  sync.Mutex

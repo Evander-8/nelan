@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package main
+package desktop
 
 import (
 	"nelan/internal/app"

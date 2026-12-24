@@ -121,7 +121,7 @@ go tool mygo build -platform windows/amd64,windows/arm64
 
 在非 Windows 环境构建 Windows 安装程序需要安装 NSIS（例如 `brew install makensis` 或 `apt install nsis`）。无需安装程序时可附加 `-skip-installer`。macOS 代码签名与 `.dmg` 打包需要在 macOS 环境下执行。
 
-替换 Windows 打包图标 `internal/assets/logo_hd.png` 后，执行 `go generate ./resources` 同步生成带留白的 macOS Dock 图标和 `.icns` 文件。
+替换 Windows 打包图标 `internal/assets/logo_hd.png` 后，执行 `go generate ./internal/assets` 同步生成带留白的 macOS Dock 图标和 `.icns` 文件。
 
 ### 测试与静态检查
 
@@ -129,8 +129,9 @@ go tool mygo build -platform windows/amd64,windows/arm64
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...
-go vet -tags e2e .
+go vet -tags e2e . ./internal/desktop ./internal/e2e ./internal/ui
 go tool mygo vet .
+go tool mygo vet ./internal/desktop
 go tool mygo vet ./internal/ui
 go tool mygo vet ./internal/ui/kit
 ```
@@ -138,7 +139,7 @@ go tool mygo vet ./internal/ui/kit
 运行真实窗口端到端自动化测试时，启用 `e2e` 构建标签。设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图。
 
 ```sh
-go test -tags e2e -v .
+go test -tags e2e -v ./internal/e2e ./internal/ui
 ```
 
 ### 常用环境变量
@@ -159,12 +160,14 @@ go test -tags e2e -v .
 
 ```text
 .
-├── main.go                 # 进程入口、窗口配置、托盘与生命周期接线
+├── main.go                 # 进程入口，调用 desktop.Run()
 ├── mygo.json               # MyGo 应用元数据、许可证与签名更新配置
-├── resources/icon.png      # macOS Dock 图标（32-bit RGBA 圆角 PNG）
 ├── internal/
 │   ├── app/                # 核心服务、多接入点会话、路由诊断、网络模式与日志存储
-│   ├── assets/             # 内嵌图标与字标资源
+│   ├── assets/             # 图标、字标与图标生成器
+│   ├── desktop/            # 窗口配置、托盘、TUN 启动与生命周期
+│   ├── e2e/                # 真窗口自动化测试
+│   ├── testutil/           # 跨包测试辅助函数
 │   ├── vpn/                # aTrust / EasyConnect 协议适配、认证探测、二次验证、auth/hid 与会话保活
 │   ├── network/            # 回环 SOCKS5 与 HTTP CONNECT 代理监听
 │   ├── platform/           # Windows 与 macOS 系统代理及路由管理（含预写恢复日志）

@@ -7,16 +7,25 @@
 - **及时提交**：每次完成改动并通过验证后，立即创建清晰的 git commit。
 - **发版与 Release 更新日志**：发版时除更新 `mygo.json` 与 `CHANGELOG.md` 并推送 `v*` 标签外，必须在对应的 GitHub Release 正文中写入当前版本的更新日志（优先由 `.github/workflows/release.yml` 从 `CHANGELOG.md` 自动提取，必要时通过 `gh release edit <tag>` 补充或同步）。
 
+## 目录与测试归属
+
+- 根目录的 Go 文件保留 `main.go`（调用 `desktop.Run()`）与 `main_test.go`（入口和 `mygo.json` 配置测试）。窗口、托盘、TUN 启动适配与生命周期逻辑放在 `internal/desktop`。
+- 测试随实现放置。跨页面 UI 测试按功能拆分到 `internal/ui` 的 `workspace_test` 包，真窗口测试放在 `internal/e2e`，跨包共用的测试辅助函数放在 `internal/testutil`。
+- 图标、字标、嵌入声明和生成器统一放在 `internal/assets`。修改 `logo_hd.png` 或 `tray_template.svg` 后，在仓库根目录运行 `go generate ./internal/assets`。
+
 ## 构建、检查与 E2E 自动化
 
 - 常用检查（仓库根目录执行）：
   - `CGO_ENABLED=0 go test ./...`
   - `go tool mygo vet .`
-  - `go tool mygo vet internal/ui`
+  - `go vet -tags e2e . ./internal/desktop ./internal/e2e ./internal/ui`
+  - `go tool mygo vet ./internal/desktop`
+  - `go tool mygo vet ./internal/ui`
+  - `go tool mygo vet ./internal/ui/kit`
 - E2E 真窗口自动化测试：
-  - `go test -tags e2e -v .`（设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图）
-- E2E 已知坑点（见 `automation_e2e.go`、`e2e_automation_test.go`）：
-  - 必须带 `-tags e2e` 编译/运行，才会链接 `automation_e2e.go` 中的 `github.com/egoist/mygo/plugins/automation`。
+  - `go test -tags e2e -v ./internal/e2e ./internal/ui`（设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图）
+- E2E 已知坑点（见 `internal/desktop/automation_e2e.go`、`internal/e2e/automation_test.go`）：
+  - 必须带 `-tags e2e` 编译/运行，才会链接 `internal/desktop/automation_e2e.go` 中的 `github.com/egoist/mygo/plugins/automation`。
   - 始终通过 `NELAN_CONFIG_DIR` 指向临时目录以隔离用户真实配置。
   - Windows 受 `AF_UNIX` `sun_path` 长度限制，`MYGO_AUTOMATION` 必须使用极短路径（如 `filepath.Join(os.MkdirTemp("", "mg-"), "a.sock")`）。
 
@@ -49,7 +58,7 @@
   - 虚拟化 `ui.List` 必须位于有界弹性容器（`style.Grow(1), style.MinHeight(0)`）中，严禁放入 `ui.ScrollView`。
   - `style.LightDark` 颜色对总数须保持精简，远低于 MyGo 的 224 对上限。
   - `Button`/`IconButton`/`Select`/`TextField` 统一固定高度档位：`SizeSM`（`32`）、`SizeMD`（`36`，默认）、`SizeLG`（`40`），通过 `kit.ControlHeight` 维护单一真源。
-  - 自定义标题栏在 `main.go` 使用 `mygo.TitleBarHiddenInset`（Windows 设 `TitleBarHeight: 32`，macOS 设 `TrafficLightPosition: &mygo.Point{X: 14, Y: 10}`），布局配合 `c.TitleBar()` 响应式安全区与 `.DragWindow()`。
+  - 自定义标题栏在 `internal/desktop/run.go` 使用 `mygo.TitleBarHiddenInset`（Windows 设 `TitleBarHeight: 32`，macOS 设 `TrafficLightPosition: &mygo.Point{X: 14, Y: 10}`），布局配合 `c.TitleBar()` 响应式安全区与 `.DragWindow()`。
 - **UI 测试与图标资源**：
   - `ui.NewTester` 测试须使用 `assertCleanUI` / `assertCleanReactiveGraph` 断言 `Untracked()`、`StaticEffects()`、`OwnedWrites()` 均为空，并用 `tt.Advance(...)` 推进时钟而非 `time.Sleep`。
-  - 系统图标（`resources/icon.png` 与 `internal/assets/*.png`）须为带透明圆角（四角 `alpha == 0`、中心 `alpha == 0xffff`）的 32-bit RGBA PNG，且 `assets.AppIconPNG` 必须与 `resources/icon.png` 字节完全一致；macOS 运行时额外通过 `mygo.App.Dock.SetIcon(assets.AppIconPNG)` 设置 Dock 图标。
+  - 系统图标（`internal/assets/*.png`）须为带透明圆角（四角 `alpha == 0`、中心 `alpha == 0xffff`）的 32-bit RGBA PNG，且 `assets.AppIconPNG` 必须与 `internal/assets/icon.png` 字节完全一致；macOS 运行时额外通过 `mygo.App.Dock.SetIcon(assets.AppIconPNG)` 设置 Dock 图标。

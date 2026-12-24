@@ -1,11 +1,9 @@
 // Package assets embeds nelan's brand logos and icon PNGs.
 package assets
 
-import (
-	_ "embed"
+import _ "embed"
 
-	"nelan/resources"
-)
+//go:generate go run generate_icon.go
 
 // LogoPNG is the 128x128 RGBA PNG icon for crisp HiDPI UI surfaces.
 //
@@ -38,4 +36,6 @@ var TrayIconPNG []byte
 var TrayTemplatePNG []byte
 
 // AppIconPNG is the same icon as the largest macOS bundle representation.
-var AppIconPNG = resources.IconPNG
+//
+//go:embed icon.png
+var AppIconPNG []byte

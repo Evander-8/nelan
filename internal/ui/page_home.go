@@ -31,7 +31,7 @@ const heroPortalGlowDuration = 260 * time.Millisecond
 
 // paintHeroPortalMark renders the double-archway watermark in the hero card and,
 // as glow rises from 0 to 1 when a profile is online, illuminates the mid-plane
-// portal doorway and frosted glass arch edges like resources/icon.png.
+// portal doorway and frosted glass arch edges like internal/assets/icon.png.
 func paintHeroPortalMark(p *ui.Painter, r ui.Rect, glow float32) {
 	glow = min(max(glow, 0), 1)
 	p.Clip(r, 14, func() {

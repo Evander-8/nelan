@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/png"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -90,19 +89,19 @@ func TestMenuBarMask(t *testing.T) {
 			}
 			// Allow a single level of rounding on antialiased edges.
 			if diff := int(a>>8) - int(want.RGBAAt(x, y).A); diff < -1 || diff > 1 {
-				t.Fatalf("menu bar mask differs from SVG at (%d,%d), run go generate ./resources", x, y)
+				t.Fatalf("menu bar mask differs from SVG at (%d,%d), run go generate ./internal/assets", x, y)
 			}
 		}
 	}
 }
 
 func TestAppIconMatchesResourceFile(t *testing.T) {
-	diskBytes, err := os.ReadFile(filepath.Join("..", "..", "resources", "icon.png"))
+	diskBytes, err := os.ReadFile("icon.png")
 	if err != nil {
-		t.Fatalf("read resources/icon.png: %v", err)
+		t.Fatalf("read icon.png: %v", err)
 	}
 	if !bytes.Equal(AppIconPNG, diskBytes) {
-		t.Fatal("AppIconPNG differs from resources/icon.png")
+		t.Fatal("AppIconPNG differs from icon.png")
 	}
 }
 
@@ -144,7 +143,7 @@ func TestMacIconBundleAndDockMargins(t *testing.T) {
 		data = data[size:]
 	}
 	if !foundDock {
-		t.Fatal("regenerate macOS icons with go generate ./resources")
+		t.Fatal("regenerate macOS icons with go generate ./internal/assets")
 	}
 }
 

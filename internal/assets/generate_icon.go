@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Run go generate ./resources after changing logo_hd.png or tray_template.svg.
+// Run go generate ./internal/assets after changing logo_hd.png or tray_template.svg.
 package main
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	src, err := os.ReadFile("../internal/assets/logo_hd.png")
+	src, err := os.ReadFile("logo_hd.png")
 	check(err)
 	icon, err := png.Decode(bytes.NewReader(src))
 	check(err)
@@ -50,16 +50,16 @@ func main() {
 		}
 	}
 	binary.BigEndian.PutUint32(bundle.Bytes()[4:8], uint32(bundle.Len()))
-	check(os.WriteFile("../internal/assets/nelan.icns", bundle.Bytes(), 0644))
+	check(os.WriteFile("nelan.icns", bundle.Bytes(), 0644))
 
 	// MyGo displays menu bar images at 18 points and tints their alpha mask.
-	svg, err := os.ReadFile("../internal/assets/tray_template.svg")
+	svg, err := os.ReadFile("tray_template.svg")
 	check(err)
 	tray, err := ui.ParseSVG(svg)
 	check(err)
 	var mask bytes.Buffer
 	check(png.Encode(&mask, tray.Image(36, 36, nil)))
-	check(os.WriteFile("../internal/assets/tray_template_36.png", mask.Bytes(), 0644))
+	check(os.WriteFile("tray_template_36.png", mask.Bytes(), 0644))
 }
 
 func check(err error) {

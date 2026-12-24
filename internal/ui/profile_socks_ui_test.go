@@ -1,4 +1,4 @@
-package main
+package workspace_test
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"nelan/internal/app"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/testutil"
 	"nelan/internal/ui"
 	"nelan/internal/vpn"
 )
@@ -26,7 +27,7 @@ func TestProfileModalDedicatedSOCKSDefaultsOffAndPersists(t *testing.T) {
 	service.SetDetector(testPasswordGateway)
 	if err := service.UpdateSettings(store.Settings{
 		ListenAddress:              "127.0.0.1",
-		SOCKSPort:                  reserveFreeLoopbackPort(t),
+		SOCKSPort:                  testutil.ReserveFreeLoopbackPort(t),
 		SOCKSEnabled:               store.BoolPtr(false),
 		HealthCheckIntervalSeconds: 60,
 	}); err != nil {
@@ -86,7 +87,7 @@ func TestProfileModalDedicatedSOCKSDefaultsOffAndPersists(t *testing.T) {
 		t.Fatalf("勾选后独立 SOCKS5 端口输入框应可用：ok=%v info=%+v", ok, portInfo)
 	}
 
-	port := reserveFreeLoopbackPort(t)
+	port := testutil.ReserveFreeLoopbackPort(t)
 	if err := tt.Click("独立 SOCKS5 端口"); err != nil {
 		t.Fatal(err)
 	}
@@ -129,10 +130,10 @@ func TestOverridePageUsesDedicatedSOCKS5Ports(t *testing.T) {
 	}
 	defer service.Close()
 
-	unifiedPort := reserveFreeLoopbackPort(t)
-	dedicatedPort := reserveFreeLoopbackPort(t)
+	unifiedPort := testutil.ReserveFreeLoopbackPort(t)
+	dedicatedPort := testutil.ReserveFreeLoopbackPort(t)
 	for dedicatedPort == unifiedPort {
-		dedicatedPort = reserveFreeLoopbackPort(t)
+		dedicatedPort = testutil.ReserveFreeLoopbackPort(t)
 	}
 	if err := service.UpdateSettings(store.Settings{
 		ListenAddress:              "127.0.0.1",
