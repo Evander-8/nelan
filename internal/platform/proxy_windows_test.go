@@ -15,6 +15,9 @@ func TestSplitServer(t *testing.T) {
 		{"10.0.0.9:8888", "10.0.0.9", 8888},
 		{"[::1]:8888", "::1", 8888},
 		{"10.0.0.9:abc", "10.0.0.9:abc", 0},
+		{"proxy.internal:0", "proxy.internal:0", 0},
+		{"proxy.internal:0080", "proxy.internal:0080", 0},
+		{"proxy.internal:-1", "proxy.internal:-1", 0},
 	}
 	for _, c := range cases {
 		host, port := splitServer(c.server)

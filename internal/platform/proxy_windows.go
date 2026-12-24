@@ -121,7 +121,7 @@ func splitServer(server string) (host string, port int) {
 		return server, 0
 	}
 	p, err := strconv.Atoi(portStr)
-	if err != nil {
+	if err != nil || p < 1 || p > 65535 || net.JoinHostPort(h, strconv.Itoa(p)) != server {
 		return server, 0
 	}
 	return h, p

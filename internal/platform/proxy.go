@@ -108,37 +108,26 @@ func (p *Proxy) Enable(ctx context.Context, address string) error {
 	if err != nil {
 		return err
 	}
-	old, err := p.backend.Read(ctx)
-	if err != nil {
-		return fmt.Errorf("读取系统代理设置失败：%w", err)
-	}
-	if len(old.Services) == 0 {
-		return errors.New("没有可设置代理的网络服务")
-	}
 	prev, found, err := readJournal(p.journalPath)
 	if err != nil {
 		return err
 	}
-	for _, svc := range old.Services {
-		if svc.PACEnabled {
-			return fmt.Errorf("网络服务 %q 启用了 PAC 自动配置，nelan 无法接续，已保留原设置", svc.Name)
+	if found {
+		// Replacing the journal in-place would lose ownership of services
+		// still pointing at the old port if a later write fails.
+		if _, err := p.availableSettings(ctx, prev.Written); err != nil {
+			return err
 		}
-		if heldByNelan(svc, prev, found) {
-			continue // The proxy at this scope is nelan's own from a previous run.
-		}
-		if foreignEndpoint(svc.Web, host, port) {
-			return fmt.Errorf("网络服务 %q 已启用系统代理 %s，nelan 无法接续，已保留原设置", svc.Name, describeEndpoint(svc.Web))
-		}
-		if foreignEndpoint(svc.Secure, host, port) {
-			return fmt.Errorf("网络服务 %q 已启用 HTTPS 系统代理 %s，nelan 无法接续，已保留原设置", svc.Name, describeEndpoint(svc.Secure))
+		if err := p.restore(ctx); err != nil {
+			return err
 		}
 	}
-	saved := old
-	if found && prev.Version == journalVersion && prev.Saved != nil {
-		saved = prev.Saved // Keep the true old settings across repeated Enables.
+	saved, err := p.availableSettings(ctx, nil)
+	if err != nil {
+		return err
 	}
-	written := &ProxySettings{Services: make([]ServiceProxy, len(old.Services))}
-	for i, svc := range old.Services {
+	written := &ProxySettings{Services: make([]ServiceProxy, len(saved.Services))}
+	for i, svc := range saved.Services {
 		written.Services[i] = ServiceProxy{
 			Name:   svc.Name,
 			Web:    Endpoint{Enabled: true, Server: host, Port: port},
@@ -186,9 +175,6 @@ func (p *Proxy) restore(ctx context.Context) error {
 	}
 	if !found {
 		return nil
-	}
-	if journal.Version != journalVersion || journal.Saved == nil || journal.Written == nil {
-		return fmt.Errorf("系统代理恢复日志 %s 内容无效，未做改动", p.journalPath)
 	}
 	current, err := p.backend.Read(ctx)
 	if err != nil {
@@ -241,20 +227,30 @@ func restoreEndpoint(current, written, saved Endpoint) Endpoint {
 	return saved
 }
 
-// heldByNelan reports whether the scope's current endpoints equal the
-// values a previous Enable wrote, meaning nelan still holds them.
-func heldByNelan(svc ServiceProxy, prev journal, found bool) bool {
-	if !found || prev.Written == nil {
-		return false
+func (p *Proxy) availableSettings(ctx context.Context, owned *ProxySettings) (*ProxySettings, error) {
+	current, err := p.backend.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("读取系统代理设置失败：%w", err)
 	}
-	written := findService(prev.Written, svc.Name)
-	return written != nil && svc.Web == written.Web && svc.Secure == written.Secure
-}
-
-// foreignEndpoint reports whether an endpoint is an active proxy that is
-// not the one nelan is about to write. nelan cannot carry it through.
-func foreignEndpoint(ep Endpoint, host string, port int) bool {
-	return ep.Enabled && (ep.Server != host || ep.Port != port)
+	if len(current.Services) == 0 {
+		return nil, errors.New("没有可设置代理的网络服务")
+	}
+	for _, svc := range current.Services {
+		if svc.PACEnabled {
+			return nil, fmt.Errorf("网络服务 %q 启用了 PAC 自动配置，nelan 无法接续，已保留原设置", svc.Name)
+		}
+		var written *ServiceProxy
+		if owned != nil {
+			written = findService(owned, svc.Name)
+		}
+		if svc.Web.Enabled && (written == nil || svc.Web != written.Web) {
+			return nil, fmt.Errorf("网络服务 %q 已启用系统代理 %s，nelan 无法接续，已保留原设置", svc.Name, describeEndpoint(svc.Web))
+		}
+		if svc.Secure.Enabled && (written == nil || svc.Secure != written.Secure) {
+			return nil, fmt.Errorf("网络服务 %q 已启用 HTTPS 系统代理 %s，nelan 无法接续，已保留原设置", svc.Name, describeEndpoint(svc.Secure))
+		}
+	}
+	return current, nil
 }
 
 func findService(settings *ProxySettings, name string) *ServiceProxy {
@@ -275,8 +271,8 @@ func describeEndpoint(ep Endpoint) string {
 
 func splitProxyAddress(address string) (host string, port int, err error) {
 	host, portStr, err := net.SplitHostPort(address)
-	if err != nil || host == "" {
-		return "", 0, fmt.Errorf("系统代理地址 %q 无效，应为 主机:端口", address)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return "", 0, fmt.Errorf("系统代理地址 %q 无效，请使用回环地址和端口", address)
 	}
 	port, err = strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
@@ -328,7 +324,33 @@ func readJournal(path string) (journal, bool, error) {
 	if err := json.Unmarshal(data, &j); err != nil {
 		return journal{}, false, fmt.Errorf("系统代理恢复日志 %s 已损坏：%w", path, err)
 	}
+	if !j.valid() {
+		return journal{}, false, fmt.Errorf("系统代理恢复日志 %s 内容无效，未做改动", path)
+	}
 	return j, true, nil
+}
+
+func (j journal) valid() bool {
+	if j.Version != journalVersion || j.Saved == nil || j.Written == nil || len(j.Written.Services) == 0 {
+		return false
+	}
+	address := j.Address
+	if address == "" {
+		address = describeEndpoint(j.Written.Services[0].Web)
+	}
+	host, port, err := splitProxyAddress(address)
+	if err != nil {
+		return false
+	}
+	want := Endpoint{Enabled: true, Server: host, Port: port}
+	seen := make(map[string]bool, len(j.Written.Services))
+	for _, svc := range j.Written.Services {
+		if svc.Name == "" || seen[svc.Name] || svc.Web != want || svc.Secure != want || findService(j.Saved, svc.Name) == nil {
+			return false
+		}
+		seen[svc.Name] = true
+	}
+	return true
 }
 
 // writeJournal replaces the journal atomically via the shared atomic file

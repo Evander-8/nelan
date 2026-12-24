@@ -315,6 +315,54 @@ func TestEnableTwiceKeepsOriginalSaved(t *testing.T) {
 	journalGone(t, journalPath)
 }
 
+func TestEnableAgainPreservesNewServicesAndRecoversPartialFailure(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		p, backend, path := newFakeProxy(t, testSettings())
+		if err := p.Enable(t.Context(), "127.0.0.1:1080"); err != nil {
+			t.Fatal(err)
+		}
+		extra := ServiceProxy{Name: "New LAN", Web: Endpoint{Server: "stored.test", Port: 1234}}
+		backend.settings.Services = append(backend.settings.Services, extra)
+		if fail {
+			backend.failWriteByName = map[string]error{"USB LAN": errors.New("temporarily unavailable")}
+		}
+		if err := p.Enable(t.Context(), "127.0.0.1:1081"); (err != nil) != fail {
+			t.Fatalf("second enable = %v, fail = %v", err, fail)
+		}
+		backend.failWriteByName = nil
+		if err := p.Disable(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		want := testSettings()
+		want.Services = append(want.Services, extra)
+		if !sameSettings(backend.settings, want) {
+			t.Errorf("re-enabling lost original settings (fail=%v): %+v", fail, backend.settings)
+		}
+		journalGone(t, path)
+	}
+}
+
+func TestProxyRefusesUnownedEndpointAndInconsistentJournal(t *testing.T) {
+	ep := Endpoint{Enabled: true, Server: "127.0.0.1", Port: 1080}
+	p, backend, path := newFakeProxy(t, &ProxySettings{Services: []ServiceProxy{{Name: "Wi-Fi", Web: ep, Secure: ep}}})
+	if err := p.Enable(t.Context(), "127.0.0.1:1080"); err == nil || len(backend.writes) != 0 {
+		t.Fatal("an address match alone does not establish ownership")
+	}
+	invalid := journal{Version: journalVersion, Address: "127.0.0.1:9999", Saved: testSettings(), Written: copySettings(backend.settings)}
+	if err := writeJournal(path, invalid); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Disable(t.Context()); err == nil || len(backend.writes) != 0 {
+		t.Fatal("inconsistent recovery data must not change system settings")
+	}
+	if err := p.Enable(t.Context(), "127.0.0.1:1081"); err == nil || len(backend.writes) != 0 {
+		t.Fatal("inconsistent recovery data must not be replaced on enable")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected recovery journal to be kept: %v", err)
+	}
+}
+
 func TestDisableWithoutJournalIsNoOp(t *testing.T) {
 	p, backend, _ := newFakeProxy(t, testSettings())
 	if err := p.Disable(context.Background()); err != nil {
@@ -326,7 +374,7 @@ func TestDisableWithoutJournalIsNoOp(t *testing.T) {
 }
 
 func TestEnableRejectsInvalidAddress(t *testing.T) {
-	for _, address := range []string{"", "不是地址", "127.0.0.1:0", "127.0.0.1:70000"} {
+	for _, address := range []string{"", "不是地址", "127.0.0.1:0", "127.0.0.1:70000", "192.0.2.1:8080"} {
 		p, backend, journalPath := newFakeProxy(t, testSettings())
 		err := p.Enable(context.Background(), address)
 		if err == nil || !strings.Contains(err.Error(), "无效") {
