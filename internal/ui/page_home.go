@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/platform"
 	"nelan/internal/routing"
 	"nelan/internal/ui/kit"
 )
@@ -423,13 +424,24 @@ func (w *workspace) renderHomePage() {
 					style.Exit(style.Collapse(true), style.Opacity(0)),
 				).Children(func() {
 					kit.Icon(kit.IconShield, 14, kit.Tokens.Info)
-					ui.Text("TUN 正在转发 IPv4 TCP 流量，变更应用后请重开 TUN 更新路由。").Style(
+					ui.Text(func() string {
+						if conflict := w.tunConflict.Get(); conflict != nil {
+							return fmt.Sprintf("TUN 已启用 %d 条路由。%s 仍走原路由，访问重叠网段请使用 SOCKS5。", len(conflict.Remaining), conflictLabel(conflict))
+						}
+						return "TUN 正在转发 IPv4 TCP 流量，变更应用后请重开 TUN 更新路由。"
+					}).Style(
 						style.FontSize(11.5),
 						style.TextColor(kit.Tokens.Info),
 						style.Grow(1),
 						style.MinWidth(0),
 					)
 				})
+			})
+
+			ui.DynamicOn(w.tunConflict.Get, func(conflict *platform.RouteConflictError) {
+				if conflict != nil {
+					ui.Show(func() bool { return !w.tunOn.Get() }, func() { w.tunConflictBanner(conflict) })
+				}
 			})
 
 			ui.Show(w.tunNeedElevate, func() {
@@ -553,6 +565,40 @@ func (w *workspace) renderHomePage() {
 				})
 			})
 		})
+	})
+}
+
+func conflictLabel(conflict *platform.RouteConflictError) string {
+	first := conflict.Existing[0]
+	if len(conflict.Existing) == 1 {
+		return first.Prefix.String()
+	}
+	return fmt.Sprintf("%s 等 %d 条冲突路由", first.Prefix, len(conflict.Existing))
+}
+
+func (w *workspace) tunConflictBanner(conflict *platform.RouteConflictError) {
+	msg := fmt.Sprintf("%s 已有路由，已保留原设置。", conflictLabel(conflict))
+	if len(conflict.Remaining) == 0 {
+		msg += "没有其他可用路由，请改用 SOCKS5 或系统代理。"
+	} else {
+		msg += "跳过后，冲突网段仍走原路由。"
+	}
+	ui.Row().Style(
+		style.Width(style.Fill), style.Align(style.Center), style.Gap(10),
+		style.Padding(10, 12), style.Radius(10), style.NoShrink(true),
+		style.Background(kit.Tokens.WarningSoft), style.BorderWidth(1), style.BorderColor(kit.Tokens.Warning),
+	).Key("home-tun-conflict").Children(func() {
+		kit.Icon(kit.IconAlert, 16, kit.Tokens.Warning)
+		ui.Text(msg).Style(style.FontSize(12), style.TextColor(kit.Tokens.Warning), style.Grow(1), style.MinWidth(0))
+		if len(conflict.Remaining) > 0 {
+			kit.Button("仅启用其余路由",
+				kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonSoftAccent),
+				kit.WithKey("btn-tun-retry-remaining"), kit.WithLoading(w.tunBusy),
+				kit.WithOnClick(func() { w.setTUN(true, conflict) }))
+		}
+		kit.IconButton(kit.IconClose, "关闭路由提示",
+			kit.WithSize(kit.SizeSM), kit.WithVariant(kit.ButtonGhost),
+			kit.WithKey("btn-tun-conflict-dismiss"), kit.WithOnClick(func() { w.tunConflict.Set(nil) }))
 	})
 }
 

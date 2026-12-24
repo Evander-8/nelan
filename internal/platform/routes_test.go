@@ -149,6 +149,36 @@ func TestInstallRefusesForeignRoute(t *testing.T) {
 	}
 }
 
+func TestConflictRetryIsExplicitAndRechecksExistingRoutes(t *testing.T) {
+	lan := Route{Prefix: netip.MustParsePrefix("10.10.254.0/24"), Interface: "本地连接"}
+	other := Route{Prefix: netip.MustParsePrefix("172.18.0.0/16"), Interface: "other"}
+	free := netip.MustParsePrefix("10.40.0.0/16")
+	r, backend, path := newFakeRoutes(t, []Route{lan})
+	err := r.Install(t.Context(), "nelan", []netip.Prefix{lan.Prefix, other.Prefix, free})
+	var conflict *RouteConflictError
+	if !errors.As(err, &conflict) || !slices.Equal(conflict.Existing, []Route{lan}) ||
+		!slices.Equal(conflict.Remaining, []netip.Prefix{other.Prefix, free}) || len(backend.installs) != 0 {
+		t.Fatalf("conflict = %+v, installs = %v", err, backend.installs)
+	}
+	journalGone(t, path)
+	backend.routes = append(backend.routes, other)
+	err = r.Install(t.Context(), "nelan", conflict.Remaining)
+	if !errors.As(err, &conflict) || !slices.Equal(conflict.Remaining, []netip.Prefix{free}) || len(backend.installs) != 0 {
+		t.Fatalf("new conflict = %+v, installs = %v", err, backend.installs)
+	}
+	if err := r.Install(t.Context(), "nelan", conflict.Remaining); err != nil {
+		t.Fatal(err)
+	}
+	j, found, err := readRoutesJournal(path)
+	if err != nil || !found || !slices.Equal(j.Written, []Route{{Prefix: free, Interface: "nelan"}}) {
+		t.Fatalf("retry journal = %+v, %v", j, err)
+	}
+	if err := r.Remove(t.Context()); err != nil || !slices.Equal(backend.routes, []Route{lan, other}) {
+		t.Fatalf("cleanup changed a foreign route: %v, %v", backend.routes, err)
+	}
+	journalGone(t, path)
+}
+
 func TestInstallPreservesIdenticalExistingRoute(t *testing.T) {
 	// An identical pre-existing route remains outside nelan’s ownership.
 	held := routesOf("10.0.0.0/8")

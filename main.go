@@ -274,7 +274,7 @@ func runMain() bool {
 									if err != nil && wasTUNActive && !options.Proxy.Active() {
 										restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 										defer stop()
-										_ = options.TUN.Set(restore, true)
+										_ = options.TUN.Restore(restore)
 									}
 								}()
 							},

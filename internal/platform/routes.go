@@ -25,6 +25,21 @@ type Route struct {
 	Scoped    bool         `json:"scoped,omitempty"`
 }
 
+// RouteConflictError describes a rejected plan. Remaining is the subset a
+// user can explicitly retry. Install always checks the system table again.
+type RouteConflictError struct {
+	Existing  []Route
+	Remaining []netip.Prefix
+}
+
+func (e *RouteConflictError) Error() string {
+	details := make([]string, 0, len(e.Existing))
+	for _, r := range e.Existing {
+		details = append(details, fmt.Sprintf("%s 已有路由（接口 %q，下一跳 %s）", r.Prefix, r.Interface, describeGateway(r.Gateway)))
+	}
+	return "nelan 不会覆盖已有路由，已保留原路由：" + strings.Join(details, "；")
+}
+
 // routesBackend is the platform-specific read and write layer over the
 // operating system's routing table. Implementations identify routes by the
 // exact prefix, interface and next hop, and never touch routes that differ.
@@ -91,7 +106,7 @@ func (r *Routes) Install(ctx context.Context, interfaceName string, prefixes []n
 	} else if found {
 		return fmt.Errorf("存在未完成的路由恢复日志 %s，请先移除旧路由再安装新路由", r.journalPath)
 	}
-	var conflicts []string
+	var conflicts RouteConflictError
 	var toInstall []Route
 	for _, route := range routes {
 		existing, err := r.backend.Lookup(ctx, route.Prefix)
@@ -101,14 +116,19 @@ func (r *Routes) Install(ctx context.Context, interfaceName string, prefixes []n
 		if len(existing) == 0 {
 			toInstall = append(toInstall, route)
 		}
+		blocked := false
 		for _, cur := range existing {
 			if cur != route {
-				conflicts = append(conflicts, fmt.Sprintf("%s 已有路由（接口 %q，下一跳 %s）", route.Prefix, cur.Interface, describeGateway(cur.Gateway)))
+				conflicts.Existing = append(conflicts.Existing, cur)
+				blocked = true
 			}
 		}
+		if !blocked {
+			conflicts.Remaining = append(conflicts.Remaining, route.Prefix)
+		}
 	}
-	if len(conflicts) > 0 {
-		return fmt.Errorf("nelan 不会覆盖已有路由，已保留原路由：%s", strings.Join(conflicts, "；"))
+	if len(conflicts.Existing) > 0 {
+		return &conflicts
 	}
 	entry := routesJournal{Version: journalVersion, Interface: interfaceName}
 	for _, route := range toInstall {

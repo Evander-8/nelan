@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -63,6 +64,7 @@ type TunMode struct {
 	dial         tun.Dial
 	peer         Mode
 	systemRoutes RouteManager
+	lastSubset   []netip.Prefix
 	tunnel       TunDevice
 	cancel       context.CancelFunc
 	unexpected   chan struct{}
@@ -101,6 +103,28 @@ func (m *TunMode) WithLogger(logs *LogStore) {
 // Set starts or stops the data plane. The tunnel outlives this call: only
 // stopping or Close cancels it. Starting again while active is a no-op.
 func (m *TunMode) Set(ctx context.Context, enabled bool) error {
+	return m.set(ctx, enabled, nil)
+}
+
+// EnableOnly retries a user-approved subset after a conflict. Never widen it
+// to include newly enabled resources, or install a route that disappeared.
+func (m *TunMode) EnableOnly(ctx context.Context, prefixes []netip.Prefix) error {
+	if len(prefixes) == 0 {
+		return errors.New("所有路由均冲突，请改用 SOCKS5 或系统代理")
+	}
+	return m.set(ctx, true, prefixes)
+}
+
+// Restore is used if switching to the system proxy failed. Preserve any
+// explicit route exclusions the user approved for the last active tunnel.
+func (m *TunMode) Restore(ctx context.Context) error {
+	m.mu.Lock()
+	only := m.lastSubset
+	m.mu.Unlock()
+	return m.set(ctx, true, only)
+}
+
+func (m *TunMode) set(ctx context.Context, enabled bool, only []netip.Prefix) error {
 	if enabled && m.enableMu != nil {
 		m.enableMu.Lock()
 		defer m.enableMu.Unlock()
@@ -132,6 +156,19 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 	if len(routes) == 0 {
 		return errors.New("没有可用的 IPv4 TCP 路由，请先连接接入点并启用应用")
 	}
+	if only != nil {
+		available := make(map[netip.Prefix]bool, len(routes))
+		for _, prefix := range routes {
+			available[prefix] = true
+		}
+		for _, prefix := range only {
+			if !available[prefix] {
+				return errors.New("可用路由已变化，请重新启用 TUN")
+			}
+			delete(available, prefix)
+		}
+		routes = slices.Clone(only)
+	}
 	tunnelCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopStart := context.AfterFunc(ctx, cancel)
 	device, err := m.start(tunnelCtx, routes, m.dial)
@@ -161,7 +198,12 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 		}
 	}
 	m.trackDevice(tunnelCtx, device, cancel)
-	m.logs.Addf(LogInfo, "TUN 已启用（接口 %s，%d 条路由）", device.InterfaceName(), len(routes))
+	m.lastSubset = slices.Clone(only)
+	if only != nil {
+		m.logs.Addf(LogWarn, "TUN 已跳过冲突网段，仅启用其余 %d 条路由（接口 %s）", len(routes), device.InterfaceName())
+	} else {
+		m.logs.Addf(LogInfo, "TUN 已启用（接口 %s，%d 条路由）", device.InterfaceName(), len(routes))
+	}
 	return nil
 }
 

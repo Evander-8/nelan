@@ -172,6 +172,42 @@ func TestTunModeNeedsEnabledRoutes(t *testing.T) {
 	}
 }
 
+func TestTunEnableOnlyRestrictsBothDeviceAndRoutes(t *testing.T) {
+	lan := netip.MustParsePrefix("10.10.254.0/24")
+	free := netip.MustParsePrefix("10.50.0.0/16")
+	all := []netip.Prefix{lan, free}
+	var started []netip.Prefix
+	device := &fakeTunnel{name: "nelan"}
+	manager := &fakeRouteManager{device: device}
+	mode := app.NewTunMode(func() []netip.Prefix { return all }, nil,
+		func(_ context.Context, prefixes []netip.Prefix, _ tun.Dial) (app.TunDevice, error) {
+			started = prefixes
+			return device, nil
+		})
+	mode.WithRoutes(manager)
+	defer mode.Close(t.Context())
+	for _, invalid := range [][]netip.Prefix{nil, {free, free}, {netip.MustParsePrefix("10.0.0.0/8")}} {
+		if err := mode.EnableOnly(t.Context(), invalid); err == nil || started != nil {
+			t.Fatalf("unexpected start for %v, err = %v", invalid, err)
+		}
+	}
+	only := []netip.Prefix{free}
+	if err := mode.EnableOnly(t.Context(), only); err != nil {
+		t.Fatal(err)
+	}
+	only[0] = lan
+	if !slices.Equal(started, []netip.Prefix{free}) || !slices.Equal(manager.installed, started) {
+		t.Fatalf("device and OS should only see %v: %v, %v", free, started, manager.installed)
+	}
+	if err := mode.Set(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	device.closed = false
+	if err := mode.Restore(t.Context()); err != nil || !slices.Equal(manager.installed, []netip.Prefix{free}) {
+		t.Fatalf("restore widened approved subset to %v: %v", manager.installed, err)
+	}
+}
+
 func TestTunModeIsExclusiveWithSystemProxy(t *testing.T) {
 	routes := func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }
 	peer := app.NewProxyMode(&fakeSystemProxy{}, (&net.Dialer{}).DialContext)

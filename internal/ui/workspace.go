@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -272,6 +273,7 @@ type workspace struct {
 	tunBusy        *ui.Signal[bool]
 	proxyOn        *ui.Signal[bool]
 	tunOn          *ui.Signal[bool]
+	tunConflict    *ui.Signal[*platform.RouteConflictError]
 	tunNeedElevate *ui.Signal[bool]
 	tunElevating   *ui.Signal[bool]
 
@@ -380,6 +382,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			tunBusy:        ui.NewSignal(false),
 			proxyOn:        ui.NewSignal(options.Proxy != nil && options.Proxy.Active()),
 			tunOn:          ui.NewSignal(options.TUN != nil && options.TUN.Active()),
+			tunConflict:    ui.NewSignal[*platform.RouteConflictError](nil),
 			tunNeedElevate: ui.NewSignal(false),
 			tunElevating:   ui.NewSignal(false),
 
@@ -914,7 +917,7 @@ func (w *workspace) toggleSystemProxy() {
 			if err != nil && wasTUNActive && !w.options.Proxy.Active() {
 				restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 				defer stop()
-				err = errors.Join(err, w.options.TUN.Set(restore, true))
+				err = errors.Join(err, w.options.TUN.Restore(restore))
 			}
 		}
 		proxyActive := w.options.Proxy != nil && w.options.Proxy.Active()
@@ -925,6 +928,9 @@ func (w *workspace) toggleSystemProxy() {
 			}
 			w.proxyOn.Set(proxyActive)
 			w.tunOn.Set(tunActive)
+			if !tunActive {
+				w.tunConflict.Set(nil)
+			}
 			w.proxyBusy.Set(false)
 			if err != nil {
 				kit.ToastError(c, err.Error())
@@ -940,11 +946,18 @@ func (w *workspace) toggleSystemProxy() {
 }
 
 func (w *workspace) toggleTUN() {
+	w.setTUN(!w.tunOn.Peek(), nil)
+}
+
+func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
 	if w.options.TUN == nil || w.tunBusy.Peek() || w.proxyBusy.Peek() {
 		return
 	}
-	enabled := !w.tunOn.Peek()
+	if retry != nil && (w.tunConflict.Peek() != retry || w.tunOn.Peek()) {
+		return
+	}
 	w.tunBusy.Set(true)
+	w.tunNeedElevate.Set(false)
 	c := ui.Current()
 	go func() {
 		ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
@@ -957,7 +970,11 @@ func (w *workspace) toggleTUN() {
 			}
 		}
 		if err == nil {
-			err = w.options.TUN.Set(ctx, enabled)
+			if retry != nil {
+				err = w.options.TUN.EnableOnly(ctx, retry.Remaining)
+			} else {
+				err = w.options.TUN.Set(ctx, enabled)
+			}
 			if err != nil && wasProxyActive && !w.options.TUN.Active() {
 				restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 				defer stop()
@@ -973,7 +990,21 @@ func (w *workspace) toggleTUN() {
 			w.proxyOn.Set(proxyActive)
 			w.tunOn.Set(tunActive)
 			w.tunBusy.Set(false)
+			w.tunConflict.Set(nil)
 			if err != nil {
+				var conflict *platform.RouteConflictError
+				if enabled && !tunActive && errors.As(err, &conflict) && len(conflict.Existing) > 0 {
+					if retry != nil {
+						conflict = &platform.RouteConflictError{
+							Existing:  append(slices.Clone(retry.Existing), conflict.Existing...),
+							Remaining: conflict.Remaining,
+						}
+					}
+					w.tunConflict.Set(conflict)
+					if !wasProxyActive || proxyActive {
+						return
+					}
+				}
 				if enabled && (errors.Is(err, tun.ErrPermission) || errors.Is(err, os.ErrPermission)) {
 					w.tunNeedElevate.Set(true)
 				}
@@ -981,7 +1012,7 @@ func (w *workspace) toggleTUN() {
 				return
 			}
 			if enabled {
-				w.tunNeedElevate.Set(false)
+				w.tunConflict.Set(retry)
 				kit.ToastSuccess(c, "TUN 模式已启用")
 			} else {
 				kit.ToastInfo(c, "TUN 模式已关闭")
@@ -1022,6 +1053,9 @@ func (w *workspace) postNetworkState(c *ui.Context) {
 		if w.ctx.Err() == nil {
 			w.proxyOn.Set(proxyActive)
 			w.tunOn.Set(tunActive)
+			if !tunActive {
+				w.tunConflict.Set(nil)
+			}
 		}
 	})
 }
