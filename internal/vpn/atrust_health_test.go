@@ -133,3 +133,29 @@ func TestSessionSnapshotAvailableDuringRefreshAndSave(t *testing.T) {
 		t.Fatalf("refresh result = %v", err)
 	}
 }
+
+func TestSPAHealthRefresh(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sid, err := r.Cookie("sid")
+		if err != nil || sid.Value != "original" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "renewed", Path: "/"})
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+	}))
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	spa, err := newSPADialer("fc14116030915409", spaRandomDeviceID(), (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spa.controllerAddr = addr
+	h := sessionHealth{spa: true, gateway: addr, sid: "original", dial: spa.DialContext}
+	if err := h.check(t.Context()); !errors.Is(err, ErrSessionRotated) || h.currentSID() != "renewed" {
+		t.Fatalf("refresh: %v", err)
+	}
+	if err := h.check(t.Context()); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expired: %v", err)
+	}
+}

@@ -186,6 +186,20 @@ func newATrustPwdSession(baseHost string, dial func(context.Context, string, str
 	}
 	if dial != nil {
 		tr.DialContext = dial
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			raw, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			host, _, _ := net.SplitHostPort(addr)
+			conn, err := handshakeATrust(ctx, raw, host)
+			if err != nil {
+				_ = raw.Close()
+			}
+			return conn, err
+		}
 	}
 	jar, _ := cookiejar.New(nil)
 	deviceID := atrustRandHex(32)
@@ -330,8 +344,7 @@ type atrustAuthConfig struct {
 	} `json:"antiMITMAttackData"`
 }
 
-// fetchAuthConfig reads the public configuration without starting any login steps.
-func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
+func (s *atrustPwdSession) requestAuthConfig(ctx context.Context, mod, needTicket bool) (*http.Response, error) {
 	params := auth.WithSharedParams(nil)
 	if mod {
 		params.Set("mod", "1")
@@ -345,7 +358,12 @@ func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket 
 		return nil, err
 	}
 	s.setHeaders(req, "")
-	resp, err := s.httpClient.Do(req)
+	return s.httpClient.Do(req)
+}
+
+// fetchAuthConfig reads the public configuration without starting any login steps.
+func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
+	resp, err := s.requestAuthConfig(ctx, mod, needTicket)
 	if err != nil {
 		return nil, err
 	}

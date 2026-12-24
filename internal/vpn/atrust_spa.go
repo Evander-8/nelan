@@ -354,71 +354,6 @@ func buildSPAUDPMessageAt(seedRaw, deviceID, deviceName string, now time.Time, r
 	return out, nil
 }
 
-func injectSPAClientHello(record, extData []byte) ([]byte, bool, error) {
-	if len(record) < 9 || record[0] != 0x16 || record[5] != 0x01 {
-		return record, false, nil
-	}
-	recordLen := int(binary.BigEndian.Uint16(record[3:5]))
-	if recordLen != len(record)-5 {
-		return nil, true, errors.New("TLS ClientHello 记录长度不匹配")
-	}
-	pos := 9
-	if pos+2+32+1 > len(record) {
-		return nil, true, errors.New("TLS ClientHello 格式不完整")
-	}
-	pos += 2 + 32
-	sessionLen := int(record[pos])
-	pos++
-	if pos+sessionLen+2 > len(record) {
-		return nil, true, errors.New("TLS ClientHello 会话长度无效")
-	}
-	pos += sessionLen
-	cipherLen := int(binary.BigEndian.Uint16(record[pos : pos+2]))
-	pos += 2
-	if pos+cipherLen+1 > len(record) {
-		return nil, true, errors.New("TLS ClientHello 套件长度无效")
-	}
-	pos += cipherLen
-	compressLen := int(record[pos])
-	pos++
-	if pos+compressLen+2 > len(record) {
-		return nil, true, errors.New("TLS ClientHello 压缩方式长度无效")
-	}
-	pos += compressLen
-	extLenPos := pos
-	extLen := int(binary.BigEndian.Uint16(record[pos : pos+2]))
-	pos += 2
-	if pos+extLen > len(record) {
-		return nil, true, errors.New("TLS ClientHello 扩展长度无效")
-	}
-	insertAt := pos + extLen
-	extTotal := 4 + len(extData)
-	if extLen+extTotal > 0xffff {
-		return nil, true, errors.New("TLS ClientHello 扩展过长")
-	}
-	out := make([]byte, 0, len(record)+extTotal)
-	out = append(out, record[:insertAt]...)
-	out = append(out, byte(spaTLSExtensionType>>8), byte(spaTLSExtensionType&0xff), byte(len(extData)>>8), byte(len(extData)))
-	out = append(out, extData...)
-	out = append(out, record[insertAt:]...)
-
-	newRecordLen := len(out) - 5
-	if newRecordLen > 0xffff {
-		return nil, true, errors.New("TLS ClientHello 记录过长")
-	}
-	binary.BigEndian.PutUint16(out[3:5], uint16(newRecordLen))
-	oldHandshakeLen := int(out[6])<<16 | int(out[7])<<8 | int(out[8])
-	newHandshakeLen := oldHandshakeLen + extTotal
-	if newHandshakeLen > 0xffffff {
-		return nil, true, errors.New("TLS ClientHello 握手过长")
-	}
-	out[6] = byte(newHandshakeLen >> 16)
-	out[7] = byte(newHandshakeLen >> 8)
-	out[8] = byte(newHandshakeLen)
-	binary.BigEndian.PutUint16(out[extLenPos:extLenPos+2], uint16(extLen+extTotal))
-	return out, true, nil
-}
-
 func spaRandomDeviceID() string {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -515,7 +450,7 @@ func (d *spaDialer) DialContext(ctx context.Context, network, address string) (n
 	} else if err != nil {
 		return nil, err
 	}
-	return &spaTLSConn{Conn: conn, dialer: d}, nil
+	return &spaConn{Conn: conn, seed: d.seedRaw}, nil
 }
 
 func (d *spaDialer) knockAddresses(address string) []string {
@@ -616,79 +551,9 @@ func (d *spaDialer) sendKnockPacket(ctx context.Context, address string, packet 
 	return err
 }
 
-type spaTLSConn struct {
+// spaConn marks a knocked connection. Never rewrite ClientHello in Write:
+// the TLS stack must include the extension in its own handshake transcript.
+type spaConn struct {
 	net.Conn
-	dialer *spaDialer
-
-	mu   sync.Mutex
-	buf  []byte
-	done bool
-}
-
-func (c *spaTLSConn) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.done {
-		return c.Conn.Write(p)
-	}
-	if len(c.buf) == 0 && len(p) > 0 && p[0] != 0x16 {
-		c.done = true
-		return c.Conn.Write(p)
-	}
-	c.buf = append(c.buf, p...)
-	if len(c.buf) < 5 {
-		return len(p), nil
-	}
-	if c.buf[0] != 0x16 {
-		c.done = true
-		buf := c.buf
-		c.buf = nil
-		if err := writeFull(c.Conn, buf); err != nil {
-			return 0, err
-		}
-		return len(p), nil
-	}
-	recordLen := int(binary.BigEndian.Uint16(c.buf[3:5]))
-	total := 5 + recordLen
-	if recordLen < 4 {
-		c.done = true
-		buf := c.buf
-		c.buf = nil
-		if err := writeFull(c.Conn, buf); err != nil {
-			return 0, err
-		}
-		return len(p), nil
-	}
-	if len(c.buf) < total {
-		return len(p), nil
-	}
-	record := append([]byte(nil), c.buf[:total]...)
-	rest := append([]byte(nil), c.buf[total:]...)
-	c.buf = nil
-	c.done = true
-	if extData, err := spaTLSClientHelloExtensionData(c.dialer.seedRaw); err == nil {
-		if modified, isClientHello, injectErr := injectSPAClientHello(record, extData); injectErr != nil {
-			return 0, injectErr
-		} else if isClientHello {
-			record = modified
-		}
-	}
-	if err := writeFull(c.Conn, append(record, rest...)); err != nil {
-		return 0, err
-	}
-	return len(p), nil
-}
-
-func writeFull(w net.Conn, data []byte) error {
-	for len(data) > 0 {
-		n, err := w.Write(data)
-		if err != nil {
-			return err
-		}
-		if n <= 0 {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
+	seed string
 }

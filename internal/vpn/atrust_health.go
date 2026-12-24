@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"sync"
 
 	"github.com/mythologyli/zju-connect/client"
@@ -17,6 +20,7 @@ var (
 )
 
 type sessionHealth struct {
+	spa     bool
 	checkMu sync.Mutex // serialize refreshes without blocking snapshots or tunnel dials
 	mu      sync.Mutex
 	gateway string
@@ -67,18 +71,7 @@ func (h *sessionHealth) check(ctx context.Context) error {
 	previous, data := h.sid, h.data
 	h.mu.Unlock()
 
-	// The upstream auth transport has no public idle-connection cleanup.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	control := auth.NewSessionContext(ctx, h.gateway, nil, func(_ context.Context, network, address string) (net.Conn, error) {
-		conn, err := h.dial(ctx, network, address)
-		if err == nil {
-			context.AfterFunc(ctx, func() { _ = conn.Close() })
-		}
-		return conn, err
-	})
-	control.Restore(data.DeviceID, previous, data.Cookies)
-	result, err := control.Refresh(ctx)
+	result, err := h.refresh(ctx, previous, data)
 	if errors.Is(err, auth.ErrSessionInvalid) {
 		return ErrSessionExpired
 	}
@@ -108,4 +101,65 @@ func (h *sessionHealth) check(ctx context.Context) error {
 		return ErrSessionRotated
 	}
 	return saveErr
+}
+
+func (h *sessionHealth) refresh(ctx context.Context, previous string, data auth.ClientAuthData) (auth.LoginResult, error) {
+	if h.spa {
+		return h.refreshSPA(ctx, previous, data)
+	}
+	// The upstream auth transport has no public idle-connection cleanup.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	control := auth.NewSessionContext(ctx, h.gateway, nil, func(_ context.Context, network, address string) (net.Conn, error) {
+		conn, err := h.dial(ctx, network, address)
+		if err == nil {
+			context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	})
+	control.Restore(data.DeviceID, previous, data.Cookies)
+	return control.Refresh(ctx)
+}
+
+// The upstream refresh transport only accepts a raw dialer. Use the login
+// transport for SPA while retaining the stricter refresh response checks.
+func (h *sessionHealth) refreshSPA(ctx context.Context, previous string, data auth.ClientAuthData) (auth.LoginResult, error) {
+	sess := newATrustLoginSession(h.gateway, data, h.dial, nil, nil)
+	defer sess.httpClient.CloseIdleConnections()
+	sess.httpClient.Jar.SetCookies(&url.URL{Scheme: "https", Host: h.gateway}, []*http.Cookie{{Name: "sid", Value: previous, Path: "/"}})
+	resp, err := sess.requestAuthConfig(ctx, false, false)
+	if err != nil {
+		return auth.LoginResult{}, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		_ = resp.Body.Close()
+		return auth.LoginResult{}, auth.ErrSessionInvalid
+	}
+	body, err := sess.readBody(resp, "authConfig")
+	if err != nil {
+		return auth.LoginResult{}, err
+	}
+	var result struct {
+		Code *int `json:"code"`
+		Data struct {
+			IsLogin *int `json:"isLogin"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return auth.LoginResult{}, err
+	}
+	if result.Code != nil && *result.Code != 0 {
+		if *result.Code == 10000004 || *result.Code == 75500002 {
+			return auth.LoginResult{}, auth.ErrSessionInvalid
+		}
+		return auth.LoginResult{}, fmt.Errorf("authConfig failed with code %d", *result.Code)
+	}
+	if result.Code == nil || result.Data.IsLogin == nil {
+		return auth.LoginResult{}, errors.New("authConfig response missing code or isLogin")
+	}
+	updated, sid := sess.clientAuthData(true)
+	if *result.Data.IsLogin != 1 || sid == "" {
+		return auth.LoginResult{}, auth.ErrSessionInvalid
+	}
+	return auth.LoginResult{SID: sid, Cookies: updated.Cookies}, nil
 }
