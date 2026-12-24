@@ -48,3 +48,71 @@ func TestCheckSessionReturnsFreshStateAndReportsExpiry(t *testing.T) {
 		t.Fatalf("失效会话返回 %v", err)
 	}
 }
+
+func TestSessionSnapshotAvailableDuringRefreshAndSave(t *testing.T) {
+	requested, saving := make(chan struct{}), make(chan struct{})
+	respond, finishSave := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requested)
+		select {
+		case <-respond:
+		case <-ctx.Done():
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "rotated", Path: "/"})
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+	}))
+	defer gateway.Close()
+	defer cancel()
+	s := &Session{health: sessionHealth{
+		gateway: strings.TrimPrefix(gateway.URL, "https://"), sid: "initial",
+		data: auth.ClientAuthData{DeviceID: "device", Cookies: []auth.Cookie{{Name: "sid", Value: "initial"}}},
+		dial: (&net.Dialer{}).DialContext,
+		save: func([]byte) error {
+			close(saving)
+			select {
+			case <-finishSave:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}}
+	done := make(chan error, 1)
+	go func() { done <- s.CheckSession(ctx) }()
+
+	for _, phase := range []struct {
+		ready, release chan struct{}
+		wantSID        string
+	}{{requested, respond, "initial"}, {saving, finishSave, "rotated"}} {
+		select {
+		case <-phase.ready:
+		case err := <-done:
+			t.Fatalf("refresh ended early: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		// Disconnect and Close read ClientData while holding the service
+		// lock that the save callback itself needs to acquire.
+		read := make(chan bool, 1)
+		go func() {
+			raw, err := s.ClientData()
+			var data auth.ClientAuthData
+			read <- err == nil && json.Unmarshal(raw, &data) == nil && len(data.Cookies) == 1 &&
+				data.Cookies[0].Value == phase.wantSID && s.currentSID() == phase.wantSID
+		}()
+		select {
+		case ok := <-read:
+			if !ok {
+				t.Fatalf("inconsistent snapshot, want SID %q", phase.wantSID)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("snapshot blocked during refresh (want SID %q)", phase.wantSID)
+		}
+		close(phase.release)
+	}
+	if err := <-done; !errors.Is(err, ErrSessionRotated) {
+		t.Fatalf("refresh result = %v", err)
+	}
+}

@@ -17,6 +17,7 @@ var (
 )
 
 type sessionHealth struct {
+	checkMu sync.Mutex // serialize refreshes without blocking snapshots or tunnel dials
 	mu      sync.Mutex
 	gateway string
 	sid     string
@@ -59,8 +60,13 @@ func (h *sessionHealth) currentSID() string {
 }
 
 func (h *sessionHealth) check(ctx context.Context) error {
+	h.checkMu.Lock()
+	defer h.checkMu.Unlock()
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	previous, data := h.sid, h.data
+	h.mu.Unlock()
+
 	// The upstream auth transport has no public idle-connection cleanup.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -71,7 +77,7 @@ func (h *sessionHealth) check(ctx context.Context) error {
 		}
 		return conn, err
 	})
-	control.Restore(h.data.DeviceID, h.sid, h.data.Cookies)
+	control.Restore(data.DeviceID, previous, data.Cookies)
 	result, err := control.Refresh(ctx)
 	if errors.Is(err, auth.ErrSessionInvalid) {
 		return ErrSessionExpired
@@ -79,10 +85,15 @@ func (h *sessionHealth) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	previous := h.sid
-	h.data.Cookies = result.Cookies
+	data.Cookies = result.Cookies
+	h.mu.Lock()
+	h.sid, h.data = result.SID, data
+	h.mu.Unlock()
+
+	// Saving takes the service lock. Disconnect and Close may already hold
+	// that lock while taking a snapshot, so never hold mu across this call.
 	if h.save != nil {
-		value, err := json.Marshal(h.data)
+		value, err := json.Marshal(data)
 		if err != nil {
 			return err
 		}
@@ -90,8 +101,7 @@ func (h *sessionHealth) check(ctx context.Context) error {
 			return err
 		}
 	}
-	h.sid = result.SID
-	if h.sid != previous {
+	if result.SID != previous {
 		return ErrSessionRotated
 	}
 	return nil
