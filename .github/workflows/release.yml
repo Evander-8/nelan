@@ -10,6 +10,10 @@ on:
         description: "Release tag (e.g. v0.1.0)"
         required: true
         type: string
+      macos_intel:
+        description: "Use an Intel macOS runner if Apple Silicon runners are unavailable (builds both architectures)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -113,7 +117,7 @@ jobs:
   build:
     name: Release ${{ matrix.name }} (${{ needs.draft-release.outputs.tag }})
     needs: draft-release
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.name == 'macOS' && inputs.macos_intel && 'macos-15-intel' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
