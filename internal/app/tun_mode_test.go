@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -119,7 +120,7 @@ func TestTunModeNeedsEnabledRoutes(t *testing.T) {
 
 func TestTunModeIsExclusiveWithSystemProxy(t *testing.T) {
 	routes := func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }
-	peer := app.NewProxyMode(&fakeSystemProxy{}, nil)
+	peer := app.NewProxyMode(&fakeSystemProxy{}, (&net.Dialer{}).DialContext)
 	device := &fakeTunnel{name: "nelan"}
 	started := 0
 	mode := app.NewTunMode(routes, nil, func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
@@ -270,7 +271,7 @@ func TestTunRouteCleanupCanBeRetried(t *testing.T) {
 }
 
 func TestNetworkModesConcurrentEnable(t *testing.T) {
-	proxy := app.NewProxyMode(&fakeSystemProxy{}, nil)
+	proxy := app.NewProxyMode(&fakeSystemProxy{}, (&net.Dialer{}).DialContext)
 	tunnel := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
 		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) { return &fakeTunnel{}, nil })
 	app.LinkModes(proxy, tunnel)

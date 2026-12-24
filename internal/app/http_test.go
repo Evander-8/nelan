@@ -10,10 +10,54 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
+
+type rejectingTunnel struct{ gateway }
+
+func (rejectingTunnel) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, routing.ErrUnmatched
+}
+
+func TestHTTPMatchedTunnelRejectionNeverFallsBackToDirect(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := uint16(listener.Addr().(*net.TCPAddr).Port)
+	ip := netip.MustParseAddr("127.0.0.1")
+	ip6 := netip.MustParseAddr("::1")
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (app.Session, error) {
+		return rejectingTunnel{gateway{resources: []routing.Resource{
+			{AppID: "internal", First: ip, Last: ip, FirstPort: port, LastPort: port, Protocol: "tcp"},
+			{AppID: "internal", First: ip6, Last: ip6, FirstPort: port, LastPort: port, Protocol: "tcp"},
+		}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfile(store.Profile{ID: "A", Name: "A", Gateway: "vpn.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("A", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitForOnline(t, svc)
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		address := routing.Target{Host: host, Port: port}
+		conn, err := svc.DialHTTPContext(t.Context(), "tcp", address.Address())
+		if conn != nil {
+			conn.Close()
+		}
+		if !errors.Is(err, routing.ErrUnmatched) {
+			t.Errorf("%s: expected the tunnel rejection, got %v", host, err)
+		}
+	}
+}
 
 func TestHTTPDirectFallbackDoesNotBypassDisabledRoutes(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

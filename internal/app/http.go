@@ -9,6 +9,10 @@ import (
 	"nelan/internal/routing"
 )
 
+// Only a miss in the routing snapshot permits direct HTTP traffic. An
+// already selected tunnel can independently return routing.ErrUnmatched.
+var errDirectAllowed = errors.New("系统代理未匹配路由，允许直连")
+
 // DialHTTPContext forwards matched enabled apps through the tunnel (never
 // silently falling back for disabled/offline apps) and dials unmatched traffic
 // directly.
@@ -30,7 +34,7 @@ func (s *Service) DialTUNContext(ctx context.Context, network, address string) (
 
 func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, address string) (net.Conn, error) {
 	conn, err := s.dialTunnel(ctx, source, "", network, address, false)
-	if !errors.Is(err, routing.ErrUnmatched) {
+	if err != errDirectAllowed {
 		return conn, err
 	}
 	target, err := routing.ParseTarget(network, address)
@@ -57,7 +61,7 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, addre
 		literal := target
 		literal.Host = ip.Unmap().String()
 		conn, err := s.dialTunnel(ctx, source, target.Address(), network, literal.Address(), false)
-		if !errors.Is(err, routing.ErrUnmatched) {
+		if err != errDirectAllowed {
 			return conn, err
 		}
 		unmatched = append(unmatched, literal.Address())

@@ -18,13 +18,24 @@ type HTTPProxy struct {
 }
 
 func ListenHTTPProxy(dial Dial) (*HTTPProxy, error) {
+	if dial == nil {
+		return nil, errors.New("HTTP proxy dialer is required")
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &http.Transport{
-		DialContext:         dial,
+		// Transport may outlive the request that initiated a dial. Tie the
+		// dial to the proxy lifecycle as well as a bounded connect timeout.
+		DialContext: func(request context.Context, network, address string) (net.Conn, error) {
+			attempt, finish := context.WithTimeout(request, handshakeTimeout)
+			defer finish()
+			stop := context.AfterFunc(ctx, finish)
+			defer stop()
+			return dial(attempt, network, address)
+		},
 		MaxIdleConnsPerHost: -1,
 		// Preserve the response encoding used by the origin server.
 		DisableCompression:    true,

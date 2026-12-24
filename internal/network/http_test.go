@@ -13,6 +13,56 @@ import (
 	"time"
 )
 
+func TestHTTPProxyRequiresDialer(t *testing.T) {
+	p, err := ListenHTTPProxy(nil)
+	if err == nil {
+		p.Close()
+		t.Fatal("a nil dialer would allow HTTP requests to bypass routing")
+	}
+}
+
+func TestHTTPProxyBoundsOutboundDialAndCancelsOnClose(t *testing.T) {
+	started := make(chan context.Context, 1)
+	done := make(chan struct{})
+	p, err := ListenHTTPProxy(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		started <- ctx
+		select {
+		case <-ctx.Done():
+		case <-done:
+		}
+		return nil, net.ErrClosed
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close(done)
+	defer p.Close()
+	client, err := net.DialTimeout("tcp", p.Address(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := io.WriteString(client, "GET http://internal.test/ HTTP/1.1\r\nHost: internal.test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ctx := <-started:
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("outbound dial has no deadline")
+		}
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("dial still running after close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dial was never called")
+	}
+}
+
 func TestHTTPProxy(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "internal.test:8080" || r.Header.Get("X-Private") != "" || r.Header.Get("Proxy-Authorization") != "" {

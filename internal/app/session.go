@@ -635,7 +635,7 @@ func formatTunnelScope(profileName, appName string) string {
 	return fmt.Sprintf("（%s）", profileName)
 }
 
-func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network, address string, logUnmatched bool) (net.Conn, error) {
+func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network, address string, tunnelOnly bool) (net.Conn, error) {
 	target, err := routing.ParseTarget(network, address)
 	if err != nil {
 		return nil, err
@@ -663,8 +663,10 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network
 		case errors.Is(err, routing.ErrOffline):
 			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
 		case errors.Is(err, routing.ErrUnmatched):
-			if logUnmatched {
+			if tunnelOnly {
 				s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
+			} else {
+				err = errDirectAllowed
 			}
 		}
 		s.mu.Unlock()
