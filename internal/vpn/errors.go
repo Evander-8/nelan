@@ -222,7 +222,7 @@ func translateATrustStep(step string) string {
 		return "绑定受信任设备"
 	case "authcheck":
 		return "认证检查"
-	case "accesscheck":
+	case "accesscheck", "auth/accesscheck":
 		return "准入检查"
 	case "authconfig":
 		return "获取认证配置"

@@ -1016,13 +1016,6 @@ func (s *atrustPwdSession) clientResource(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &re); err == nil && re.Code != 0 {
-		return nil, fmt.Errorf("clientResource failed with code %d: %s", re.Code, re.Message)
-	}
 	return body, nil
 }
 
