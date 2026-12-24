@@ -1,14 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
-	"nelan/internal/vpn"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 func (s *Service) preserveSessionWithoutSIDLocked(profile store.Profile, raw []byte) []byte {
@@ -16,8 +17,14 @@ func (s *Service) preserveSessionWithoutSIDLocked(profile store.Profile, raw []b
 		raw, _ = s.secrets.Get(profile.ID + ".session")
 	}
 	stripped := stripSessionBytes(raw)
-	if profile.Remember && s.secrets != nil && len(stripped) > 0 {
-		if err := s.secrets.Set(profile.ID+".session", stripped); err != nil {
+	if profile.Remember && s.secrets != nil && !bytes.Equal(stripped, raw) {
+		var err error
+		if len(stripped) == 0 {
+			err = s.secrets.Delete(profile.ID + ".session")
+		} else {
+			err = s.secrets.Set(profile.ID+".session", stripped)
+		}
+		if err != nil {
 			s.logs.Addf(LogWarn, "接入点「%s」保存设备会话信息失败：%v", profile.Name, err)
 		}
 	}

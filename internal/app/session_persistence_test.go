@@ -515,3 +515,109 @@ func TestConnectErrorPreservesDeviceIdentityAndRememberFalseStaysInMemory(t *tes
 		t.Fatalf("Remember=false leaked .password to secrets: %v", err)
 	}
 }
+
+func TestPasswordChangeAfterRestartPreservesDeviceAndClearsSID(t *testing.T) {
+	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p := store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Remember: true}
+	if err := svc.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	saved := makeClientAuthJSON(t, "device-a", "expired-sid", "trust-a", 0)
+	if err := secrets.Set("a.session", saved); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetPasswordChanger(func(_ context.Context, settings vpn.Settings, _ vpn.PasswordChangeRequest, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) error {
+		if !strings.Contains(string(settings.Resume), "device-a") {
+			t.Error("change password lost saved device identity")
+		}
+		return nil
+	})
+	if err := svc.ChangePassword(t.Context(), p.ID, "old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := secrets.Get("a.session")
+	if err != nil || !slices.Equal(got, stripSessionBytes(saved)) {
+		t.Fatalf("persisted session still contains the old SID or lost device trust: %v", err)
+	}
+}
+
+func TestFailedChangeDoesNotCacheUnverifiedPassword(t *testing.T) {
+	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfile(store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetPasswordChanger(func(context.Context, vpn.Settings, vpn.PasswordChangeRequest, func(context.Context, vpn.Challenge) (vpn.Answer, error)) error {
+		return errors.New("rejected")
+	})
+	if err := svc.ChangePassword(t.Context(), "a", "incorrect", "new"); err == nil || svc.HasSavedPassword("a") {
+		t.Fatal("failed change must not turn unverified input into a saved password")
+	}
+}
+
+func TestLatePasswordChangeCannotRestoreDeletedCredentials(t *testing.T) {
+	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+	callback := make(chan func(string), 1)
+	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(ctx context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		callback <- settings.OnPasswordChanged
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfileWithPassword(store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org"}, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	changed := <-callback
+	if err := svc.Disconnect("a", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteProfile("a"); err != nil {
+		t.Fatal(err)
+	}
+	changed("late")
+	if _, err := secrets.Get("a.password"); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Fatal("a stale login callback restored deleted credentials")
+	}
+}
+
+func TestForcedPasswordChangeSurvivesLoginCompletion(t *testing.T) {
+	secrets := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+	svc, err := Open(filepath.Join(t.TempDir(), "config.json"), secrets, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		settings.OnPasswordChanged("new")
+		return &snapshotSession{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfileWithPassword(store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org"}, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.Set("a.session", []byte(`{"cookies":[{"name":"sid","value":"outdated"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, svc, "a", Online)
+	if pw, err := secrets.Get("a.password"); err != nil || string(pw) != "new" {
+		t.Fatal("login completion overwrote the new password")
+	}
+	if _, err := secrets.Get("a.session"); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Fatal("SID-only cookie survived password change")
+	}
+}

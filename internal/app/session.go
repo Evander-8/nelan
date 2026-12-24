@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -147,7 +146,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	}
 	passphrase, resume := current.passphrase, slices.Clone(current.resume)
 	var spaCode string
-	if s.secrets != nil {
+	if profile.NormalizedProtocol() == store.ProtocolATrust && s.secrets != nil {
 		if value, err := s.secrets.Get(profile.ID + ".spa"); err == nil {
 			spaCode = string(value)
 		}
@@ -179,8 +178,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		SPA:         spaCode,
 		Resume:      resume,
 		OnPasswordChanged: func(newPassword string) {
-			passphrase = newPassword
-			s.recordPasswordChange(profile, current, newPassword)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.connections[profile.ID] == current && current.status == Connecting && ctx.Err() == nil {
+				s.recordPasswordChangeLocked(profile, current, newPassword)
+			}
 		},
 	}
 	if renewing {
@@ -241,12 +243,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		if errors.Is(err, context.Canceled) {
 			current.resume = slices.Clone(resume)
 		} else {
-			current.resume = stripSessionBytes(resume)
-			if profile.Remember && s.secrets != nil && len(current.resume) > 0 && !bytes.Equal(current.resume, resume) {
-				if saveErr := s.secrets.Set(profile.ID+".session", current.resume); saveErr != nil {
-					s.logs.Addf(LogWarn, "接入点「%s」更新会话失败：%v", profile.Name, saveErr)
-				}
-			}
+			current.resume = s.preserveSessionWithoutSIDLocked(profile, resume)
 		}
 		if !(renewing && autoReconnect) {
 			current.cancel()
@@ -262,6 +259,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	current.status = Online
 	current.problem = ""
 	if profile.Remember {
+		// A forced password change during this attempt supersedes the
+		// password we started with.
+		if current.passphrase != "" {
+			passphrase = current.passphrase
+		}
 		current.passphrase = passphrase
 		if passphrase != "" && s.secrets != nil {
 			if saveErr := s.secrets.Set(profile.ID+".password", []byte(passphrase)); saveErr != nil {
@@ -280,17 +282,14 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	return true, asked.Load()
 }
 
-func (s *Service) recordPasswordChange(profile store.Profile, current *connection, newPassword string) {
-	s.mu.Lock()
-	if s.connections[profile.ID] == current {
+func (s *Service) recordPasswordChangeLocked(profile store.Profile, current *connection, newPassword string) {
+	current.resume = s.preserveSessionWithoutSIDLocked(profile, current.resume)
+	current.passphrase = ""
+	if profile.Remember {
 		current.passphrase = newPassword
-		current.resume = stripSessionBytes(current.resume)
 	}
-	remember := profile.Remember
-	secrets := s.secrets
-	s.mu.Unlock()
-	if remember && secrets != nil {
-		if err := secrets.Set(profile.ID+".password", []byte(newPassword)); err != nil {
+	if profile.Remember && s.secrets != nil {
+		if err := s.secrets.Set(profile.ID+".password", []byte(newPassword)); err != nil {
 			s.logs.Addf(LogWarn, "接入点「%s」保存新密码失败：%v", profile.Name, err)
 		}
 	}
@@ -330,13 +329,17 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 	}
 
 	reqCtx, cancel := context.WithCancel(ctx)
-	current := &connection{cancel: cancel, status: Connecting, passphrase: oldPassword}
+	current := &connection{cancel: cancel, status: Connecting}
 	if previous := s.connections[id]; previous != nil {
 		current.resources = previous.resources
 		current.resume = slices.Clone(previous.resume)
+		current.passphrase = previous.passphrase
+	}
+	if len(current.resume) == 0 && profile.Remember && s.secrets != nil {
+		current.resume, _ = s.secrets.Get(id + ".session")
 	}
 	var spaCode string
-	if s.secrets != nil {
+	if profile.NormalizedProtocol() == store.ProtocolATrust && s.secrets != nil {
 		if value, err := s.secrets.Get(profile.ID + ".spa"); err == nil {
 			spaCode = string(value)
 		}
@@ -378,30 +381,18 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		s.mu.Unlock()
 		return err
 	}
-	next := &connection{status: Offline, resources: current.resources, resume: current.resume, passphrase: oldPassword}
-	if err != nil {
-		msg := formatLoginProblem(err, false, false, false)
-		next.problem = ""
-		s.connections[id] = next
-		s.rebuildLocked()
-		s.mu.Unlock()
-		s.logs.Addf(LogError, "接入点「%s」修改密码失败：%s", profile.Name, msg)
-		return errors.New(msg)
+	next := &connection{status: Offline, resources: current.resources, resume: current.resume, passphrase: current.passphrase}
+	if err == nil {
+		s.recordPasswordChangeLocked(profile, next, newPassword)
 	}
-	next.passphrase = newPassword
-	next.resume = stripSessionBytes(current.resume)
 	s.connections[id] = next
 	s.rebuildLocked()
 	s.mu.Unlock()
-	if profile.Remember && s.secrets != nil {
-		if saveErr := s.secrets.Set(profile.ID+".password", []byte(newPassword)); saveErr != nil {
-			s.logs.Addf(LogWarn, "接入点「%s」保存新密码失败：%v", profile.Name, saveErr)
-		}
-		if len(next.resume) > 0 {
-			_ = s.secrets.Set(profile.ID+".session", next.resume)
-		}
+	if err != nil {
+		msg := formatLoginProblem(err, false, false, false)
+		s.logs.Addf(LogError, "接入点「%s」修改密码失败：%s", profile.Name, msg)
+		return errors.New(msg)
 	}
-	s.logs.Addf(LogInfo, "接入点「%s」密码已修改", profile.Name)
 	return nil
 }
 
@@ -487,14 +478,12 @@ func (s *Service) Disconnect(id string, forget bool) error {
 		name = s.config.Profiles[index].Name
 		remember = s.config.Profiles[index].Remember
 	}
-	var snapshot []byte
 	if !forget && remember {
 		if snap, ok := current.session.(sessionSnapshotter); ok {
 			if data, snapErr := snap.ClientData(); snapErr == nil && len(data) > 0 {
 				current.resume = slices.Clone(data)
 			}
 		}
-		snapshot = slices.Clone(current.resume)
 	}
 	if current.cancel != nil {
 		current.cancel()
@@ -502,15 +491,16 @@ func (s *Service) Disconnect(id string, forget bool) error {
 	previous := &connection{status: Offline, resources: current.resources}
 	if !forget && remember {
 		previous.resume, previous.passphrase = current.resume, current.passphrase
+		// Finish persistence before an edit or logout can invalidate the snapshot.
+		if len(previous.resume) > 0 && s.secrets != nil {
+			if saveErr := s.secrets.Set(id+".session", previous.resume); saveErr != nil {
+				s.logs.Addf(LogWarn, "接入点「%s」保存会话失败：%v", name, saveErr)
+			}
+		}
 	}
 	s.connections[id] = previous
 	s.rebuildLocked()
 	s.mu.Unlock()
-	if !forget && remember && len(snapshot) > 0 && s.secrets != nil {
-		if saveErr := s.secrets.Set(id+".session", snapshot); saveErr != nil {
-			s.logs.Addf(LogWarn, "接入点「%s」保存会话失败：%v", name, saveErr)
-		}
-	}
 	if forget {
 		s.logs.Addf(LogInfo, "接入点「%s」已断开并清除保存的凭据", name)
 	} else {
