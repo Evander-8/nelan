@@ -31,6 +31,21 @@ func (r conflictingRoutes) Install(_ context.Context, _ string, routes []netip.P
 
 func (conflictingRoutes) Remove(context.Context) error { return nil }
 
+func TestConflictLabelCountsDistinctNetworks(t *testing.T) {
+	lan := netip.MustParsePrefix("10.10.254.0/24")
+	conflict := &platform.RouteConflictError{Existing: []platform.Route{
+		{Prefix: lan, Interface: "en0"},
+		{Prefix: lan, Interface: "en1"},
+	}}
+	if got := conflictLabel(conflict); got != lan.String() {
+		t.Fatalf("single network = %q", got)
+	}
+	conflict.Existing = append(conflict.Existing, platform.Route{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Interface: "en1"})
+	if got := conflictLabel(conflict); got != "10.10.254.0/24 等 2 个网段" {
+		t.Fatalf("two networks = %q", got)
+	}
+}
+
 func TestHomeTUNAuthorizationCanceledRestoresProxy(t *testing.T) {
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 	if err != nil {

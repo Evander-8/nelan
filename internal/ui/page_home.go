@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"net/netip"
 	"runtime"
 	"time"
 
@@ -574,18 +575,22 @@ func (w *workspace) renderHomePage() {
 
 func conflictLabel(conflict *platform.RouteConflictError) string {
 	first := conflict.Existing[0]
-	if len(conflict.Existing) == 1 {
+	prefixes := make(map[netip.Prefix]struct{}, len(conflict.Existing))
+	for _, route := range conflict.Existing {
+		prefixes[route.Prefix] = struct{}{}
+	}
+	if len(prefixes) == 1 {
 		return first.Prefix.String()
 	}
-	return fmt.Sprintf("%s 等 %d 条冲突路由", first.Prefix, len(conflict.Existing))
+	return fmt.Sprintf("%s 等 %d 个网段", first.Prefix, len(prefixes))
 }
 
 func (w *workspace) tunConflictBanner(conflict *platform.RouteConflictError) {
-	msg := fmt.Sprintf("%s 已有路由，已保留原设置。", conflictLabel(conflict))
+	msg := conflictLabel(conflict) + " 已有路由"
 	if len(conflict.Remaining) == 0 {
-		msg += "没有其他可用路由，请改用 SOCKS5 或系统代理。"
+		msg += "。全部网段冲突，请改用 SOCKS5 或系统代理。"
 	} else {
-		msg += "跳过后，冲突网段仍走原路由。"
+		msg += "，跳过后仍走原路由。"
 	}
 	ui.Row().Style(
 		style.Width(style.Fill), style.Align(style.Center), style.Gap(10),
