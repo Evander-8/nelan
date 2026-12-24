@@ -245,6 +245,38 @@ func TestConnectWithPassphrasePreservesDeviceIDAndStripsSID(t *testing.T) {
 	}
 }
 
+func TestFailedFreshLoginCannotResumeOldSIDAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	base := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
+	secrets := store.NewSecretStore(base, filepath.Join(dir, "secrets"))
+	saved := makeClientAuthJSON(t, "device-a", "obsolete-sid", "trusted-device", mygo.MaxSecretSize)
+	if err := secrets.Set("a.session", saved); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := Open(path, secrets, func(_ context.Context, _ vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		return nil, errors.New("login rejected")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err := svc.SaveProfile(store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Remember: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Connect("a", "manual-password"); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, svc, "a", Offline)
+	svc.Close()
+
+	reopened := store.NewSecretStore(base, filepath.Join(dir, "secrets"))
+	got, err := reopened.Get("a.session")
+	if err != nil || !slices.Equal(got, stripSessionBytes(saved)) {
+		t.Fatalf("fresh login left an obsolete SID or lost the device identity after restart: %v", err)
+	}
+}
+
 func TestSessionExpiredPreservesDeviceIDWhileClearingSID(t *testing.T) {
 	base := newMaxSizedBaseSecrets(mygo.MaxSecretSize)
 	dir := t.TempDir()

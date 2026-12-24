@@ -49,6 +49,23 @@ func TestCheckSessionReturnsFreshStateAndReportsExpiry(t *testing.T) {
 	}
 }
 
+func TestSessionRotationSurvivesSaveFailure(t *testing.T) {
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "refreshed", Path: "/"})
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+	}))
+	defer gateway.Close()
+	saveErr := errors.New("vault unavailable")
+	h := sessionHealth{
+		gateway: strings.TrimPrefix(gateway.URL, "https://"), sid: "original",
+		data: auth.ClientAuthData{DeviceID: "device"}, dial: (&net.Dialer{}).DialContext,
+		save: func([]byte) error { return saveErr },
+	}
+	if err := h.check(t.Context()); !errors.Is(err, ErrSessionRotated) || !errors.Is(err, saveErr) {
+		t.Fatalf("expected both rotation and persistence failure, got %v", err)
+	}
+}
+
 func TestSessionSnapshotAvailableDuringRefreshAndSave(t *testing.T) {
 	requested, saving := make(chan struct{}), make(chan struct{})
 	respond, finishSave := make(chan struct{}), make(chan struct{})

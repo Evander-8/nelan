@@ -82,9 +82,6 @@ func (s *Service) connectWithStatus(id, passphrase string) (bool, error) {
 			current.passphrase = previous.passphrase
 		}
 	}
-	if passphrase != "" {
-		current.resume = stripSessionBytes(current.resume)
-	}
 	s.connections[id] = current
 	s.rebuildLocked()
 	profile := s.config.Profiles[index]
@@ -160,10 +157,13 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 			resume, _ = s.secrets.Get(profile.ID + ".session")
 		}
 	}
-	s.mu.Unlock()
 	if fresh && len(resume) > 0 {
-		resume = stripSessionBytes(resume)
+		// Compare against the original snapshot before discarding its SID.
+		// A failed manual login must not restore the old session on restart.
+		resume = s.preserveSessionWithoutSIDLocked(profile, resume)
+		current.resume = slices.Clone(resume)
 	}
+	s.mu.Unlock()
 	settings := vpn.Settings{
 		Protocol:    profile.NormalizedProtocol(),
 		Gateway:     profile.Gateway,

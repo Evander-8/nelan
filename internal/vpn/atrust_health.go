@@ -92,17 +92,20 @@ func (h *sessionHealth) check(ctx context.Context) error {
 
 	// Saving takes the service lock. Disconnect and Close may already hold
 	// that lock while taking a snapshot, so never hold mu across this call.
+	var saveErr error
 	if h.save != nil {
 		value, err := json.Marshal(data)
 		if err != nil {
-			return err
-		}
-		if err := h.save(value); err != nil {
-			return err
+			saveErr = err
+		} else {
+			saveErr = h.save(value)
 		}
 	}
 	if result.SID != previous {
+		if saveErr != nil {
+			return errors.Join(ErrSessionRotated, saveErr)
+		}
 		return ErrSessionRotated
 	}
-	return nil
+	return saveErr
 }
