@@ -83,13 +83,9 @@ jobs:
           fi
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (windows-latest)
     needs: draft-release
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -116,7 +112,7 @@ jobs:
 
   build:
     name: Release ${{ matrix.name }} (${{ needs.draft-release.outputs.tag }})
-    needs: [draft-release, test]
+    needs: draft-release
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -136,6 +132,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Run macOS unit tests and vet
+        if: matrix.name == 'macOS'
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go test -count=1 ./...
+          go vet -tags e2e .
+          go tool mygo vet .
+          go tool mygo vet ./internal/ui
+          go tool mygo vet ./internal/ui/kit
+
       - name: Install NSIS, for the Windows installers
         if: matrix.name == 'Windows' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y nsis
@@ -149,7 +155,7 @@ jobs:
 
   publish:
     name: Publish Release (${{ needs.draft-release.outputs.tag }})
-    needs: [draft-release, build]
+    needs: [draft-release, test, build]
     runs-on: ubuntu-latest
     steps:
       - name: Publish draft release

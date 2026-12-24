@@ -16,12 +16,8 @@ permissions:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+    name: Test (windows-latest)
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,14 +42,13 @@ jobs:
 
   build:
     name: Build (${{ matrix.name }})
-    needs: test
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-latest, platform: "darwin/arm64,darwin/amd64" }
-          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
+          - { name: macOS, platform: "darwin/arm64,darwin/amd64" }
+          - { name: Windows, platform: "windows/amd64,windows/arm64" }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -65,17 +60,36 @@ jobs:
           cache: true
 
       - name: Install NSIS, for the Windows installers
-        if: matrix.name == 'Windows' && runner.os == 'Linux'
+        if: matrix.name == 'Windows'
         run: sudo apt-get update && sudo apt-get install -y nsis
 
+      - name: Compile macOS tests without running them
+        if: matrix.name == 'macOS'
+        env:
+          CGO_ENABLED: "0"
+          GOOS: darwin
+        run: |
+          GOARCH=arm64 go test -c -o /dev/null ./...
+          GOARCH=amd64 go test -c -o /dev/null ./...
+
       - name: Build
-        run: go tool mygo build -platform "${{ matrix.platform }}"
+        run: go tool mygo build -platform "${{ matrix.platform }}" -skip-dmg
+
+      - name: Archive macOS apps with executable permissions
+        if: matrix.name == 'macOS'
+        run: |
+          for arch in arm64 amd64; do
+            dir="build/darwin-$arch"
+            test -x "$dir/nelan.app/Contents/MacOS/nelan"
+            tar -czf "$dir/nelan-darwin-$arch.tar.gz" -C "$dir" nelan.app
+          done
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: nelan-${{ matrix.name }}
           path: |
-            build/*/*.dmg
+            build/darwin-*/*.tar.gz
             build/*/*-setup-*.exe
+          if-no-files-found: error
           retention-days: 7
