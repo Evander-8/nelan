@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +48,123 @@ func TestCheckSessionReturnsFreshStateAndReportsExpiry(t *testing.T) {
 	}
 	if err := health.check(ctx); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("失效会话返回 %v", err)
+	}
+}
+
+func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
+	calls := 0
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/passport/v1/public/authConfig" || r.URL.Query().Get("needTicket") != "0" {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		wantSID := fmt.Sprintf("sid-%d", calls-1)
+		wantCSRF := ""
+		if calls > 1 {
+			wantCSRF = fmt.Sprintf("csrf-%d", calls-1)
+		}
+		cookie, err := r.Cookie("sid")
+		if err != nil || cookie.Value != wantSID || r.Header.Get("x-csrf-token") != wantCSRF {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: fmt.Sprintf("sid-%d", calls), Path: "/"})
+		fmt.Fprintf(w, `{"code":0,"data":{"isLogin":1,"security":{"csrfToken":"csrf-%d"}}}`, calls)
+	}))
+	defer gateway.Close()
+
+	host := strings.TrimPrefix(gateway.URL, "https://")
+	var saved []auth.ClientAuthData
+	health := sessionHealth{
+		gateway: host,
+		sid:     "sid-0",
+		data: auth.ClientAuthData{
+			DeviceID: "device",
+			Cookies:  []auth.Cookie{{Host: host, Scheme: "https", Name: "sid", Value: "sid-0"}},
+		},
+		dial: (&net.Dialer{}).DialContext,
+		save: func(data []byte) error {
+			var value auth.ClientAuthData
+			if err := json.Unmarshal(data, &value); err != nil {
+				return err
+			}
+			saved = append(saved, value)
+			return nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for i := 1; i <= 2; i++ {
+		if err := health.check(ctx); !errors.Is(err, ErrSessionRotated) {
+			t.Fatalf("check %d = %v, want ErrSessionRotated", i, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("refresh calls = %d, want 2", calls)
+	}
+	if len(saved) != 2 || saved[1].DeviceID != "device" {
+		t.Fatalf("saved snapshots = %+v", saved)
+	}
+	lastSID := ""
+	for _, cookie := range saved[1].Cookies {
+		if cookie.Name == "sid" {
+			lastSID = cookie.Value
+		}
+	}
+	if lastSID != "sid-2" {
+		t.Fatalf("saved sid = %q, want sid-2", lastSID)
+	}
+}
+
+func TestCheckSessionCancellationDoesNotPoisonControlSession(t *testing.T) {
+	requested := make(chan struct{})
+	var calls atomic.Int32
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(requested)
+			<-r.Context().Done()
+			return
+		}
+		cookie, _ := r.Cookie("sid")
+		if cookie == nil || cookie.Value != "sid-0" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+	}))
+	defer gateway.Close()
+
+	host := strings.TrimPrefix(gateway.URL, "https://")
+	health := sessionHealth{
+		gateway: host,
+		sid:     "sid-0",
+		data:    auth.ClientAuthData{DeviceID: "device"},
+		dial:    (&net.Dialer{}).DialContext,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- health.check(ctx) }()
+	select {
+	case <-requested:
+	case <-time.After(2 * time.Second):
+		t.Fatal("health request did not arrive")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled check = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("health check did not stop after cancel")
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+	if err := health.check(ctx2); err != nil {
+		t.Fatalf("follow-up check = %v, want nil", err)
 	}
 }
 
