@@ -256,6 +256,15 @@ func (s *atrustPwdSession) setHeaders(req *http.Request, contentType string) {
 	req.Header.Set("x-sdp-traceid", atrustRandHex(8))
 }
 
+type atrustHTTPError struct {
+	operation string
+	status    int
+}
+
+func (e *atrustHTTPError) Error() string { return fmt.Sprintf("%s HTTP %d", e.operation, e.status) }
+
+var errATrustOversized = errors.New("响应过大")
+
 func (s *atrustPwdSession) readBody(resp *http.Response, op string) ([]byte, error) {
 	return s.readBodyLimit(resp, op, atrustMaxResponseBytes)
 }
@@ -263,7 +272,7 @@ func (s *atrustPwdSession) readBody(resp *http.Response, op string) ([]byte, err
 func (s *atrustPwdSession) readBodyLimit(resp *http.Response, op string, maxBytes int64) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s HTTP %d", op, resp.StatusCode)
+		return nil, &atrustHTTPError{operation: op, status: resp.StatusCode}
 	}
 	if maxBytes <= 0 {
 		maxBytes = atrustMaxResponseBytes
@@ -273,7 +282,7 @@ func (s *atrustPwdSession) readBodyLimit(resp *http.Response, op string, maxByte
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%s 响应过大", op)
+		return nil, fmt.Errorf("%s %w（上限 %d MiB）", op, errATrustOversized, maxBytes>>20)
 	}
 	return data, nil
 }
@@ -312,32 +321,52 @@ func atrustHMAC(key, msg []byte) string {
 	return strings.ToUpper(hex.EncodeToString(mac.Sum(nil)))
 }
 
+// Gateways vary in the types of extra fields such as authId. Only read
+// fields needed for source selection and the browser callback.
+type atrustAuthSource struct {
+	AuthType    string `json:"authType"`
+	AuthName    string `json:"authName"`
+	LoginDomain string `json:"loginDomain"`
+	LoginURL    string `json:"loginUrl"`
+}
+
 type atrustAuthConfig struct {
-	FirstAuth          json.RawMessage `json:"firstAuth"`
-	DefaultDomain      string          `json:"defaultDomain"`
-	AuthServerInfoList []auth.AuthInfo `json:"authServerInfoList"`
-	IsLogin            int             `json:"isLogin"`
-	CSRF               string          `json:"csrfToken"`
-	Ticket             string          `json:"ticket"`
+	FirstAuth          json.RawMessage    `json:"firstAuth"`
+	DefaultDomain      string             `json:"defaultDomain"`
+	AuthServerInfoList []atrustAuthSource `json:"authServerInfoList"`
+	IsLogin            atrustFlexInt      `json:"isLogin"`
+	CSRF               string             `json:"csrfToken"`
+	Ticket             string             `json:"ticket"`
 	Security           struct {
 		CSRF string `json:"csrfToken"`
 	} `json:"security"`
-	PubKey         string `json:"pubKey"`
-	PubKeyExp      string `json:"pubKeyExp"`
-	AntiReplayRand string `json:"antiReplayRand"`
+	PubKey         string        `json:"pubKey"`
+	PubKeyExp      atrustFlexInt `json:"pubKeyExp"`
+	AntiReplayRand string        `json:"antiReplayRand"`
 	AntiMITM       struct {
-		Enable             int    `json:"enable"`
-		DevicePubKeyMod    string `json:"devicePubKeyMod"`
-		DevicePubKeyExp    string `json:"devicePubKeyExp"`
-		RSACert            string `json:"rsaCert"`
-		SM2EncCert         string `json:"sm2encCert"`
-		Challenge          string `json:"challenge"`
-		EncryptedChallenge string `json:"encryptedChallenge"`
-		Ticket             string `json:"ticket"`
-		AntiMITMRequest    bool   `json:"antiMITMRequest"`
-		MITMSignature      string `json:"mitmSig"`
+		Enable             atrustFlexInt  `json:"enable"`
+		DevicePubKeyMod    string         `json:"devicePubKeyMod"`
+		DevicePubKeyExp    string         `json:"devicePubKeyExp"`
+		RSACert            string         `json:"rsaCert"`
+		SM2EncCert         string         `json:"sm2encCert"`
+		Challenge          string         `json:"challenge"`
+		EncryptedChallenge string         `json:"encryptedChallenge"`
+		Ticket             string         `json:"ticket"`
+		AntiMITMRequest    atrustFlexBool `json:"antiMITMRequest"`
+		MITMSignature      string         `json:"mitmSig"`
 	} `json:"antiMITMAttackData"`
 }
+
+type atrustConfigRejection struct {
+	code    int
+	message string
+}
+
+func (e *atrustConfigRejection) Error() string {
+	return fmt.Sprintf("authConfig failed with code %d: %s", e.code, e.message)
+}
+
+var errATrustConfigFormat = errors.New("无法解析网关认证配置")
 
 // fetchAuthConfig reads the public configuration without starting any login steps.
 func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
@@ -363,17 +392,21 @@ func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket 
 		return nil, err
 	}
 	var re struct {
-		Code    int              `json:"code"`
-		Message string           `json:"message"`
-		Data    atrustAuthConfig `json:"data"`
+		Code    atrustFlexInt   `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &re); err != nil {
-		return nil, fmt.Errorf("解析 authConfig 响应失败：%w", err)
+		return nil, errATrustConfigFormat
 	}
 	if re.Code != 0 {
-		return nil, fmt.Errorf("authConfig failed with code %d: %s", re.Code, re.Message)
+		return nil, &atrustConfigRejection{code: int(re.Code), message: sanitizeDetail(re.Message, 160)}
 	}
-	return &re.Data, nil
+	var cfg *atrustAuthConfig
+	if json.Unmarshal(re.Data, &cfg) != nil || cfg == nil {
+		return nil, errATrustConfigFormat
+	}
+	return cfg, nil
 }
 
 func (s *atrustPwdSession) authConfig(ctx context.Context) (*atrustAuthConfig, error) {
@@ -390,7 +423,7 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket b
 		s.csrfToken = config.Security.CSRF
 	}
 	s.pubKey = config.PubKey
-	s.pubKeyExp = config.PubKeyExp
+	s.pubKeyExp = strconv.Itoa(int(config.PubKeyExp))
 	if config.AntiReplayRand != "" {
 		s.antiReplayRand = config.AntiReplayRand
 	}
@@ -404,7 +437,7 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket b
 	for i := range s.signKey {
 		s.signKey[i] = first[i] ^ second[i]
 	}
-	if anti.Enable == 1 && !anti.AntiMITMRequest && len(s.signKey) > 0 && anti.Ticket != "" {
+	if anti.Enable == 1 && !bool(anti.AntiMITMRequest) && len(s.signKey) > 0 && anti.Ticket != "" {
 		_ = s.performAntiMITMRequest(ctx, anti.Ticket)
 	}
 	return config, nil

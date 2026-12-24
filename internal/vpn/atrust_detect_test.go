@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mythologyli/zju-connect/client/atrust/auth"
 )
 
 func TestDetectGatewayPrimarySourcesAndDefaultDomain(t *testing.T) {
@@ -20,6 +24,7 @@ func TestDetectGatewayPrimarySourcesAndDefaultDomain(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Method != http.MethodGet || r.URL.Path != "/passport/v1/public/authConfig" ||
+			r.URL.Query().Get("needTicket") != "1" ||
 			r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			t.Errorf("unexpected discovery request %s %s", r.Method, r.URL.Path)
 		}
@@ -64,6 +69,101 @@ func TestDetectGatewayPrimarySourcesAndDefaultDomain(t *testing.T) {
 	_, err = authenticateATrust(t.Context(), gateway, gateway.Host, Settings{Method: "auth/smsCheckCode", Domain: "sms"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "combination not found") || requests.Load() != 2 {
 		t.Fatalf("secondary-only SMS login = %v, requests = %d", err, requests.Load())
+	}
+}
+
+func TestDetectGatewayConfigVariantsAndSafeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		status        int
+		body, problem string
+	}{
+		{"numeric and string fields", 200, `{"code":"0","data":{"isLogin":"0","pubKeyExp":65537,"antiMITMAttackData":{"enable":"0","antiMITMRequest":0},"authServerInfoList":[{"authType":"auth/psw","loginDomain":"staff","authId":3}]}}`, ""},
+		{"denied", 403, "hidden-body", "HTTP 403"},
+		{"wrong service", 404, "hidden-body", "HTTP 404"},
+		{"redirect", 302, "", "重定向"},
+		{"portal", 200, "<html>hidden-body</html>", "有效的 aTrust"},
+		{"rejected", 200, `{"code":"75500000","message":"cookie: hidden-body","data":"hidden-body"}`, "75500000"},
+		{"no list", 200, `{"code":0,"data":{"other":"hidden-body"}}`, "未返回认证源列表"},
+		{"too large", 200, strings.Repeat("x", atrustMaxResponseBytes+1), "响应过大"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == 302 {
+					w.Header().Set("Location", "https://other.example.test/login?ticket=hidden-body")
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer gateway.Close()
+			config, err := DetectGateway(t.Context(), gateway.URL)
+			if tc.problem == "" {
+				if err != nil || len(config.Options) != 1 || config.Options[0].LoginDomain != "staff" {
+					t.Fatalf("config = %+v, err = %v", config, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.problem) || strings.Contains(err.Error(), "hidden-body") || strings.Contains(err.Error(), "ticket=") {
+				t.Fatalf("diagnostic = %v", err)
+			}
+		})
+	}
+	dns := discoveryError(&url.Error{Op: "Get", URL: "https://example.test/?ticket=private", Err: &net.DNSError{Err: "not found", Name: "private"}})
+	if !strings.Contains(dns.Error(), "DNS") || strings.Contains(dns.Error(), "private") {
+		t.Fatalf("DNS error = %v", dns)
+	}
+}
+
+func TestExpiredSavedSessionDoesNotReplayCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int
+		renew   bool
+		gets    int32
+		problem string
+	}{
+		{"expired", 75500002, false, 2, "请输入密码"},
+		{"expired other code", 10000004, false, 2, "请输入密码"},
+		{"denied", 75500000, false, 1, "75500000"},
+		{"resume only", 75500002, true, 1, "会话已过期"},
+		{"unlogged", 0, false, 1, "请输入密码"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if r.Method != "GET" || r.URL.Path != "/passport/v1/public/authConfig" {
+					t.Errorf("unexpected request: %s", r.URL.Path)
+				}
+				if _, err := r.Cookie("tid"); err != nil {
+					t.Error("trust cookie lost")
+				}
+				if _, err := r.Cookie("sid"); (err == nil) != (n == 1) {
+					t.Error("wrong SID state")
+				}
+				if n == 1 && tc.code != 0 {
+					fmt.Fprintf(w, `{"code":%d}`, tc.code)
+					return
+				}
+				io.WriteString(w, `{"code":0,"data":{"isLogin":0,"authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`)
+			}))
+			defer srv.Close()
+			host := strings.TrimPrefix(srv.URL, "https://")
+			s := newATrustLoginSession(host, auth.ClientAuthData{DeviceID: "office", Cookies: []auth.Cookie{
+				{Host: host, Name: "sid", Value: "expired"}, {Host: host, Name: "tid", Value: "trust"},
+			}}, nil, nil, nil)
+			defer s.httpClient.CloseIdleConnections()
+			_, err := s.loginSteps(t.Context(), Settings{Method: "auth/psw", Username: "alice", ResumeOnly: tc.renew})
+			if err == nil || !strings.Contains(err.Error(), tc.problem) || calls.Load() != tc.gets || (tc.renew && !errors.Is(err, ErrSessionExpired)) {
+				t.Fatalf("requests = %d, err = %v", calls.Load(), err)
+			}
+			if tc.problem == "请输入密码" {
+				data, sid := s.clientAuthData(true)
+				if sid != "" || len(data.Cookies) != 1 || data.Cookies[0].Name != "tid" {
+					t.Error("stale session survived or device trust was lost")
+				}
+			}
+		})
 	}
 }
 

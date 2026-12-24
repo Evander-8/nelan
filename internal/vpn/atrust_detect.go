@@ -2,11 +2,15 @@ package vpn
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -93,16 +97,64 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (Gateway
 	}
 	detectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	sess := newATrustPwdSession(u.Host, dial, nil)
+	sess := newATrustPwdSession(atrustAuthHost(u, port), dial, nil)
 	defer sess.httpClient.CloseIdleConnections()
-	config, err := sess.fetchAuthConfig(detectCtx, false, false)
+	sess.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || !isHTTPS(req.URL) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	// Match the login request without submitting credentials or continuing
+	// into the authentication chain.
+	config, err := sess.fetchAuthConfig(detectCtx, false, true)
 	if err != nil {
 		if detectCtx.Err() != nil {
 			return GatewayAuth{}, localizeContextError(detectCtx.Err(), "探测网关认证方式超时，请检查网关地址和网络连接", "已取消探测网关认证方式")
 		}
-		return GatewayAuth{}, errors.New("无法获取网关认证方式，请检查网关地址和网络连接")
+		return GatewayAuth{}, discoveryError(err)
+	}
+	if len(config.AuthServerInfoList) == 0 {
+		return GatewayAuth{}, errors.New("网关未返回认证源列表，请确认接入地址或手动选择认证方式")
 	}
 	return config.gatewayAuth(), nil
+}
+
+// Avoid showing the transport error verbatim: URL errors can contain
+// credentials, redirect queries, and gateway-generated headers.
+func discoveryError(err error) error {
+	var status *atrustHTTPError
+	var rejection *atrustConfigRejection
+	var dns *net.DNSError
+	var network net.Error
+	var record tls.RecordHeaderError
+	switch {
+	case errors.As(err, &status):
+		switch {
+		case status.status >= 300 && status.status < 400:
+			return fmt.Errorf("认证配置请求被重定向（HTTP %d），请使用 aTrust 网关地址", status.status)
+		case status.status == 401 || status.status == 403:
+			return fmt.Errorf("网关拒绝读取认证配置（HTTP %d），请核对访问权限及 SPA 安全码", status.status)
+		default:
+			return fmt.Errorf("获取认证配置时网关返回 HTTP %d，请核对地址和端口", status.status)
+		}
+	case errors.As(err, &rejection):
+		return fmt.Errorf("网关拒绝获取认证配置（错误码 %d），请核对网关和 SPA 设置", rejection.code)
+	case errors.Is(err, errATrustConfigFormat):
+		return errors.New("网关未返回有效的 aTrust 认证配置，请确认地址和端口，勿使用登录门户网址")
+	case errors.Is(err, errATrustOversized):
+		return errors.New("网关认证配置响应过大（上限 1 MiB）")
+	case errors.As(err, &dns):
+		return errors.New("无法解析网关域名，请检查域名和 DNS 设置")
+	case errors.As(err, &network) && network.Timeout():
+		return errors.New("连接网关超时，请检查端口、网络和 SPA 安全码")
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New("网关拒绝连接，请核对 HTTPS 端口及 SPA 安全码")
+	case errors.As(err, &record) || strings.Contains(err.Error(), "tls:") || strings.Contains(err.Error(), "HTTP response to HTTPS"):
+		return errors.New("网关 TLS 握手失败，请核对 HTTPS 端口和网关协议")
+	default:
+		return errors.New("获取认证配置时连接中断，请检查网络及网关是否要求 SPA 安全码")
+	}
 }
 
 func (config *atrustAuthConfig) gatewayAuth() GatewayAuth {

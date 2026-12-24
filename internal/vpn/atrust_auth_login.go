@@ -190,7 +190,17 @@ func authenticateATrust(
 }
 
 func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings) (*atrustModifyPwdData, error) {
+	_, savedSID := sess.clientAuthData(true)
 	config, err := sess.authConfig(ctx)
+	if savedSID != "" && expiredAuthConfig(err) {
+		if settings.ResumeOnly {
+			return nil, ErrSessionExpired
+		}
+		// Only repeat the public GET. No password, SMS, or other interactive
+		// step has been sent. A gateway denial must not restart a login.
+		sess.discardSavedSID(savedSID)
+		config, err = sess.authConfig(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -200,6 +210,7 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 	if settings.ResumeOnly {
 		return nil, ErrSessionExpired
 	}
+	sess.discardSavedSID(savedSID)
 
 	method := strings.TrimSpace(settings.Method)
 	source, ok := config.gatewayAuth().Choose(method, settings.Domain)
@@ -223,7 +234,7 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 		}
 		step = atrustStepFromData(data)
 	case "auth/smsCheckCode":
-		phone := normalizeATrustPhone(settings.Phone)
+		phone := strings.TrimSpace(settings.Phone)
 		if phone == "" {
 			return nil, errors.New("请输入手机号")
 		}
@@ -246,6 +257,24 @@ func (sess *atrustPwdSession) loginSteps(ctx context.Context, settings Settings)
 		return nil, err
 	}
 	return sess.continueAuth(ctx, step)
+}
+
+func expiredAuthConfig(err error) bool {
+	var rejected *atrustConfigRejection
+	return errors.As(err, &rejected) && (rejected.code == 10000004 || rejected.code == 75500002)
+}
+
+func (s *atrustPwdSession) discardSavedSID(saved string) {
+	if saved == "" {
+		return
+	}
+	_, current := s.clientAuthData(true)
+	if current == saved {
+		// Restore always installs the persisted cookie at "/" on baseHost.
+		// Keep trust cookies and any replacement issued by authConfig.
+		u := &url.URL{Scheme: "https", Host: s.baseHost}
+		s.httpClient.Jar.SetCookies(u, []*http.Cookie{{Name: "sid", Path: "/", MaxAge: -1}})
+	}
 }
 
 func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*atrustLoginResult, error) {
