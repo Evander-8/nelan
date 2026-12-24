@@ -74,14 +74,7 @@ func (m *SOCKSManager) Apply(settings store.Settings) error {
 		return err
 	}
 
-	var errs []error
-	if err := m.applyGlobal(service, validated); err != nil {
-		errs = append(errs, err)
-	}
-	if err := m.applyProfiles(service, validated); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	return m.applyListeners(service, validated)
 }
 
 func (m *SOCKSManager) applyGlobal(service *Service, settings store.Settings) error {
@@ -150,7 +143,7 @@ func (m *SOCKSManager) applyGlobal(service *Service, settings store.Settings) er
 	return closeErr
 }
 
-func (m *SOCKSManager) applyProfiles(service *Service, settings store.Settings) error {
+func (m *SOCKSManager) applyListeners(service *Service, settings store.Settings) error {
 	configs := service.ProfileSOCKSConfigs(settings.SOCKSPort)
 	desired := make(map[string]ProfileSOCKSConfig)
 	order := make([]string, 0, len(configs))
@@ -217,6 +210,11 @@ func (m *SOCKSManager) applyProfiles(service *Service, settings store.Settings) 
 
 	next := make(map[string]*profileSOCKSListener, len(desired))
 	var errs []error
+	// Moving profiles have released their old ports. Rebind the unified
+	// listener now so its previous port is also free for any new profile.
+	if err := m.applyGlobal(service, settings); err != nil {
+		errs = append(errs, err)
+	}
 	for _, id := range order {
 		if keep := kept[id]; keep != nil {
 			next[id] = keep

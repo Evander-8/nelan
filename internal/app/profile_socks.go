@@ -173,6 +173,10 @@ func (s *Service) dialProfileTunnel(ctx context.Context, profileID, network, add
 		return nil, errors.New("接入点已删除")
 	}
 	profile := s.config.Profiles[index]
+	if !profile.SOCKSEnabled {
+		s.mu.Unlock()
+		return nil, net.ErrClosed
+	}
 	profileName := profileDisplayName(profile)
 	current := s.connections[profileID]
 	disabled := maps.Clone(profile.Disabled)

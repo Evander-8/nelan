@@ -305,6 +305,52 @@ func TestProfileSOCKSManagerLifecycle(t *testing.T) {
 	checkPortFree(t, "127.0.0.1:"+strconv.Itoa(portB))
 }
 
+func TestSOCKSManagerSwapsUnifiedAndDedicatedPortsInOneApply(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	settings := svc.Settings()
+	settings.SOCKSPort = reserveFreePort(t)
+	if err := svc.UpdateSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	mgr := app.NewSOCKSManager(svc)
+	defer mgr.Close()
+	if err := mgr.Apply(settings); err != nil {
+		t.Fatal(err)
+	}
+	p := store.Profile{ID: "a", Name: "office", Gateway: "vpn.example.org", SOCKSEnabled: true, SOCKSPort: reserveFreePort(t)}
+	if err := svc.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Apply(settings); err != nil {
+		t.Fatal(err)
+	}
+	unified, dedicated := mgr.Address(), mgr.ProfileAddress(p.ID)
+	// Several configuration changes can reach the listener manager together.
+	p.SOCKSPort, settings.SOCKSPort = settings.SOCKSPort, p.SOCKSPort
+	if err := svc.UpdateSettings(store.Settings{
+		ListenAddress: settings.ListenAddress, SOCKSPort: reserveFreePort(t),
+		HealthCheckIntervalSeconds: settings.HealthCheckIntervalSeconds,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Apply(settings); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.Address() != dedicated || mgr.ProfileAddress(p.ID) != unified {
+		t.Fatalf("unified = %s, dedicated = %s", mgr.Address(), mgr.ProfileAddress(p.ID))
+	}
+}
+
 func waitForAllProfilesOnline(t *testing.T, service *app.Service, count int) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
