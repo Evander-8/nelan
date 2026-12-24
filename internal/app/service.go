@@ -89,7 +89,8 @@ type connection struct {
 	passphrase       string
 	startup          bool
 	expiring         bool
-	rotated          bool // A refreshed SID may still need fresh tunnel setup if a node rejects it.
+	rotated          bool                    // A refreshed SID may still need fresh tunnel setup if a node rejects it.
+	zones            map[string]*profileZone // of the last session; kept while it is renewed
 }
 
 type Service struct {
@@ -107,6 +108,8 @@ type Service struct {
 	settingsWake   chan struct{}
 	connections    map[string]*connection
 	routes         *routing.Snapshot
+	internal       *internalNames
+	generation     uint64
 	conflict       *routing.Conflict
 	flows          map[*flow]struct{}
 	activeFlows    atomic.Int64
@@ -818,6 +821,8 @@ func (s *Service) rebuildLocked() {
 		choices[choice.Target] = choice.ProfileID
 	}
 	s.routes = routing.NewSnapshot(profiles, choices)
+	s.internal = s.buildInternalNamesLocked()
+	s.generation++
 	if s.conflict != nil {
 		prevTarget := s.conflict.Target
 		var conflict *routing.Conflict
@@ -837,6 +842,13 @@ func (s *Service) rebuildLocked() {
 			}
 			continue
 		}
+		if flow.profileBound {
+			if !s.profileBoundFlowValidLocked(flow) {
+				delete(s.flows, flow)
+				_ = flow.Conn.Close()
+			}
+			continue
+		}
 		id, err := s.routes.Select(flow.target)
 		if err != nil || id != flow.profileID {
 			delete(s.flows, flow)
@@ -845,6 +857,19 @@ func (s *Service) rebuildLocked() {
 	}
 	s.activeFlows.Store(int64(len(s.flows)))
 	s.signalLocked()
+}
+
+func (s *Service) profileBoundFlowValidLocked(flow *flow) bool {
+	index := s.profileIndex(flow.profileID)
+	if index < 0 {
+		return false
+	}
+	current := s.connections[flow.profileID]
+	if current == nil || current.status != Online || current.session == nil {
+		return false
+	}
+	_, disabled, matched := findMatchingResource(current.resources, s.config.Profiles[index].Disabled, flow.target)
+	return matched && !disabled
 }
 
 func (s *Service) pinnedFlowValidLocked(flow *flow) bool {

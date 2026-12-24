@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -222,6 +223,111 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 	result.Verdict = RouteUnmatched
 	result.Message = unmatchedMessage()
 	return result
+}
+
+// ResolveRoute continues an unmatched TestRoute result the way connections do:
+// it asks the resolving gateways for the internal addresses of the host and
+// tests those only against the same gateway's resources. It returns result
+// unchanged when that adds nothing, and may wait for the network.
+func (s *Service) ResolveRoute(ctx context.Context, result RouteTestResult) RouteTestResult {
+	if result.Verdict != RouteUnmatched {
+		return result
+	}
+	results, _ := s.lookupInternalByProfile(ctx, result.Target.Host, "")
+	var addresses []netip.Addr
+	for _, candidateResult := range results {
+		for _, address := range candidateResult.addresses {
+			ip := address.Unmap()
+			if !ip.Is4() || slices.Contains(addresses, ip) {
+				continue
+			}
+			addresses = append(addresses, ip)
+			literal := result.Target
+			literal.Host = ip.String()
+			resolved, ok := s.routeResultForProfile(candidateResult.profileID, literal)
+			if !ok {
+				continue
+			}
+			resolved.Input, resolved.Normalized = result.Input, result.Normalized
+			resolved.Message = fmt.Sprintf("内网解析为 %s，%s", ip, resolved.Message)
+			return resolved
+		}
+	}
+	if len(addresses) > 0 {
+		result.Message = fmt.Sprintf("内网解析为 %s，不在任何接入点的资源范围内；%s", formatAddresses(addresses), result.Message)
+	}
+	return result
+}
+
+func (s *Service) routeResultForProfile(profileID string, target routing.Target) (RouteTestResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.profileIndex(profileID)
+	if index < 0 || s.closed {
+		return RouteTestResult{}, false
+	}
+	profile := s.config.Profiles[index]
+	current := s.connections[profileID]
+	var resources []routing.Resource
+	if current != nil {
+		resources = current.resources
+	}
+	res, disabled, matched := findMatchingResource(resources, profile.Disabled, target)
+	if !matched {
+		return RouteTestResult{}, false
+	}
+	online := current != nil && current.status == Online
+	result := RouteTestResult{
+		Input:       target.Address(),
+		Normalized:  target.Address(),
+		ProfileID:   profile.ID,
+		ProfileName: profile.Name,
+		AppID:       res.AppID,
+		AppName:     res.AppName,
+		RuleSummary: formatRuleSummary(res),
+		Target:      target,
+		Candidates: []RouteCandidate{{
+			ProfileID:   profile.ID,
+			ProfileName: profile.Name,
+			Online:      online,
+			AppID:       res.AppID,
+			AppName:     res.AppName,
+			Disabled:    disabled,
+			RuleSummary: formatRuleSummary(res),
+		}},
+	}
+	appDisplay := displayAppName(res.AppName, res.AppID)
+	if disabled {
+		result.Verdict = RouteDisabled
+		switch {
+		case appDisplay != "" && profile.Name != "":
+			result.Message = fmt.Sprintf("目标应用「%s」（接入点「%s」）已停用，请求将被拒绝", appDisplay, profile.Name)
+		case profile.Name != "":
+			result.Message = fmt.Sprintf("接入点「%s」中的目标应用已停用，请求将被拒绝", profile.Name)
+		default:
+			result.Message = "目标应用已停用，请求将被拒绝"
+		}
+		return result, true
+	}
+	if !online {
+		result.Verdict = RouteOffline
+		if profile.Name != "" {
+			result.Message = fmt.Sprintf("目标接入点「%s」未连接，请求将被拒绝", profile.Name)
+		} else {
+			result.Message = "目标接入点未连接，请求将被拒绝"
+		}
+		return result, true
+	}
+	result.Verdict = RouteMatched
+	switch {
+	case profile.Name != "" && appDisplay != "":
+		result.Message = fmt.Sprintf("已匹配接入点「%s」的应用「%s」，将通过隧道转发", profile.Name, appDisplay)
+	case profile.Name != "":
+		result.Message = fmt.Sprintf("已匹配接入点「%s」，将通过隧道转发", profile.Name)
+	default:
+		result.Message = fmt.Sprintf("已匹配接入点 %s，将通过隧道转发", profile.ID)
+	}
+	return result, true
 }
 
 func parseDiagnosticTarget(rawInput string) (routing.Target, string) {

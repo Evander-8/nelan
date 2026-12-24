@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
 
 	"nelan/internal/routing"
@@ -164,7 +165,9 @@ func validateUnifiedSOCKSPort(profiles []store.Profile, unifiedPort int) error {
 
 // dialProfileTunnel forwards through profileID only. Unlike the unified
 // ingress, it bypasses route selection so overlapping resources on two
-// profiles can be used at the same time by dialing different local ports.
+// profiles can be used at the same time by dialing different local ports. An
+// unmatched name is resolved only by this profile's own gateway DNS/published
+// hosts and matched only against this profile's resources.
 func (s *Service) dialProfileTunnel(ctx context.Context, profileID, network, address string) (net.Conn, error) {
 	target, err := routing.ParseTarget(network, address)
 	if err != nil {
@@ -173,90 +176,48 @@ func (s *Service) dialProfileTunnel(ctx context.Context, profileID, network, add
 	dest := target.Address()
 	const source = "独立 SOCKS5"
 
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, net.ErrClosed
+	conn, err := s.dialTunnelProfile(ctx, source, "", target, profileID, true)
+	if err == nil {
+		return conn, nil
 	}
-	index := s.profileIndex(profileID)
-	if index < 0 {
-		s.mu.Unlock()
-		return nil, errors.New("接入点已删除")
-	}
-	profile := s.config.Profiles[index]
-	if !profile.SOCKSEnabled {
-		s.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	profileName := profileDisplayName(profile)
-	current := s.connections[profileID]
-	disabled := maps.Clone(profile.Disabled)
-	var resources []routing.Resource
-	if current != nil {
-		resources = current.resources
-	}
-	res, disabledMatch, matched := findMatchingResource(resources, disabled, target)
-	if !matched {
-		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
-		s.mu.Unlock()
-		return nil, routing.ErrUnmatched
-	}
-	if disabledMatch {
-		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（应用已停用） %s", source, dest)
-		s.mu.Unlock()
-		return nil, routing.ErrDisabled
-	}
-	if current == nil || current.status != Online || current.session == nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
-		s.mu.Unlock()
-		return nil, routing.ErrOffline
-	}
-	session := current.session
-	appName := strings.TrimSpace(res.AppName)
-	s.mu.Unlock()
-
-	scope := formatTunnelScope(profileName, appName)
-	conn, err := session.DialContext(vpn.WithDisabledApps(ctx, disabled), target.Network, target.Address())
-	if err != nil {
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%s", source, scope, dest, vpn.ErrorDetail(err))
-		if errors.Is(err, vpn.ErrSessionExpired) {
-			s.handleSessionExpired(profileID, current)
-		}
+	if !errors.Is(err, errProfileNoMatch) {
 		return nil, err
 	}
-
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = conn.Close()
-		return nil, net.ErrClosed
+	if _, isIP := netip.ParseAddr(target.Host); isIP == nil {
+		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
+		return nil, routing.ErrUnmatched
 	}
-	index = s.profileIndex(profileID)
-	currentNow := s.connections[profileID]
-	var routeErr error
-	if index < 0 || currentNow != current || current.status != Online || !s.config.Profiles[index].SOCKSEnabled {
-		routeErr = errors.New("拨号期间目标路由已变更")
-	} else {
-		disabledNow := s.config.Profiles[index].Disabled
-		if !maps.Equal(disabled, disabledNow) {
-			routeErr = errors.New("拨号期间目标路由已变更")
-		} else if _, disabledNowMatch, matchedNow := findMatchingResource(current.resources, disabledNow, target); !matchedNow || disabledNowMatch {
-			routeErr = errors.New("拨号期间目标路由已变更")
+	results, lookupErr := s.lookupInternalByProfile(ctx, target.Host, profileID)
+	if errors.Is(lookupErr, routing.ErrOffline) || errors.Is(lookupErr, vpn.ErrSessionExpired) || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, lookupErr
+	}
+	var addresses []netip.Addr
+	for _, result := range results {
+		for _, address := range result.addresses {
+			ip := address.Unmap()
+			if !ip.Is4() || slices.Contains(addresses, ip) {
+				continue
+			}
+			addresses = append(addresses, ip)
+			literal := target
+			literal.Host = ip.String()
+			conn, err := s.dialTunnelProfile(ctx, source, target.Address(), literal, profileID, true)
+			if err == nil {
+				return conn, nil
+			}
+			if errors.Is(err, errProfileNoMatch) {
+				continue
+			}
+			return nil, err
 		}
 	}
-	if routeErr != nil {
-		s.mu.Unlock()
-		_ = conn.Close()
-		s.logs.Addf(LogWarn, "[分流] %s -> 隧道失败%s %s：%v", source, scope, dest, routeErr)
-		return nil, routeErr
+	if len(addresses) > 0 {
+		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s（内网地址 %s 不在接入点的资源范围内）", source, dest, formatAddresses(addresses))
+	} else {
+		s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
 	}
-	tracked := &flow{Conn: conn, service: s, target: target, profileID: profileID, pinned: true}
-	s.flows[tracked] = struct{}{}
-	s.activeFlows.Store(int64(len(s.flows)))
-	s.totalConns.Add(1)
-	s.signalLocked()
-	s.mu.Unlock()
-
-	s.logs.Addf(LogInfo, "[分流] %s -> 隧道%s %s", source, scope, dest)
-	return tracked, nil
+	return nil, routing.ErrUnmatched
 }
