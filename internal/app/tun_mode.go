@@ -5,12 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
 
+	"nelan/internal/platform"
 	"nelan/internal/tun"
 )
+
+// Allow time to answer the system authorization dialog before route setup.
+func TunStartTimeout() time.Duration {
+	if runtime.GOOS == "darwin" && !platform.IsElevated() {
+		return 2 * time.Minute
+	}
+	return 30 * time.Second
+}
 
 type tunContextError struct {
 	msg string
@@ -175,6 +185,13 @@ func (m *TunMode) set(ctx context.Context, enabled bool, only []netip.Prefix) er
 	stopStart()
 	if err != nil {
 		cancel()
+		if errors.Is(err, platform.ErrElevationCanceled) {
+			m.logs.Add(LogInfo, "已取消 TUN 管理员授权")
+			return err
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = tunContextError{msg: "启用 TUN 超时，请重试", err: ctx.Err()}
+		}
 		m.logs.Addf(LogError, "启用 TUN 失败：%v", err)
 		return fmt.Errorf("启用 TUN 失败：%w", err)
 	}

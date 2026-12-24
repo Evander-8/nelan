@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -374,6 +375,9 @@ func (w *workspace) renderHomePage() {
 										}
 										if w.tunOn.Get() {
 											return "已启用"
+										}
+										if runtime.GOOS == "darwin" && !platform.IsElevated() {
+											return "启用时请求系统授权"
 										}
 										return "未启用"
 									}).Style(

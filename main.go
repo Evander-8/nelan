@@ -25,6 +25,9 @@ import (
 )
 
 func main() {
+	if runTUNHelper() {
+		return
+	}
 	if runMain() {
 		platform.ExitClean(0)
 	}
@@ -103,7 +106,7 @@ func runMain() bool {
 		}()
 	}
 	if routes != nil {
-		options.TUN = app.NewTunMode(service.IPv4Routes, service.DialTUNContext, nil)
+		options.TUN = app.NewTunMode(service.IPv4Routes, service.DialTUNContext, systemTunStarter(routes))
 		options.TUN.WithRoutes(routes)
 		options.TUN.WithLogger(service.Logs())
 		if options.Proxy != nil {
@@ -272,7 +275,7 @@ func runMain() bool {
 									}
 									err := options.Proxy.Set(ctx, targetEnabled)
 									if err != nil && wasTUNActive && !options.Proxy.Active() {
-										restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+										restore, stop := context.WithTimeout(trayCtx, app.TunStartTimeout())
 										defer stop()
 										_ = options.TUN.Restore(restore)
 									}

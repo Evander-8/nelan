@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -923,7 +924,7 @@ func (w *workspace) toggleSystemProxy() {
 		if err == nil {
 			err = w.options.Proxy.Set(ctx, enabled)
 			if err != nil && wasTUNActive && !w.options.Proxy.Active() {
-				restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				restore, stop := context.WithTimeout(w.ctx, app.TunStartTimeout())
 				defer stop()
 				err = errors.Join(err, w.options.TUN.Restore(restore))
 			}
@@ -968,7 +969,11 @@ func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
 	w.tunNeedElevate.Set(false)
 	c := ui.Current()
 	go func() {
-		ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
+		timeout := 30 * time.Second
+		if enabled {
+			timeout = app.TunStartTimeout()
+		}
+		ctx, cancel := context.WithTimeout(w.ctx, timeout)
 		defer cancel()
 		wasProxyActive := enabled && w.options.Proxy != nil && w.options.Proxy.Active()
 		var err error
@@ -1013,7 +1018,11 @@ func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
 						return
 					}
 				}
-				if enabled && (errors.Is(err, tun.ErrPermission) || errors.Is(err, os.ErrPermission)) {
+				if errors.Is(err, platform.ErrElevationCanceled) && (!wasProxyActive || proxyActive) {
+					kit.ToastInfo(c, "已取消 TUN 管理员授权")
+					return
+				}
+				if enabled && (w.options.RelaunchAsAdmin != nil || runtime.GOOS != "darwin") && (errors.Is(err, tun.ErrPermission) || errors.Is(err, os.ErrPermission)) {
 					w.tunNeedElevate.Set(true)
 				}
 				kit.ToastError(c, err.Error())

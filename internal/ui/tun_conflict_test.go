@@ -30,6 +30,41 @@ func (r conflictingRoutes) Install(_ context.Context, _ string, routes []netip.P
 
 func (conflictingRoutes) Remove(context.Context) error { return nil }
 
+func TestHomeTUNAuthorizationCanceledRestoresProxy(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	settings := &blockingSystemProxy{release: make(chan struct{})}
+	close(settings.release)
+	proxy := app.NewProxyMode(settings, svc.DialHTTPContext)
+	defer proxy.Close(t.Context())
+	mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
+			return nil, platform.ErrElevationCanceled
+		})
+	defer mode.Close(t.Context())
+	mode.WithLogger(svc.Logs())
+	app.LinkModes(proxy, mode)
+	if err := proxy.Set(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{Proxy: proxy, TUN: mode}), 840, 560)
+	defer tt.Close()
+	clickAuthControl(t, tt, "TUN 模式")
+	waitForAuthText(t, tt, "已取消 TUN 管理员授权")
+	if !proxy.Active() || mode.Active() || tt.HasText("以管理员身份重启") {
+		t.Fatalf("unexpected state after cancellation: %v", tt.Texts())
+	}
+	for _, e := range svc.Logs().Entries() {
+		if e.Level == app.LogError {
+			t.Fatalf("cancellation logged as a failure: %v", e)
+		}
+	}
+	assertCleanUI(t, tt)
+}
+
 func TestHomeTUNConflictRequiresExplicitRetry(t *testing.T) {
 	for _, partial := range []bool{true, false} {
 		svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
