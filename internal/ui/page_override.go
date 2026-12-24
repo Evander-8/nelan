@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"slices"
@@ -125,6 +126,8 @@ func overrideScopeName(st app.State, id string) (string, string) {
 
 func (w *workspace) renderOverridePage() {
 	c := ui.Current()
+	pageCtx, cancelPage := context.WithCancel(w.ctx)
+	ui.OnCleanup(cancelPage)
 
 	copied := ui.NewSignal(false)
 	var resetCopyTimer func()
@@ -207,9 +210,44 @@ func (w *workspace) renderOverridePage() {
 		return lines
 	}, slices.Equal)
 
+	resolving := ui.NewSignal(false)
+	var cancelTest context.CancelFunc
+	resetTest := func() {
+		if cancelTest != nil {
+			cancelTest()
+			cancelTest = nil
+		}
+		resolving.Set(false)
+		w.overrideTestResult.Set(nil)
+	}
+	ui.Watch(w.overrideTestInput.Get, func(_, _ string) { resetTest() })
 	runTest := func() {
+		if pageCtx.Err() != nil {
+			return
+		}
+		resetTest()
 		res := w.service.TestRoute(w.overrideTestInput.Peek())
-		w.overrideTestResult.Set(&res)
+		if !res.CanResolve {
+			w.overrideTestResult.Set(&res)
+			return
+		}
+		ctx, cancel := context.WithCancel(pageCtx)
+		cancelTest = cancel
+		resolving.Set(true)
+		go func() {
+			resolved := w.service.ResolveRoute(ctx, res)
+			c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				cancel()
+				cancelTest = nil
+				resolving.Set(false)
+				if w.overrideTestInput.Peek() == res.Input && w.service.RouteTestCurrent(res) {
+					w.overrideTestResult.Set(&resolved)
+				}
+			})
+		}()
 	}
 
 	isRuleSet := func() bool {
@@ -362,13 +400,6 @@ func (w *workspace) renderOverridePage() {
 						renderOverrideCheckbox(w.overrideWholeZones, "整个域名后缀", "toggle-override-whole-zones")
 					})
 
-					ui.Box().Style(
-						style.Width(1),
-						style.Height(14),
-						style.Background(kit.Tokens.Border),
-						style.NoShrink(true),
-					)
-
 					ui.Row().Style(style.Align(style.Center), style.Gap(12), style.NoShrink(true)).Children(func() {
 						ui.Text("输出格式").Style(overrideOptionGroupLabelStyle)
 						renderOverrideCheckbox(w.overrideNoResolve, "no-resolve", "toggle-override-no-resolve")
@@ -468,7 +499,7 @@ func (w *workspace) renderOverridePage() {
 					ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 						kit.TextField(w.overrideTestInput,
 							kit.WithLeadingIcon(kit.IconSearch),
-							kit.WithPlaceholder("路由测试：输入域名、URL 或 IP:端口（如 gitlab.corp.example.com）"),
+							kit.WithPlaceholder("路由测试，如 gitlab.example.com 或 10.20.0.10:22"),
 							kit.WithKey("input-route-test"),
 							kit.WithAriaLabel("路由测试目标"),
 							kit.WithOnSubmit(runTest),
@@ -488,7 +519,12 @@ func (w *workspace) renderOverridePage() {
 				ui.Row().Style(style.Width(style.Fill), style.MinHeight(32), style.Align(style.Center), style.Gap(8)).Children(func() {
 					ui.DynamicOn(w.overrideTestResult.Get, func(res *app.RouteTestResult) {
 						if res == nil {
-							ui.Text("输入域名、URL 或 IP:端口，点击「测试路由」查看分流命中结果").Style(
+							ui.Text(func() string {
+								if resolving.Get() {
+									return "正在通过接入点解析内网域名…"
+								}
+								return "输入域名、URL 或 IP:端口，点击「测试路由」查看分流命中结果"
+							}).Style(
 								kit.TextCaption,
 								style.SingleLine(true),
 								style.NoWrap(true),
@@ -716,6 +752,8 @@ func routeVerdictBadge(v app.RouteVerdict) (string, kit.StatusTone) {
 		return "路由冲突", kit.ToneWarning
 	case app.RouteUnmatched:
 		return "未匹配", kit.ToneNeutral
+	case app.RouteLookupFailed:
+		return "解析失败", kit.ToneWarning
 	default:
 		return "输入无效", kit.ToneDanger
 	}
@@ -723,7 +761,10 @@ func routeVerdictBadge(v app.RouteVerdict) (string, kit.StatusTone) {
 
 func formatRouteVerdictText(res *app.RouteTestResult) string {
 	if res.Verdict == app.RouteMatched {
-		parts := make([]string, 0, 3)
+		parts := make([]string, 0, 4)
+		if res.ResolvedIP != "" {
+			parts = append(parts, "内网 IP "+res.ResolvedIP)
+		}
 		if res.ProfileName != "" {
 			parts = append(parts, res.ProfileName)
 		}
