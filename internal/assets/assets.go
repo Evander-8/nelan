@@ -32,7 +32,7 @@ var WindowIconPNG []byte
 //go:embed tray_32.png
 var TrayIconPNG []byte
 
-// TrayTemplatePNG is the macOS menu bar mask rendered from tray_template.svg at 2x.
+// TrayTemplatePNG is the monochrome macOS and Windows tray mask rendered at 2x.
 //
 //go:embed tray_template_36.png
 var TrayTemplatePNG []byte

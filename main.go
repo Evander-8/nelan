@@ -162,6 +162,15 @@ func runMain() bool {
 
 	var win *mygo.Window
 	var tray *mygo.Tray
+	if runtime.GOOS == "windows" {
+		options.SetTrayIcon = func(monochrome bool) error {
+			if tray == nil {
+				return fmt.Errorf("系统托盘不可用")
+			}
+			opts := trayOptions(runtime.GOOS, "", monochrome)
+			return tray.SetIcon(opts.Icon, opts.IconIsTemplate)
+		}
+	}
 	trayCtx, cancelTray := context.WithCancel(context.Background())
 	defer cancelTray()
 	var proxyToggleBusy atomic.Bool
@@ -240,7 +249,7 @@ func runMain() bool {
 		})
 
 		initialTip := trayToolTipText(service.State())
-		t, err := mygo.NewTray(trayOptions(runtime.GOOS, initialTip))
+		t, err := mygo.NewTray(trayOptions(runtime.GOOS, initialTip, service.MonochromeTray()))
 		if err != nil {
 			logger.Printf("创建系统托盘失败：%v", err)
 		} else {
@@ -386,9 +395,9 @@ func runMain() bool {
 	return true
 }
 
-func trayOptions(goos, tip string) mygo.TrayOptions {
+func trayOptions(goos, tip string, monochrome bool) mygo.TrayOptions {
 	opts := mygo.TrayOptions{ID: "nelan-tray", Icon: assets.TrayIconPNG, ToolTip: tip}
-	if goos == "darwin" {
+	if goos == "darwin" || (goos == "windows" && monochrome) {
 		opts.Icon, opts.IconIsTemplate = assets.TrayTemplatePNG, true
 	}
 	return opts

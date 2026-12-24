@@ -119,11 +119,12 @@ const (
 )
 
 type Config struct {
-	LastMode NetworkMode `json:"last_network_mode,omitempty"`
-	Version  int         `json:"version"`
-	Profiles []Profile   `json:"profiles"`
-	Choices  []Choice    `json:"choices,omitempty"`
-	Settings Settings    `json:"settings,omitempty"`
+	MonochromeTray bool        `json:"monochrome_tray,omitempty"`
+	LastMode       NetworkMode `json:"last_network_mode,omitempty"`
+	Version        int         `json:"version"`
+	Profiles       []Profile   `json:"profiles"`
+	Choices        []Choice    `json:"choices,omitempty"`
+	Settings       Settings    `json:"settings,omitempty"`
 }
 
 // ValidateProfileID checks the key used for sessions, listeners and credentials.

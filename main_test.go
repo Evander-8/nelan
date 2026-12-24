@@ -3980,14 +3980,21 @@ func displayWidthCols(s string) int {
 }
 
 func TestPlatformTrayIcon(t *testing.T) {
-	for _, goos := range []string{"darwin", "windows", "linux"} {
-		opts := trayOptions(goos, "test")
+	for _, tc := range []struct {
+		os                   string
+		monochrome, template bool
+	}{
+		{"windows", false, false}, {"windows", true, true},
+		{"darwin", false, true}, {"darwin", true, true},
+		{"linux", false, false}, {"linux", true, false},
+	} {
+		opts := trayOptions(tc.os, "test", tc.monochrome)
 		want := assets.TrayIconPNG
-		if goos == "darwin" {
+		if tc.template {
 			want = assets.TrayTemplatePNG
 		}
-		if opts.IconIsTemplate != (goos == "darwin") || !bytes.Equal(opts.Icon, want) || opts.ToolTip != "test" {
-			t.Errorf("wrong tray for %s", goos)
+		if opts.IconIsTemplate != tc.template || !bytes.Equal(opts.Icon, want) || opts.ToolTip != "test" {
+			t.Errorf("wrong tray for %+v", tc)
 		}
 	}
 }

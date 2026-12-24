@@ -249,6 +249,29 @@ func (s *Service) DetectGatewayWithSPA(ctx context.Context, gateway, spaCode str
 	return config, nil
 }
 
+func (s *Service) MonochromeTray() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config.MonochromeTray
+}
+
+// SetMonochromeTray saves the desktop preference without rebuilding routes
+// or waking the health checks for a network settings change.
+func (s *Service) SetMonochromeTray(enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return net.ErrClosed
+	}
+	next := s.config
+	next.MonochromeTray = enabled
+	if err := store.Save(s.path, next); err != nil {
+		return fmt.Errorf("保存托盘图标设置失败：%w", err)
+	}
+	s.config = next
+	return nil
+}
+
 func (s *Service) Settings() store.Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -732,6 +732,19 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	assertCommonPageGeometry("Settings", settingsTree, "input-listen-addr", "input-socks-port", "switch-socks-enabled", "switch-auto-reconnect")
 	savePNGBytesIfConfigured(t, "live_06_settings.png", client.capturePNG(t, winID))
 
+	if runtime.GOOS == "windows" {
+		const key = "switch-monochrome-tray"
+		for _, want := range []bool{true, false} {
+			client.pressKey(t, winID, key)
+			client.idle(t, winID)
+			sw := findNodeByKey(t, client.tree(t, winID), key)
+			cfg, err := store.Load(filepath.Join(cfgDir, "config.json"))
+			if err != nil || cfg.MonochromeTray != want || nodeHasState(sw, "checked") != want {
+				t.Fatalf("tray switch want %t, states=%v saved=%t err=%v", want, sw.States, cfg.MonochromeTray, err)
+			}
+		}
+	}
+
 	// Verify discrete controls save immediately.
 	client.pressKey(t, winID, "switch-auto-reconnect")
 	client.idle(t, winID)

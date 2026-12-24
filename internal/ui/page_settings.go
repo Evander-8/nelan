@@ -532,6 +532,28 @@ func (w *workspace) renderSettingsPage() {
 				)
 			}, style.Padding(16), style.Gap(12))
 
+			if setIcon := w.options.SetTrayIcon; setIcon != nil {
+				monochrome := ui.NewSignal(w.service.MonochromeTray())
+				kit.Card(func() {
+					ui.Text("外观").Style(kit.TextTitle)
+					const title = "单色托盘图标"
+					renderSettingRow(title, "使用拱门图标，随任务栏背景自动切换黑白", nil, func() {
+						kit.ControlledSwitch(monochrome.Get, nil, func() {
+							next := !monochrome.Peek()
+							if err := setIcon(next); err != nil {
+								kit.ToastError(c, err.Error())
+								return
+							}
+							if err := w.service.SetMonochromeTray(next); err != nil {
+								kit.ToastError(c, errors.Join(err, setIcon(!next)).Error())
+								return
+							}
+							monochrome.Set(next)
+						}, "", "switch-monochrome-tray", kit.WithAriaLabel(title))
+					})
+				}, style.Padding(16), style.Gap(12))
+			}
+
 			// About nelan card
 			kit.Card(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(14)).Children(func() {
