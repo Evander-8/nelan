@@ -826,11 +826,7 @@ func completeATrustForcedPasswordChange(
 }
 
 func changePasswordATrust(ctx context.Context, settings Settings, req PasswordChangeRequest, ask func(context.Context, Challenge) (Answer, error)) error {
-	gateway, err := url.Parse(settings.Gateway)
-	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
-		return errors.New("网关地址无效")
-	}
-	port, err := parseGatewayPort(gateway)
+	gateway, port, err := ParseGateway(settings.Gateway)
 	if err != nil {
 		return err
 	}
@@ -843,16 +839,18 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 
 	spaSeed := normalizeSPACode(settings.SPA)
 	deviceID := aTrustDeviceIDFromClientData(settings.Resume)
-	var dial func(context.Context, string, string) (net.Conn, error)
 	if spaSeed != "" {
 		if err := ValidateSPACode(spaSeed); err != nil {
 			return err
 		}
-		transport, transportErr := newGatewayTransport(gateway.Hostname())
-		if transportErr != nil {
-			return transportErr
-		}
-		defer transport.Close()
+	}
+	transport, err := newGatewayTransport(gateway.Hostname())
+	if err != nil {
+		return err
+	}
+	defer transport.Close()
+	dial := transport.DialContext
+	if spaSeed != "" {
 		spa, spaErr := newSPADialer(spaSeed, deviceID, transport.DialContext)
 		if spaErr != nil {
 			return spaErr

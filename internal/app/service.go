@@ -414,7 +414,6 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, spaCode string, clearSPA bool) error {
 	profile.Name = strings.TrimSpace(profile.Name)
 	profile.Protocol = profile.NormalizedProtocol()
-	profile.Gateway = strings.TrimSpace(profile.Gateway)
 	spaCode = strings.TrimSpace(spaCode)
 	if profile.Protocol != store.ProtocolATrust {
 		spaCode = ""
@@ -448,14 +447,11 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 	if profile.ID == "" || profile.Name == "" {
 		return errors.New("请填写接入点名称")
 	}
-	if !strings.Contains(profile.Gateway, "://") {
-		profile.Gateway = "https://" + profile.Gateway
+	gateway, _, err := vpn.ParseGateway(profile.Gateway)
+	if err != nil {
+		return err
 	}
-	gateway, err := url.Parse(profile.Gateway)
-	if err != nil || gateway.Scheme != "https" || gateway.Hostname() == "" || gateway.User != nil || (gateway.Path != "" && gateway.Path != "/") || gateway.RawQuery != "" || gateway.Fragment != "" {
-		return errors.New("请输入 HTTPS 网关地址，地址只包含主机和可选端口")
-	}
-	profile.Gateway = "https://" + gateway.Host
+	profile.Gateway = gateway.String()
 	if profile.Method == "auth/psw" && password != "" {
 		profile.Remember = true
 	}

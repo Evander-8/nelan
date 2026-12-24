@@ -13,6 +13,15 @@ import (
 	"time"
 )
 
+func TestEasyConnectControlTrafficUsesGatewayDialer(t *testing.T) {
+	client := newEasyConnectHTTPClient((&net.Dialer{}).DialContext)
+	defer client.CloseIdleConnections()
+	tr := client.Transport.(*http.Transport)
+	if tr.Proxy != nil || tr.DialContext == nil {
+		t.Fatal("EasyConnect gateway requests must dial the gateway directly through the underlay")
+	}
+}
+
 func TestGatewaySystemDNSKeepsHTTPSAuthority(t *testing.T) {
 	const host = "vpn.example.test"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

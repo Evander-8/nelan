@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -86,11 +85,7 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 	if settings.ResumeOnly {
 		return nil, ErrSessionExpired
 	}
-	gateway, err := url.Parse(settings.Gateway)
-	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
-		return nil, errors.New("网关地址无效")
-	}
-	port, err := parseGatewayPort(gateway)
+	gateway, port, err := ParseGateway(settings.Gateway)
 	if err != nil {
 		return nil, err
 	}

@@ -580,6 +580,9 @@ func (a *easyConnectAuthenticator) lastLocalIP() net.IP {
 
 func newEasyConnectHTTPClient(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Gateway control traffic must use the underlay even if HTTPS_PROXY
+	// points at a local proxy that currently routes through this profile.
+	transport.Proxy = nil
 	transport.DialContext = dial
 	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	transport.ResponseHeaderTimeout = easyConnectResponseHeaderTimeout
@@ -610,18 +613,19 @@ func authenticateEasyConnect(ctx context.Context, server string, settings Settin
 }
 
 func changePasswordEasyConnect(ctx context.Context, settings Settings, req PasswordChangeRequest, ask func(context.Context, Challenge) (Answer, error)) error {
-	gateway, err := url.Parse(settings.Gateway)
-	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
-		return errors.New("网关地址无效")
-	}
-	port, err := parseGatewayPort(gateway)
+	gateway, port, err := ParseGateway(settings.Gateway)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(settings.Username) == "" {
 		return errors.New("请输入 EasyConnect 账号")
 	}
-	httpClient := newEasyConnectHTTPClient(nil)
+	transport, err := newGatewayTransport(gateway.Hostname())
+	if err != nil {
+		return err
+	}
+	defer transport.Close()
+	httpClient := newEasyConnectHTTPClient(transport.DialContext)
 	defer httpClient.CloseIdleConnections()
 
 	changeCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)

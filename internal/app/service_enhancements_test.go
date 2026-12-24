@@ -161,6 +161,37 @@ func TestDetectGatewayRejectsSensitiveURLWithoutLoggingIt(t *testing.T) {
 	}
 }
 
+func TestSaveProfileRejectsInvalidGatewayBeforeChangingCredentials(t *testing.T) {
+	for _, protocol := range []string{store.ProtocolATrust, store.ProtocolEasyConnect} {
+		t.Run(protocol, func(t *testing.T) {
+			secrets := newMemorySecrets()
+			service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer service.Close()
+			profile := store.Profile{ID: "p1", Name: "Campus", Protocol: protocol, Gateway: " vpn.example.org:8443/ "}
+			if err := service.SaveProfileWithPassword(profile, "saved"); err != nil {
+				t.Fatal(err)
+			}
+			profile = service.State().Profiles[0].Profile
+			if profile.Gateway != "https://vpn.example.org:8443" {
+				t.Fatalf("normalized gateway = %q", profile.Gateway)
+			}
+			for _, invalid := range []string{"[::1]:443", "2001:db8::1", "vpn.example.org:0", "vpn.example.org:65536", "vpn.example.org:", "https://user@vpn.example.org"} {
+				next := profile
+				next.Gateway = invalid
+				if err := service.SaveProfile(next); err == nil {
+					t.Errorf("accepted invalid gateway %q", invalid)
+				}
+			}
+			if got := service.State().Profiles[0].Gateway; got != profile.Gateway || !service.HasSavedPassword(profile.ID) {
+				t.Fatalf("invalid edit affected saved profile, gateway = %q", got)
+			}
+		})
+	}
+}
+
 func TestStartAutoLoginAndDetectGateway(t *testing.T) {
 	var mu sync.Mutex
 	connected := make(map[string]int)

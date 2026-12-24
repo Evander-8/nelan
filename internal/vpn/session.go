@@ -128,11 +128,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if strings.EqualFold(strings.TrimSpace(settings.Protocol), "easyconnect") {
 		return connectEasyConnect(ctx, settings, ask)
 	}
-	gateway, err := url.Parse(settings.Gateway)
-	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" {
-		return nil, errors.New("网关地址无效")
-	}
-	port, err := parseGatewayPort(gateway)
+	gateway, port, err := ParseGateway(settings.Gateway)
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +298,25 @@ func isHTTPS(address *url.URL) bool {
 	return address != nil && address.Scheme == "https" && address.Host != "" && address.User == nil && address.Opaque == ""
 }
 
+// ParseGateway validates the same HTTPS authority for profile edits, discovery,
+// login and password changes. A bare host uses HTTPS and defaults to port 443.
+func ParseGateway(raw string) (*url.URL, int, error) {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	gateway, err := url.Parse(raw)
+	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" ||
+		(gateway.Path != "" && gateway.Path != "/") || gateway.RawQuery != "" || gateway.Fragment != "" {
+		return nil, 0, errors.New("请输入 HTTPS 网关地址，地址只包含主机和可选端口")
+	}
+	port, err := parseGatewayPort(gateway)
+	if err != nil {
+		return nil, 0, err
+	}
+	return &url.URL{Scheme: "https", Host: gateway.Host}, port, nil
+}
+
 func atrustAuthHost(gateway *url.URL, port int) string {
 	if port == 443 {
 		return gateway.Hostname()
@@ -310,6 +325,9 @@ func atrustAuthHost(gateway *url.URL, port int) string {
 }
 
 func parseGatewayPort(gateway *url.URL) (int, error) {
+	if strings.HasSuffix(gateway.Host, ":") {
+		return 0, errors.New("网关端口无效")
+	}
 	port := 443
 	if value := gateway.Port(); value != "" {
 		var err error
@@ -319,7 +337,7 @@ func parseGatewayPort(gateway *url.URL) (int, error) {
 		}
 	}
 	// SetupContext builds the gateway authority from a host and port.
-	if ip, err := netip.ParseAddr(gateway.Hostname()); err == nil && ip.Is6() {
+	if strings.ContainsAny(gateway.Hostname(), ":[]") || strings.HasPrefix(gateway.Host, "[") {
 		return 0, errors.New("此版本请使用网关域名或 IPv4 地址")
 	}
 	return port, nil

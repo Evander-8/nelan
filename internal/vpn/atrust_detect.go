@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -59,24 +59,6 @@ func isSupportedMethod(method string) bool {
 	}
 }
 
-func normalizeGatewayURL(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, errors.New("请输入 HTTPS 网关地址，地址只包含主机和可选端口")
-	}
-	if !strings.Contains(raw, "://") {
-		raw = "https://" + raw
-	}
-	gateway, err := url.Parse(raw)
-	if err != nil || !isHTTPS(gateway) || gateway.Hostname() == "" || (gateway.Path != "" && gateway.Path != "/") || gateway.RawQuery != "" || gateway.Fragment != "" {
-		return nil, errors.New("请输入 HTTPS 网关地址，地址只包含主机和可选端口")
-	}
-	if _, err := parseGatewayPort(gateway); err != nil {
-		return nil, err
-	}
-	return gateway, nil
-}
-
 // DetectGateway queries the gateway's advertised authentication options.
 func DetectGateway(ctx context.Context, gateway string) (GatewayAuth, error) {
 	return DetectGatewayWithSPA(ctx, gateway, "")
@@ -85,7 +67,7 @@ func DetectGateway(ctx context.Context, gateway string) (GatewayAuth, error) {
 // DetectGatewayWithSPA queries the gateway's advertised authentication options,
 // using an optional SPA security code when service hiding is enabled.
 func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (GatewayAuth, error) {
-	u, err := normalizeGatewayURL(gateway)
+	u, port, err := ParseGateway(gateway)
 	if err != nil {
 		return GatewayAuth{}, err
 	}
@@ -106,11 +88,7 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (Gateway
 		if spaErr != nil {
 			return GatewayAuth{}, spaErr
 		}
-		port := u.Port()
-		if port == "" {
-			port = "443"
-		}
-		spa.controllerAddr = net.JoinHostPort(u.Hostname(), port)
+		spa.controllerAddr = net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
 		dial = spa.DialContext
 	}
 	detectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
