@@ -70,10 +70,27 @@ func TestMenuBarMask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	source, err := os.ReadFile("tray_template.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tray, err := ui.ParseSVG(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := tray.Size(); w != 18 || h != 18 || len(tray.Unsupported()) > 0 {
+		t.Fatalf("invalid menu bar SVG: %vx%v, unsupported: %v", w, h, tray.Unsupported())
+	}
+	want := tray.Image(36, 36, nil)
 	for y := range img.Bounds().Dy() {
 		for x := range img.Bounds().Dx() {
-			if r, g, b, _ := img.At(x, y).RGBA(); r|g|b != 0 {
+			r, g, b, a := img.At(x, y).RGBA()
+			if r|g|b != 0 {
 				t.Fatalf("menu bar template contains color at (%d,%d)", x, y)
+			}
+			// Allow a single level of rounding on antialiased edges.
+			if diff := int(a>>8) - int(want.RGBAAt(x, y).A); diff < -1 || diff > 1 {
+				t.Fatalf("menu bar mask differs from SVG at (%d,%d), run go generate ./resources", x, y)
 			}
 		}
 	}

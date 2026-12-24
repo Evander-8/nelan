@@ -187,7 +187,7 @@ nelan 采用 [GNU Affero General Public License v3.0](LICENSE) 开源许可。
 - [sing-tun](https://github.com/SagerNet/sing-tun)，跨平台 TUN 虚拟网卡实现。
 - [gVisor](https://github.com/google/gvisor)，用户态网络协议栈（netstack）。
 - [aTrustHub](https://github.com/weigram/aTrustHub)，多接入点管理与按应用分流的产品设计参考。
-- [RipperTs/nelan](https://github.com/RipperTs/nelan/tree/8269fac59b09399c19750cb226c4f18d011a4516)，采用其 [macOS 菜单栏模板图标](https://github.com/RipperTs/nelan/commit/2d9b704e3e3d6f3626149d89e0437c35e155e2b7)，参考并调整了[按需授权助手](https://github.com/RipperTs/nelan/commit/9085dcd85840fc94cc0a041b899d2cb3e9e62ad4)、[网关 DNS 与资源匹配](https://github.com/RipperTs/nelan/commit/374c5b0ee3b87adb269e0e35f3ca82294d569e79)、[克隆路由识别](https://github.com/RipperTs/nelan/commit/d6386b9021ff84d561bf0aba305f054f79d217d3)和[域名后缀覆写](https://github.com/RipperTs/nelan/commit/d7734d49402b9ab714e6c4228c953f1207c7e90b)。
+- [RipperTs/nelan](https://github.com/RipperTs/nelan/tree/8269fac59b09399c19750cb226c4f18d011a4516)，参考并调整了[按需授权助手](https://github.com/RipperTs/nelan/commit/9085dcd85840fc94cc0a041b899d2cb3e9e62ad4)、[网关 DNS 与资源匹配](https://github.com/RipperTs/nelan/commit/374c5b0ee3b87adb269e0e35f3ca82294d569e79)、[克隆路由识别](https://github.com/RipperTs/nelan/commit/d6386b9021ff84d561bf0aba305f054f79d217d3)和[域名后缀覆写](https://github.com/RipperTs/nelan/commit/d7734d49402b9ab714e6c4228c953f1207c7e90b)。
 
 ## 社区
 

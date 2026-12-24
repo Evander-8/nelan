@@ -32,8 +32,7 @@ var WindowIconPNG []byte
 //go:embed tray_32.png
 var TrayIconPNG []byte
 
-// TrayTemplatePNG is a black, transparent 18pt @2x mask for the macOS menu bar.
-// Artwork from RipperTs/nelan, commit 2d9b704 (AGPL-3.0).
+// TrayTemplatePNG is the macOS menu bar mask rendered from tray_template.svg at 2x.
 //
 //go:embed tray_template_36.png
 var TrayTemplatePNG []byte
