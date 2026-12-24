@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestAdminPreflightBeforePromptAndRecheck(t *testing.T) {
@@ -192,5 +193,66 @@ func TestAdminClosedConnectionAndCanceledRequest(t *testing.T) {
 	}
 	if err := a.Install(t.Context(), entry); err == nil {
 		t.Fatal("ignored closed channel")
+	}
+}
+
+func TestAdminLossWhileIdleRestoresLocalBackend(t *testing.T) {
+	r, system, _ := newFakeRoutes(t, nil)
+	parent, helper := net.Pipe()
+	defer parent.Close()
+	a := newAdminRoutes(system, parent, "utun5", testPrefixes())
+	r.backend = a
+	helper.Close()
+	select {
+	case <-a.done:
+	case <-time.After(time.Second):
+		t.Fatal("helper exit was not detected until the next write")
+	}
+	r.detachAdmin(a)
+	if r.backend != system {
+		t.Fatal("lost the local backend after helper exit")
+	}
+	// A delayed close from a previous session must not detach a new one.
+	next, peer := net.Pipe()
+	defer peer.Close()
+	b := newAdminRoutes(system, next, "utun6", testPrefixes())
+	r.backend = b
+	defer r.detachAdmin(b)
+	r.detachAdmin(a)
+	if r.backend != b {
+		t.Fatal("stale close detached the current session")
+	}
+}
+
+func TestAdminCancellationClosesBlockedIO(t *testing.T) {
+	for _, acceptWrite := range []bool{false, true} {
+		parent, helper := net.Pipe()
+		defer helper.Close()
+		a := newAdminRoutes(nil, parent, "utun5", testPrefixes())
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered := make(chan struct{})
+		result := make(chan error, 1)
+		go func() {
+			close(entered)
+			result <- a.Install(ctx, Route{Interface: "utun5", Prefix: testPrefixes()[0]})
+		}()
+		<-entered
+		if acceptWrite {
+			if _, err := io.ReadFull(helper, make([]byte, 5)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("stalled route update did not honor cancellation")
+		}
+		parent.Close()
+		<-a.done
 	}
 }

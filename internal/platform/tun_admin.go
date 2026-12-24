@@ -98,6 +98,8 @@ type adminRoutes struct {
 	routesBackend
 	conn    net.Conn
 	indices map[Route]uint32
+	replies chan []byte
+	done    chan struct{}
 }
 
 func newAdminRoutes(backend routesBackend, conn net.Conn, name string, prefixes []netip.Prefix) *adminRoutes {
@@ -105,7 +107,37 @@ func newAdminRoutes(backend routesBackend, conn net.Conn, name string, prefixes 
 	for i, prefix := range prefixes {
 		indices[Route{Prefix: prefix, Interface: name}] = uint32(i)
 	}
-	return &adminRoutes{routesBackend: backend, conn: conn, indices: indices}
+	a := &adminRoutes{routesBackend: backend, conn: conn, indices: indices, replies: make(chan []byte, 1), done: make(chan struct{})}
+	go a.readReplies()
+	return a
+}
+
+// Keep listening even when no route requests are in flight, so a helper that
+// exits while the tunnel is idle is noticed before the next mode switch.
+func (a *adminRoutes) readReplies() {
+	defer close(a.done)
+	defer close(a.replies)
+	defer a.conn.Close()
+	for {
+		reply, err := readAdminMessage(a.conn, maxReplySize)
+		if err != nil {
+			return
+		}
+		select {
+		case a.replies <- reply:
+		default:
+			return // More than one outstanding reply violates the protocol.
+		}
+	}
+}
+
+func (r *Routes) detachAdmin(a *adminRoutes) {
+	r.mu.Lock()
+	if r.backend == a {
+		r.backend = a.routesBackend
+	}
+	r.mu.Unlock()
+	a.conn.Close()
 }
 
 func (a *adminRoutes) Install(ctx context.Context, entry Route) error {
@@ -124,29 +156,38 @@ func (a *adminRoutes) change(ctx context.Context, action byte, entry Route) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	if err := a.conn.SetDeadline(deadline); err != nil {
-		return err
-	}
+	requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// Cancel a blocked write too. A timed-out stream may still deliver its
+	// response later and must never be reused for a different route.
+	stop := context.AfterFunc(requestCtx, func() { a.conn.Close() })
+	defer stop()
 	var request [5]byte
 	request[0] = action
 	binary.BigEndian.PutUint32(request[1:], index)
 	if _, err := a.conn.Write(request[:]); err != nil {
 		a.conn.Close()
-		return err
-	}
-	reply, err := readAdminMessage(a.conn, maxReplySize)
-	if err != nil {
-		a.conn.Close()
+		if requestCtx.Err() != nil {
+			return requestCtx.Err()
+		}
 		return fmt.Errorf("TUN 授权连接已中断：%w", err)
 	}
-	if len(reply) > 0 {
-		return errors.New(string(reply))
+	select {
+	case <-requestCtx.Done():
+		a.conn.Close()
+		return requestCtx.Err()
+	case reply, open := <-a.replies:
+		if !open {
+			if requestCtx.Err() != nil {
+				return requestCtx.Err()
+			}
+			return errors.New("TUN 授权连接已中断")
+		}
+		if len(reply) > 0 {
+			return errors.New(string(reply))
+		}
+		return nil
 	}
-	return nil
 }
 
 func serveAdminRoutes(conn io.ReadWriter, backend routesBackend, name string, prefixes []netip.Prefix) (result error) {

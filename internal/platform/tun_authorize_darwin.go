@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,15 +21,17 @@ import (
 
 const tunHelperFlag = "--nelan-utun-helper"
 
-// The only shell interpolation is AppleScript's quoted form of each separate
-// argument. No credentials, VPN settings or command text come from the GUI.
+// Use the background launch pattern from Apple TN2065. The authorization
+// script only returns the PID. The authenticated socket owns the session.
+// All variable arguments are separately quoted. No credentials or VPN
+// settings are passed on the command line.
 const authorizeUTUNScript = `on run argv
-	set cmd to "exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+	set cmd to "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin"
 	repeat with arg in argv
 		set cmd to cmd & " " & quoted form of (contents of arg)
 	end repeat
 	try
-		do shell script cmd with administrator privileges
+		return do shell script (cmd & " </dev/null >/dev/null 2>&1 & echo $!") with administrator privileges
 	on error number -128
 		return "cancelled"
 	end try
@@ -87,8 +89,7 @@ func runUTUNSession(conn *net.UnixConn) error {
 	return serveAdminRoutes(conn, routingTable{}, name, prefixes)
 }
 
-// Reject an impostor even if it can reach the private socket. The parent
-// expects a root peer. The helper checks both UID and PID of its launcher.
+// Both sides check the expected UID and PID, even inside the private directory.
 func checkAdminPeer(conn *net.UnixConn, uid uint32, pid int) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {
@@ -111,57 +112,62 @@ func checkAdminPeer(conn *net.UnixConn, uid uint32, pid int) error {
 	return errors.Join(err, peerErr)
 }
 
-// requestUTUN keeps osascript alive only until the helper's socket closes.
-// Cancelling the startup context must not kill an already active tunnel.
-func requestUTUN(ctx context.Context) (*net.UnixConn, <-chan struct{}, error) {
+func requestUTUN(ctx context.Context) (*net.UnixConn, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	if !filepath.IsAbs(exe) {
+		return nil, errors.New("无法确定 TUN 授权进程路径")
 	}
 	dir, err := os.MkdirTemp("/tmp", "nelan-utun-")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer os.Remove(dir)
 	addr := &net.UnixAddr{Net: "unix", Name: filepath.Join(dir, "ctl")}
 	listener, err := net.ListenUnix("unix", addr)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer listener.Close()
-	cmd := exec.Command("/usr/bin/osascript", "-e", authorizeUTUNScript,
+	authCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(authCtx, "/usr/bin/osascript", "-e", authorizeUTUNScript,
 		exe, tunHelperFlag, addr.Name, strconv.Itoa(os.Geteuid()), strconv.Itoa(os.Getpid()))
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("无法请求 macOS 管理员授权：%w", err)
+	cmd.WaitDelay = 2 * time.Second
+	output, err := cmd.Output()
+	if authCtx.Err() != nil {
+		return nil, authCtx.Err()
 	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-		listener.Close()
-	}()
+	if err != nil {
+		return nil, fmt.Errorf("无法请求 macOS 管理员授权：%w", err)
+	}
+	reply := strings.TrimSpace(string(output))
+	if reply == "cancelled" {
+		return nil, ErrElevationCanceled
+	}
+	pid, err := strconv.Atoi(reply)
+	if err != nil || pid <= 0 {
+		return nil, errors.New("macOS 未返回有效的 TUN 授权进程")
+	}
+	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return nil, err
+	}
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	conn, err := listener.AcceptUnix()
 	if err != nil {
 		if ctx.Err() != nil {
-			_ = cmd.Process.Kill()
-			return nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		}
-		<-done
-		if string(bytes.TrimSpace(output.Bytes())) == "cancelled" {
-			return nil, nil, ErrElevationCanceled
-		}
-		return nil, nil, errors.New("macOS 未能启动 TUN 授权进程，请检查管理员权限并重试")
+		return nil, errors.New("macOS 未能启动 TUN 授权进程，请检查管理员权限并重试")
 	}
-	if err := checkAdminPeer(conn, 0, 0); err != nil {
+	if err := checkAdminPeer(conn, 0, pid); err != nil {
 		conn.Close()
-		_ = cmd.Process.Kill()
-		return nil, nil, err
+		return nil, err
 	}
-	return conn, done, nil
+	return conn, nil
 }
 
 // AuthorizedTunnel keeps the privileged route writer alive through Remove.
@@ -169,7 +175,6 @@ type AuthorizedTunnel struct {
 	*tun.Tunnel
 	routes *Routes
 	admin  *adminRoutes
-	done   <-chan struct{}
 	once   sync.Once
 }
 
@@ -181,7 +186,7 @@ func (r *Routes) StartAuthorizedTUN(ctx context.Context, prefixes []netip.Prefix
 	if err != nil {
 		return nil, err
 	}
-	conn, done, err := requestUTUN(ctx)
+	conn, err := requestUTUN(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -200,6 +205,11 @@ func (r *Routes) StartAuthorizedTUN(ctx context.Context, prefixes []netip.Prefix
 		conn.Close()
 		return nil, err
 	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		unix.Close(fd)
+		conn.Close()
+		return nil, err
+	}
 	device, err := tun.StartUTUN(ctx, fd, plan.prefixes, dial)
 	if err != nil {
 		conn.Close()
@@ -209,25 +219,16 @@ func (r *Routes) StartAuthorizedTUN(ctx context.Context, prefixes []netip.Prefix
 	admin := newAdminRoutes(r.backend, conn, device.InterfaceName(), plan.prefixes)
 	r.backend = admin
 	r.mu.Unlock()
+	authorized := &AuthorizedTunnel{Tunnel: device, routes: r, admin: admin}
 	go func() {
-		<-done
-		conn.Close()
-		_ = device.Close() // notify TunMode if the helper stopped unexpectedly
+		<-admin.done
+		_ = authorized.Close()
 	}()
-	return &AuthorizedTunnel{Tunnel: device, routes: r, admin: admin, done: done}, nil
+	return authorized, nil
 }
 
 func (t *AuthorizedTunnel) Close() error {
-	err := t.Tunnel.Close()
-	t.once.Do(func() {
-		t.routes.mu.Lock()
-		t.routes.backend = t.admin.routesBackend
-		t.routes.mu.Unlock()
-		t.admin.conn.Close()
-		select {
-		case <-t.done:
-		case <-time.After(2 * time.Second):
-		}
-	})
-	return err
+	// Restore local lookups before Done wakes TunMode's cleanup path.
+	t.once.Do(func() { t.routes.detachAdmin(t.admin) })
+	return t.Tunnel.Close()
 }
