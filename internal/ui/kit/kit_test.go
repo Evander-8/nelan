@@ -960,6 +960,11 @@ func TestModalAndModalFor(t *testing.T) {
 	if !tt.HasText("Editing Profile A") {
 		t.Fatalf("ModalFor content missing: %v", tt.Texts())
 	}
+	item.Set("Profile B")
+	tt.Advance(300 * time.Millisecond)
+	if item.Peek() != "Profile B" || !tt.HasText("Editing Profile B") || tt.HasText("Editing Profile A") {
+		t.Fatalf("switching items lost the new dialog: item=%q texts=%v", item.Peek(), tt.Texts())
+	}
 	if err := tt.Click("Done"); err != nil {
 		t.Fatalf("click Done: %v", err)
 	}

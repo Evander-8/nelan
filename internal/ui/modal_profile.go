@@ -16,6 +16,7 @@ import (
 )
 
 func (w *workspace) renderProfileModal() {
+	saving := ui.NewSignal(false)
 	kit.ModalFor(w.form, 500, func(draft *profileModalState, panel ui.Element) {
 		c := ui.Current()
 		modalAlive := true
@@ -63,7 +64,6 @@ func (w *workspace) renderProfileModal() {
 			return protocolIDFor(protocolLabel.Get()) == store.ProtocolEasyConnect
 		}
 
-		saving := ui.NewSignal(false)
 		detecting := ui.NewSignal(false)
 		var detectCancel context.CancelFunc
 		var detectID uint64
@@ -605,7 +605,7 @@ func (w *workspace) renderProfileModal() {
 				})
 			})
 		})
-	}, kit.WithModalTitle("接入点设置"), kit.WithModalStyle(style.Padding(20, 4, 20, 20), style.Gap(12)))
+	}, kit.WithModalLocked(saving), kit.WithModalTitle("接入点设置"), kit.WithModalStyle(style.Padding(20, 4, 20, 20), style.Gap(12)))
 }
 
 func (w *workspace) renderDeleteProfileModal() {
@@ -777,9 +777,10 @@ func (w *workspace) renderChangePasswordModal() {
 			errMsg.Set("")
 			submitting.Set(true)
 
-			var reqCtx context.Context
-			reqCtx, reqCancel = context.WithCancel(w.ctx)
+			reqCtx, cancel := context.WithCancel(w.ctx)
+			reqCancel = cancel
 			go func() {
+				defer cancel()
 				err := w.service.ChangePassword(reqCtx, profileID, oldVal, newVal)
 				c.Post(func() {
 					if !modalAlive || w.ctx.Err() != nil {

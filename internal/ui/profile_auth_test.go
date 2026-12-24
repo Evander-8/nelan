@@ -56,6 +56,73 @@ func waitForAuthText(t *testing.T, tt *ui.Tester, label string) {
 	tt.Advance(250 * time.Millisecond)
 }
 
+type blockingProfileSecrets struct {
+	testSecrets
+	started chan struct{}
+	release chan error
+}
+
+func (s blockingProfileSecrets) Set(key string, value []byte) error {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	select {
+	case err := <-s.release:
+		if err != nil {
+			return err
+		}
+		return s.testSecrets.Set(key, value)
+	case <-time.After(3 * time.Second):
+		return errors.New("test secret write timed out")
+	}
+}
+
+func TestProfileSaveCannotBeDismissedWhileWriting(t *testing.T) {
+	secrets := blockingProfileSecrets{testSecrets{}, make(chan struct{}, 1), make(chan error, 1)}
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	svc.SetDetector(func(context.Context, string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{}, errors.New("offline")
+	})
+	p := store.Profile{ID: "office", Name: "办公网", Gateway: "vpn.example.test", Remember: true}
+	if err := svc.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	defer close(secrets.release)
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "安全码（SPA）")
+	tt.Type("fc14116030915409")
+	clickAuthControl(t, tt, "保存接入点")
+	select {
+	case <-secrets.started:
+	case <-time.After(time.Second):
+		t.Fatal("secret write did not begin")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("编辑接入点") {
+		t.Fatal("Escape dismissed a pending save")
+	}
+	secrets.release <- errors.New("vault unavailable")
+	waitForAuthText(t, tt, "无法更新登录凭据或安全码，请检查系统凭据库")
+	if !tt.HasText("编辑接入点") {
+		t.Fatal("failed save should leave the draft open for retry")
+	}
+	secrets.release <- nil
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "接入点已保存")
+	if tt.HasText("编辑接入点") || !svc.HasSavedSPA(p.ID) {
+		t.Fatal("save retry should persist the draft and dismiss the editor")
+	}
+}
+
 func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
 	svc, tt := openAuthForm(t, func(_ context.Context, _ string) (vpn.GatewayAuth, error) {
 		return vpn.GatewayAuth{DefaultDomain: "local", Options: []vpn.AuthOption{

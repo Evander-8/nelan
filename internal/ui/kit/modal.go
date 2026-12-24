@@ -130,7 +130,7 @@ func ModalFor[T comparable](item *ui.Signal[T], width float32, fn func(v T, pane
 	c := ui.Current()
 	var zero T
 	open := ui.NewSignal(item.Peek() != zero)
-	shown := item.Peek()
+	var shown T
 
 	ui.Watch(item.Get, func(v, prev T) {
 		if v == zero {
@@ -142,7 +142,6 @@ func ModalFor[T comparable](item *ui.Signal[T], width float32, fn func(v T, pane
 			return
 		}
 		if prev != zero && v != prev {
-			shown = v
 			open.Set(false)
 			c.Post(func() {
 				if item.Peek() == v {
@@ -151,31 +150,27 @@ func ModalFor[T comparable](item *ui.Signal[T], width float32, fn func(v T, pane
 			})
 			return
 		}
-		shown = v
 		open.Set(true)
 	})
 
 	ui.Watch(open.Get, func(on, _ bool) {
-		if !on {
+		// During a switch the old dialog closes before the new one opens.
+		// Only an actual dismissal of the displayed item may clear it.
+		if !on && shown != zero && item.Peek() == shown {
 			if cfg.locked != nil && cfg.locked() {
 				open.Set(true)
 				return
 			}
-			if item.Peek() != zero {
-				item.Set(zero)
-			}
+			item.Set(zero)
 		}
 	})
 
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		backdrop.Style(modalBackdropStyle)
 		applyModalPanelStyle(panel, width, cfg)
-		v := shown
-		if cur := item.Peek(); cur != zero {
-			v = cur
-		}
-		if v != zero && fn != nil {
-			fn(v, panel)
+		shown = item.Peek()
+		if shown != zero && fn != nil {
+			fn(shown, panel)
 		}
 	})
 }
