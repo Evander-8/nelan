@@ -95,7 +95,9 @@ func TestLookupInternalReportsExpiry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ec := &easyConnectClient{}
+			var attempts atomic.Int64
 			s := &Session{resolver: newGatewayResolver([]string{"gateway"}, func(context.Context, string, string) (net.Conn, error) {
+				attempts.Add(1)
 				return nil, ErrSessionExpired
 			})}
 			if tc.ec {
@@ -107,6 +109,9 @@ func TestLookupInternalReportsExpiry(t *testing.T) {
 			}
 			if tc.ec && !ec.expired.Load() {
 				t.Fatal("the EasyConnect session was not marked expired")
+			}
+			if attempts.Load() != 1 {
+				t.Fatalf("expired session dialed %d times", attempts.Load())
 			}
 		})
 	}

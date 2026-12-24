@@ -22,17 +22,25 @@ const dnsAttemptTimeout = 1800 * time.Millisecond
 func newGatewayResolver(servers []string, dial func(ctx context.Context, network, server string) (net.Conn, error)) *net.Resolver {
 	var preferred atomic.Uint32
 	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		// net.Resolver can retry a failed exchange for every server in the
+		// system configuration, even when the tunnel is already gone.
+		expired, _ := ctx.Value(dnsExpiredKey{}).(*atomic.Bool)
 		err := errors.New("接入点的 DNS 服务器无法访问")
 		if len(servers) == 0 {
 			return nil, err
 		}
 		start := preferred.Load()
 		for i := range servers {
+			if expired != nil && expired.Load() {
+				return nil, ErrSessionExpired
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			index := (int(start) + i) % len(servers)
-			skip := func() { preferred.CompareAndSwap(start, uint32((index+1)%len(servers))) }
-			var conn net.Conn
-			var dialErr error
-			if conn, dialErr = dialDNSServer(ctx, len(servers) > 1, network, servers[index], dial); dialErr == nil {
+			skip := func() { preferred.CompareAndSwap(uint32(index), uint32((index+1)%len(servers))) }
+			conn, dialErr := dialDNSServer(ctx, len(servers) > 1, network, servers[index], dial)
+			if dialErr == nil {
 				return limitDNSConn(conn, len(servers) > 1, skip), nil
 			}
 			if errors.Is(dialErr, ErrSessionExpired) {

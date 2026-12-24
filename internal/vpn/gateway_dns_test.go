@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -111,11 +112,11 @@ func TestGatewayResolverRotatesAfterDialFailure(t *testing.T) {
 	var deadCalls atomic.Int64
 	var mu sync.Mutex
 	var called []string
-	resolver := newGatewayResolver([]string{"first", "second"}, func(ctx context.Context, network, server string) (net.Conn, error) {
+	resolver := newGatewayResolver([]string{"first", "second", "third"}, func(ctx context.Context, network, server string) (net.Conn, error) {
 		mu.Lock()
 		called = append(called, server)
 		mu.Unlock()
-		if server == "first" {
+		if server != "third" {
 			deadCalls.Add(1)
 			return nil, errors.New("unreachable")
 		}
@@ -129,13 +130,13 @@ func TestGatewayResolverRotatesAfterDialFailure(t *testing.T) {
 			t.Fatalf("addresses = %v, err = %v", addresses, err)
 		}
 	}
-	if got := deadCalls.Load(); got != 1 {
-		t.Fatalf("failed server was tried %d times, want once", got)
+	if got := deadCalls.Load(); got != 2 {
+		t.Fatalf("failed servers were tried %d times, want one attempt each", got)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(called) < 2 || called[0] != "first" || called[1] != "second" {
-		t.Fatalf("dial order = %v, want first then second", called)
+	if !slices.Equal(called, []string{"first", "second", "third", "third"}) {
+		t.Fatalf("dial order = %v, want to keep using the third server", called)
 	}
 }
 
