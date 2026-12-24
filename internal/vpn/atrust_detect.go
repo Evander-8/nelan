@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
-	"github.com/mythologyli/zju-connect/underlay"
-
-	"nelan/internal/tun"
 )
 
 type AuthOption struct {
@@ -48,14 +45,6 @@ func normalizeGatewayURL(raw string) (*url.URL, error) {
 	return gateway, nil
 }
 
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // DetectGateway queries the gateway's advertised authentication options.
 func DetectGateway(ctx context.Context, gateway string) ([]AuthOption, error) {
 	return DetectGatewayWithSPA(ctx, gateway, "")
@@ -74,15 +63,11 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) ([]AuthO
 			return nil, err
 		}
 	}
-	autoDetect := tun.Supported() && !isLoopbackHost(u.Hostname())
-	transport, err := underlay.New(underlay.Options{AutoDetect: autoDetect})
+	transport, err := newGatewayTransport(u.Hostname())
 	if err != nil {
-		return nil, errors.New("无法初始化网关网络连接")
+		return nil, err
 	}
 	defer transport.Close()
-	if autoDetect {
-		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
-	}
 	dial := transport.DialContext
 	if spaCode != "" {
 		spa, spaErr := newSPADialer(spaCode, spaRandomDeviceID(), transport.DialContext)

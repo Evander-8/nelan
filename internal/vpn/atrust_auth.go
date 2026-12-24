@@ -30,9 +30,6 @@ import (
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
-	"github.com/mythologyli/zju-connect/underlay"
-
-	"nelan/internal/tun"
 )
 
 const (
@@ -837,15 +834,11 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 		if err := ValidateSPACode(spaSeed); err != nil {
 			return err
 		}
-		autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
-		transport, transportErr := underlay.New(underlay.Options{AutoDetect: autoDetect})
+		transport, transportErr := newGatewayTransport(gateway.Hostname())
 		if transportErr != nil {
-			return errors.New("无法初始化网关网络连接")
+			return transportErr
 		}
 		defer transport.Close()
-		if tun.Supported() {
-			transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
-		}
 		spa, spaErr := newSPADialer(spaSeed, deviceID, transport.DialContext)
 		if spaErr != nil {
 			return spaErr

@@ -18,10 +18,8 @@ import (
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/resolve"
-	"github.com/mythologyli/zju-connect/underlay"
 
 	"nelan/internal/routing"
-	"nelan/internal/tun"
 )
 
 type Settings struct {
@@ -73,7 +71,7 @@ type resource struct {
 type Session struct {
 	client       *atrust.Client
 	ec           *easyConnectClient
-	underlay     *underlay.Dialer
+	underlay     *gatewayTransport
 	dialUnderlay func(context.Context, string, string) (net.Conn, error)
 	zeroRTT      bool
 	resources    []resource
@@ -83,7 +81,7 @@ type Session struct {
 }
 
 type atrustUnderlayDialer struct {
-	base *underlay.Dialer
+	base *gatewayTransport
 	dial client.DialContextFunc
 }
 
@@ -157,13 +155,9 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 			authSettings.Resume = ensureATrustClientDataDeviceID(settings.Resume, spaDeviceID)
 		}
 	}
-	autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
-	transport, err := underlay.New(underlay.Options{AutoDetect: autoDetect})
+	transport, err := newGatewayTransport(gateway.Hostname())
 	if err != nil {
-		return nil, errors.New("无法初始化网关网络连接")
-	}
-	if tun.Supported() {
-		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
+		return nil, err
 	}
 	dial := client.DialContextFunc(transport.DialContext)
 	if spaSeed != "" {

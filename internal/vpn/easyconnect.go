@@ -15,10 +15,8 @@ import (
 	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/client/easyconnect"
-	"github.com/mythologyli/zju-connect/underlay"
 
 	"nelan/internal/routing"
-	"nelan/internal/tun"
 )
 
 type easyConnectClient struct {
@@ -100,13 +98,9 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 		return nil, errors.New("请输入 EasyConnect 账号和密码")
 	}
 
-	autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
-	transport, err := underlay.New(underlay.Options{AutoDetect: autoDetect})
+	transport, err := newGatewayTransport(gateway.Hostname())
 	if err != nil {
-		return nil, errors.New("无法初始化网关网络连接")
-	}
-	if tun.Supported() {
-		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
+		return nil, err
 	}
 
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
