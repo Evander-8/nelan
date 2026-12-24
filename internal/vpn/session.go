@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -217,28 +218,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	s.resources = readResources(c)
 	s.hosts, _ = c.DNSResource()
 	if servers, _ := c.DNSServers(); len(servers) > 0 {
-		s.resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			for _, server := range servers {
-				ip := net.ParseIP(server)
-				if ip == nil {
-					continue
-				}
-				addr := &net.TCPAddr{IP: ip, Port: 53}
-				sel, ok := s.matchTCPIPResource(addr, true)
-				if !ok {
-					continue
-				}
-				conn, err := s.dialTCPTunnel(resolve.WithIgnoreTCPPrefL3(ctx), sel, "", addr)
-				if err == nil {
-					return conn, nil
-				}
-				if errors.Is(err, ErrSessionExpired) {
-					markDNSExpired(ctx)
-					return nil, err
-				}
-			}
-			return nil, errors.New("接入点的 DNS 服务器无法通过 TCP 隧道访问")
-		}}
+		s.resolver = s.dnsResolver(servers)
 	}
 	s.health.gateway = authHost
 	s.health.sid = c.SID
@@ -554,6 +534,29 @@ func markDNSExpired(ctx context.Context) {
 	if flag, ok := ctx.Value(dnsExpiredKey{}).(*atomic.Bool); ok && flag != nil {
 		flag.Store(true)
 	}
+}
+
+// dnsResolver uses the servers the TCP tunnel reaches, or returns nil.
+func (s *Session) dnsResolver(servers []string) *net.Resolver {
+	reachable := slices.DeleteFunc(slices.Clone(servers), func(server string) bool {
+		ip := net.ParseIP(server)
+		if ip == nil {
+			return true
+		}
+		_, ok := s.matchTCPIPResource(&net.TCPAddr{IP: ip, Port: 53}, true)
+		return !ok
+	})
+	if len(reachable) == 0 {
+		return nil
+	}
+	return newGatewayResolver(reachable, func(ctx context.Context, _, server string) (net.Conn, error) {
+		addr := &net.TCPAddr{IP: net.ParseIP(server), Port: 53}
+		selected, ok := s.matchTCPIPResource(addr, true)
+		if !ok {
+			return nil, errors.New("接入点的 DNS 服务器无法通过 TCP 隧道访问")
+		}
+		return s.dialTCPTunnel(resolve.WithIgnoreTCPPrefL3(ctx), selected, "", addr)
+	})
 }
 
 func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (net.Conn, error) {

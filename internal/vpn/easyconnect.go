@@ -183,27 +183,9 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 	if servers, _ := ec.DNSServers(); len(servers) > 0 {
 		validServers := filterIPv4Strings(servers)
 		if len(validServers) > 0 {
-			wrapper.resolver = &net.Resolver{
-				PreferGo: true,
-				Dial: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
-					var lastErr error
-					for _, server := range validServers {
-						conn, err := wrapper.dialDNS(dialCtx, network, net.JoinHostPort(server, "53"))
-						if err == nil {
-							return conn, nil
-						}
-						if errors.Is(err, ErrSessionExpired) {
-							markDNSExpired(dialCtx)
-							return nil, err
-						}
-						lastErr = err
-					}
-					if lastErr != nil {
-						return nil, lastErr
-					}
-					return nil, errors.New("接入点的 DNS 服务器无法访问")
-				},
-			}
+			wrapper.resolver = newGatewayResolver(validServers, func(ctx context.Context, network, server string) (net.Conn, error) {
+				return wrapper.dialDNS(ctx, network, net.JoinHostPort(server, "53"))
+			})
 		}
 	}
 
