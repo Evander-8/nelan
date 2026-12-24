@@ -10,6 +10,7 @@ require (
 	github.com/mythologyli/sing-tun v0.0.0-20260201144630-c04d9db95dc7
 	github.com/mythologyli/zju-connect v1.3.2-0.20261101145054-8576e7a16076
 	github.com/sagernet/sing v0.7.18
+	github.com/tjfoc/gmsm v1.4.1
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.50.0
 )

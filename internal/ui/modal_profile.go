@@ -31,6 +31,7 @@ func (w *workspace) renderProfileModal() {
 
 		profile := draft.Profile
 		hasSavedPW := !draft.IsNew && w.service.HasSavedPassword(profile.ID)
+		hasSavedSPA := !draft.IsNew && w.service.HasSavedSPA(profile.ID)
 
 		name := ui.NewSignal(profile.Name)
 		protocolLabel := ui.NewSignal(protocolLabelFor(profile.NormalizedProtocol()))
@@ -38,6 +39,8 @@ func (w *workspace) renderProfileModal() {
 		methodLabel := ui.NewSignal(methodLabelFor(profile.Method))
 		username := ui.NewSignal(profile.Username)
 		password := ui.NewSignal("")
+		spa := ui.NewSignal("")
+		clearSPA := ui.NewSignal(false)
 		phone := ui.NewSignal(profile.Phone)
 		domain := ui.NewSignal(profile.Domain)
 		hidMAC := ui.NewSignal(profile.HIDMAC)
@@ -80,6 +83,10 @@ func (w *workspace) renderProfileModal() {
 		if hasSavedPW {
 			pwPlaceholder = "留空保持不变"
 		}
+		spaPlaceholder := "服务隐身安全码（可选）"
+		if hasSavedSPA {
+			spaPlaceholder = "已保存（留空保持不变）"
+		}
 
 		runDetect := func() {
 			if detecting.Peek() {
@@ -101,9 +108,13 @@ func (w *workspace) renderProfileModal() {
 			}
 			var detectCtx context.Context
 			detectCtx, detectCancel = context.WithTimeout(w.ctx, 20*time.Second)
+			spaCode := strings.TrimSpace(spa.Peek())
+			if spaCode == "" && hasSavedSPA && !clearSPA.Peek() {
+				spaCode = w.service.SavedSPA(profile.ID)
+			}
 
 			go func() {
-				opts, err := w.service.DetectGateway(detectCtx, gw)
+				opts, err := w.service.DetectGatewayWithSPA(detectCtx, gw, spaCode)
 				c.Post(func() {
 					if !modalAlive || w.ctx.Err() != nil {
 						return
@@ -198,7 +209,7 @@ func (w *workspace) renderProfileModal() {
 			}
 			saving.Set(true)
 			go func() {
-				err := w.service.SaveProfileWithPassword(next, pw)
+				err := w.service.SaveProfileWithCredentials(next, pw, spa.Peek(), clearSPA.Peek())
 				c.Post(func() {
 					if !modalAlive || w.ctx.Err() != nil {
 						return
@@ -524,12 +535,24 @@ func (w *workspace) renderProfileModal() {
 								)
 							})
 
-							kit.TextField(domain,
-								kit.WithLabel("认证域"),
-								kit.WithPlaceholder("认证域（可选）"),
-								kit.WithKey("field-profile-domain"),
-								kit.WithFullWidth(),
-							)
+							ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
+								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									kit.TextField(domain,
+										kit.WithLabel("认证域"),
+										kit.WithPlaceholder("认证域（可选）"),
+										kit.WithKey("field-profile-domain"),
+										kit.WithFullWidth(),
+									)
+								})
+								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									kit.TextField(spa,
+										kit.WithLabel("安全码（SPA）"),
+										kit.WithPlaceholder(spaPlaceholder),
+										kit.WithKey("field-profile-spa"),
+										kit.WithFullWidth(),
+									)
+								})
+							})
 						})
 					})
 
@@ -537,6 +560,9 @@ func (w *workspace) renderProfileModal() {
 						kit.Checkbox(autoLogin, "应用启动时自动登录", "field-profile-autologin")
 						kit.Checkbox(remember, "记住登录信息", "field-profile-remember")
 						kit.Checkbox(socksEnabled, "启用独立 SOCKS5 端口", "field-profile-socks-enabled")
+						ui.Show(func() bool { return hasSavedSPA }, func() {
+							kit.Checkbox(clearSPA, "清除已保存的安全码", "field-profile-spa-clear")
+						})
 					})
 
 					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {

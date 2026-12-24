@@ -146,6 +146,12 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		return false, false
 	}
 	passphrase, resume := current.passphrase, slices.Clone(current.resume)
+	var spaCode string
+	if s.secrets != nil {
+		if value, err := s.secrets.Get(profile.ID + ".spa"); err == nil {
+			spaCode = string(value)
+		}
+	}
 	if profile.Remember && s.secrets != nil && !renewing {
 		if passphrase == "" {
 			value, _ := s.secrets.Get(profile.ID + ".password")
@@ -170,6 +176,7 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		HIDMAC:      profile.HIDMAC,
 		HIDHostname: profile.HIDHostname,
 		HIDRegister: profile.HIDRegister,
+		SPA:         spaCode,
 		Resume:      resume,
 		OnPasswordChanged: func(newPassword string) {
 			passphrase = newPassword
@@ -328,6 +335,12 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		current.resources = previous.resources
 		current.resume = slices.Clone(previous.resume)
 	}
+	var spaCode string
+	if s.secrets != nil {
+		if value, err := s.secrets.Get(profile.ID + ".spa"); err == nil {
+			spaCode = string(value)
+		}
+	}
 	s.connections[id] = current
 	changer := s.changePassword
 	if changer == nil {
@@ -348,6 +361,8 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		HIDMAC:      profile.HIDMAC,
 		HIDHostname: profile.HIDHostname,
 		HIDRegister: profile.HIDRegister,
+		SPA:         spaCode,
+		Resume:      slices.Clone(current.resume),
 	}
 	err := changer(reqCtx, settings, vpn.PasswordChangeRequest{
 		OldPassword: oldPassword,

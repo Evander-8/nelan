@@ -30,6 +30,9 @@ import (
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
+	"github.com/mythologyli/zju-connect/underlay"
+
+	"nelan/internal/tun"
 )
 
 const (
@@ -714,6 +717,10 @@ func completeATrustForcedPasswordChange(
 		return false, "", false, errors.New("aTrust 网关要求先修改密码，请通过应用内修改密码或前往网关门户处理")
 	}
 	sess := newATrustPwdSession(baseHost, dial, ask)
+	if deviceID := aTrustDeviceIDFromClientData(settings.Resume); deviceID != "" {
+		sess.deviceID = deviceID
+		sess.env = atrustEnvHeader(deviceID)
+	}
 	defer sess.httpClient.CloseIdleConnections()
 
 	infos, err := sess.authConfig(ctx)
@@ -839,7 +846,36 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 	changeCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	sess := newATrustPwdSession(atrustAuthHost(gateway, port), nil, ask)
+	spaSeed := normalizeSPACode(settings.SPA)
+	deviceID := aTrustDeviceIDFromClientData(settings.Resume)
+	var dial func(context.Context, string, string) (net.Conn, error)
+	if spaSeed != "" {
+		if err := ValidateSPACode(spaSeed); err != nil {
+			return err
+		}
+		autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
+		transport, transportErr := underlay.New(underlay.Options{AutoDetect: autoDetect})
+		if transportErr != nil {
+			return errors.New("无法初始化网关网络连接")
+		}
+		defer transport.Close()
+		if tun.Supported() {
+			transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
+		}
+		spa, spaErr := newSPADialer(spaSeed, deviceID, transport.DialContext)
+		if spaErr != nil {
+			return spaErr
+		}
+		deviceID = spa.deviceID
+		spa.controllerAddr = net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port))
+		dial = spa.DialContext
+	}
+
+	sess := newATrustPwdSession(atrustAuthHost(gateway, port), dial, ask)
+	if deviceID != "" {
+		sess.deviceID = deviceID
+		sess.env = atrustEnvHeader(deviceID)
+	}
 	defer sess.httpClient.CloseIdleConnections()
 
 	infos, err := sess.authConfig(changeCtx)

@@ -94,6 +94,7 @@ type Service struct {
 	secrets        Secrets
 	connect        Connector
 	detect         GatewayDetector
+	detectWithSPA  func(context.Context, string, string) ([]vpn.AuthOption, error)
 	changePassword PasswordChanger
 	notifier       func(NotifyEvent)
 	logs           *LogStore
@@ -133,6 +134,7 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		secrets:        secrets,
 		connect:        connect,
 		detect:         vpn.DetectGateway,
+		detectWithSPA:  vpn.DetectGatewayWithSPA,
 		changePassword: vpn.ChangePassword,
 		logs:           NewLogStore(defaultLogCapacity),
 		changed:        make(chan struct{}, 1),
@@ -160,9 +162,13 @@ func (s *Service) SetDetector(fn GatewayDetector) {
 	defer s.mu.Unlock()
 	if fn == nil {
 		s.detect = vpn.DetectGateway
+		s.detectWithSPA = vpn.DetectGatewayWithSPA
 		return
 	}
 	s.detect = fn
+	s.detectWithSPA = func(ctx context.Context, gateway, _ string) ([]vpn.AuthOption, error) {
+		return fn(ctx, gateway)
+	}
 }
 
 func (s *Service) SetPasswordChanger(fn PasswordChanger) {
@@ -208,6 +214,30 @@ func (s *Service) DetectGateway(ctx context.Context, gateway string) ([]vpn.Auth
 	}
 	s.logs.Addf(LogInfo, "正在探测网关认证方式：%s", strings.TrimSpace(gateway))
 	options, err := detect(ctx, gateway)
+	if err != nil {
+		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%v", strings.TrimSpace(gateway), err)
+		return nil, err
+	}
+	s.logs.Addf(LogInfo, "网关认证方式探测完成（%s），共发现 %d 项", strings.TrimSpace(gateway), len(options))
+	return options, nil
+}
+
+func (s *Service) DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) ([]vpn.AuthOption, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	detect := s.detectWithSPA
+	s.mu.Unlock()
+	if strings.TrimSpace(spaCode) == "" {
+		return s.DetectGateway(ctx, gateway)
+	}
+	if detect == nil {
+		detect = vpn.DetectGatewayWithSPA
+	}
+	s.logs.Addf(LogInfo, "正在探测网关认证方式：%s（已启用 SPA 安全码）", strings.TrimSpace(gateway))
+	options, err := detect(ctx, gateway, spaCode)
 	if err != nil {
 		s.logs.Addf(LogWarn, "网关认证方式探测失败（%s）：%v", strings.TrimSpace(gateway), err)
 		return nil, err
@@ -381,9 +411,25 @@ func (s *Service) SaveProfile(profile store.Profile) error {
 }
 
 func (s *Service) SaveProfileWithPassword(profile store.Profile, password string) error {
+	return s.SaveProfileWithCredentials(profile, password, "", false)
+}
+
+// SaveProfileWithCredentials saves a profile together with optional password
+// and aTrust SPA security code. An empty spaCode keeps the existing saved code
+// unless clearSPA is set.
+func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, spaCode string, clearSPA bool) error {
 	profile.Name = strings.TrimSpace(profile.Name)
 	profile.Protocol = profile.NormalizedProtocol()
 	profile.Gateway = strings.TrimSpace(profile.Gateway)
+	spaCode = strings.TrimSpace(spaCode)
+	if profile.Protocol != store.ProtocolATrust {
+		spaCode = ""
+	}
+	if spaCode != "" {
+		if err := vpn.ValidateSPACode(spaCode); err != nil {
+			return err
+		}
+	}
 	if profile.Protocol == store.ProtocolEasyConnect {
 		profile.Method = "auth/psw"
 		profile.Phone = ""
@@ -442,6 +488,7 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 	next := s.config
 	next.Profiles = slices.Clone(next.Profiles)
 	isNew := index < 0
+	gatewayChanged := false
 	if isNew {
 		profile.Disabled = nil
 		next.Profiles = append(next.Profiles, profile)
@@ -450,6 +497,7 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 		if current := s.connections[profile.ID]; current != nil && current.status != Offline {
 			return errors.New("断开接入点后再编辑")
 		}
+		gatewayChanged = previous.Gateway != profile.Gateway || previous.NormalizedProtocol() != profile.Protocol
 		profile.Disabled = previous.Disabled
 		if previous.NormalizedProtocol() != profile.Protocol || previous.Gateway != profile.Gateway || previous.Method != profile.Method || previous.Username != profile.Username || previous.Domain != profile.Domain || previous.Phone != profile.Phone || (previous.Remember && !profile.Remember) {
 			if err := s.forgetLocked(profile.ID); err != nil {
@@ -461,6 +509,18 @@ func (s *Service) SaveProfileWithPassword(profile store.Profile, password string
 	}
 	if err := s.commitLocked(next); err != nil {
 		return err
+	}
+	if profile.Protocol == store.ProtocolATrust && s.secrets != nil {
+		deleteSPA := clearSPA || (gatewayChanged && spaCode == "")
+		if deleteSPA {
+			_ = s.secrets.Delete(profile.ID + ".spa")
+		} else if spaCode != "" {
+			if err := s.secrets.Set(profile.ID+".spa", []byte(spaCode)); err != nil {
+				s.logs.Addf(LogWarn, "接入点「%s」保存安全码失败：%v", profile.Name, err)
+			}
+		}
+	} else if profile.Protocol != store.ProtocolATrust && s.secrets != nil {
+		_ = s.secrets.Delete(profile.ID + ".spa")
 	}
 	if profile.Method == "auth/psw" && password != "" {
 		if s.secrets != nil {
@@ -499,6 +559,29 @@ func (s *Service) HasSavedPassword(id string) bool {
 		return err == nil && len(value) > 0
 	}
 	return false
+}
+
+func (s *Service) HasSavedSPA(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secrets == nil {
+		return false
+	}
+	value, err := s.secrets.Get(id + ".spa")
+	return err == nil && len(value) > 0
+}
+
+func (s *Service) SavedSPA(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secrets == nil {
+		return ""
+	}
+	value, err := s.secrets.Get(id + ".spa")
+	if err != nil {
+		return ""
+	}
+	return string(value)
 }
 
 func (s *Service) StartAutoLogin() {
@@ -548,6 +631,9 @@ func (s *Service) DeleteProfile(id string) error {
 	next.Choices = slices.DeleteFunc(slices.Clone(next.Choices), func(choice store.Choice) bool { return choice.ProfileID == id })
 	if err := s.commitLocked(next); err != nil {
 		return err
+	}
+	if s.secrets != nil {
+		_ = s.secrets.Delete(id + ".spa")
 	}
 	delete(s.connections, id)
 	s.logs.Addf(LogInfo, "已删除接入点「%s」", name)

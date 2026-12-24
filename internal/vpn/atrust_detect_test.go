@@ -2,7 +2,9 @@ package vpn
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,5 +61,88 @@ func TestDetectGatewayNormalizesRejectsAndDeduplicates(t *testing.T) {
 	}
 	if options[4].AuthType != "auth/qrcode" || options[4].Supported {
 		t.Fatalf("expected auth/qrcode to be unsupported: %+v", options[4])
+	}
+}
+
+func TestDetectGatewayWithSPA(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	addr := listener.Addr().String()
+	udp, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		t.Skipf("cannot bind UDP on test port: %v", err)
+	}
+	defer udp.Close()
+
+	clientHelloCh := make(chan []byte, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			clientHelloCh <- nil
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		header := make([]byte, 5)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			clientHelloCh <- nil
+			return
+		}
+		body := make([]byte, int(binary.BigEndian.Uint16(header[3:5])))
+		if _, err := io.ReadFull(conn, body); err != nil {
+			clientHelloCh <- nil
+			return
+		}
+		clientHelloCh <- append(header, body...)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := DetectGatewayWithSPA(ctx, addr, "fc14116030915409"); err == nil {
+		t.Fatal("expected probe to fail against the raw test listener")
+	}
+	select {
+	case record := <-clientHelloCh:
+		if record == nil {
+			t.Fatal("test server did not receive a TLS ClientHello")
+		}
+		exts := parseClientHelloExtensionsForTest(t, record)
+		if _, ok := exts[[2]byte{0xff, 0x03}]; !ok {
+			t.Fatalf("SPA TLS extension missing from ClientHello")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ClientHello")
+	}
+	_ = udp.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 2048)
+	n, _, err := udp.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("expected UDP SPA knock: %v", err)
+	}
+	version, tags, _ := spaParseMessageTags(t, spaExtractMsgForTest(t, buf[:n]))
+	if version != spaVersionSharedCode || len(tags) == 0 {
+		t.Fatalf("unexpected UDP SPA packet version=%d", version)
+	}
+
+	if _, err := DetectGatewayWithSPA(context.Background(), addr, "bad"); err == nil || !strings.Contains(err.Error(), "安全码格式错误") {
+		t.Fatalf("DetectGatewayWithSPA invalid code error = %v", err)
+	}
+}
+
+func TestConnectRejectsInvalidSPACode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := Connect(ctx, Settings{
+		Gateway:  "https://vpn.example.org",
+		Method:   "auth/psw",
+		Username: "alice",
+		Password: "secret",
+		SPA:      "bad",
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "安全码格式错误") {
+		t.Fatalf("Connect invalid SPA error = %v", err)
 	}
 }

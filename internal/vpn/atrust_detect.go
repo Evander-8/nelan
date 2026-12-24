@@ -58,9 +58,21 @@ func isLoopbackHost(host string) bool {
 
 // DetectGateway queries the gateway's advertised authentication options.
 func DetectGateway(ctx context.Context, gateway string) ([]AuthOption, error) {
+	return DetectGatewayWithSPA(ctx, gateway, "")
+}
+
+// DetectGatewayWithSPA queries the gateway's advertised authentication options,
+// using an optional SPA security code when service hiding is enabled.
+func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) ([]AuthOption, error) {
 	u, err := normalizeGatewayURL(gateway)
 	if err != nil {
 		return nil, err
+	}
+	spaCode = normalizeSPACode(spaCode)
+	if spaCode != "" {
+		if err := ValidateSPACode(spaCode); err != nil {
+			return nil, err
+		}
 	}
 	autoDetect := tun.Supported() && !isLoopbackHost(u.Hostname())
 	transport, err := underlay.New(underlay.Options{AutoDetect: autoDetect})
@@ -71,9 +83,22 @@ func DetectGateway(ctx context.Context, gateway string) ([]AuthOption, error) {
 	if autoDetect {
 		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
 	}
+	dial := transport.DialContext
+	if spaCode != "" {
+		spa, spaErr := newSPADialer(spaCode, spaRandomDeviceID(), transport.DialContext)
+		if spaErr != nil {
+			return nil, spaErr
+		}
+		port := u.Port()
+		if port == "" {
+			port = "443"
+		}
+		spa.controllerAddr = net.JoinHostPort(u.Hostname(), port)
+		dial = spa.DialContext
+	}
 	detectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	sess := auth.NewSessionContext(detectCtx, u.Host, nil, transport.DialContext)
+	sess := auth.NewSessionContext(detectCtx, u.Host, nil, dial)
 	list, err := sess.GetAuthInfoList()
 	if err != nil {
 		if detectCtx.Err() != nil {
