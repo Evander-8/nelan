@@ -30,6 +30,7 @@ type Settings struct {
 	Gateway, Method, Username, Password, Domain, Phone string
 	HIDMAC, HIDHostname                                string
 	HIDRegister                                        bool
+	SPA                                                string
 	Resume                                             []byte
 	Save                                               func([]byte) error
 	OnPasswordChanged                                  func(newPassword string)
@@ -81,6 +82,19 @@ type Session struct {
 	health       sessionHealth
 }
 
+type atrustUnderlayDialer struct {
+	base *underlay.Dialer
+	dial client.DialContextFunc
+}
+
+func (d *atrustUnderlayDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return d.dial(ctx, network, address)
+}
+
+func (d *atrustUnderlayDialer) ExcludeIP(ip net.IP) {
+	d.base.ExcludeIP(ip)
+}
+
 type contextMessageError struct {
 	msg string
 	err error
@@ -130,6 +144,19 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if settings.ResumeOnly && len(settings.Resume) == 0 {
 		return nil, ErrSessionExpired
 	}
+	spaSeed := normalizeSPACode(settings.SPA)
+	var spaDeviceID string
+	authSettings := settings
+	if spaSeed != "" {
+		if err := ValidateSPACode(spaSeed); err != nil {
+			return nil, err
+		}
+		spaDeviceID = aTrustDeviceIDFromClientData(settings.Resume)
+		if spaDeviceID == "" {
+			spaDeviceID = spaRandomDeviceID()
+			authSettings.Resume = ensureATrustClientDataDeviceID(settings.Resume, spaDeviceID)
+		}
+	}
 	autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
 	transport, err := underlay.New(underlay.Options{AutoDetect: autoDetect})
 	if err != nil {
@@ -138,7 +165,20 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if tun.Supported() {
 		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
 	}
-	s := &Session{underlay: transport, dialUnderlay: transport.DialContext}
+	dial := client.DialContextFunc(transport.DialContext)
+	if spaSeed != "" {
+		spa, spaErr := newSPADialer(spaSeed, spaDeviceID, transport.DialContext)
+		if spaErr != nil {
+			_ = transport.Close()
+			return nil, spaErr
+		}
+		spa.controllerAddr = net.JoinHostPort(gateway.Hostname(), strconv.Itoa(port))
+		dial = spa.DialContext
+	}
+	newDialer := func() *atrustUnderlayDialer {
+		return &atrustUnderlayDialer{base: transport, dial: dial}
+	}
+	s := &Session{underlay: transport, dialUnderlay: dial}
 	loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
@@ -146,16 +186,16 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	var data []byte
 	var c *atrust.Client
 	if settings.ResumeOnly {
-		c = atrust.NewClient(atrust.ClientOptions{UnderlayDialer: transport})
+		c = atrust.NewClient(atrust.ClientOptions{UnderlayDialer: newDialer()})
 		s.client = c
 		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
 			ServerAddress: gateway.Hostname(), ServerPort: port,
-			ClientData: settings.Resume, ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+			ClientData: authSettings.Resume, ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
 		})
 	} else {
-		loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, settings, transport.DialContext, ask)
+		loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, authSettings, dial, ask)
 		if authErr != nil && strings.Contains(authErr.Error(), "unsupported next authentication service: auth/modifyPwd") {
-			changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, settings, transport.DialContext, ask)
+			changed, newPassword, skipped, changeErr := completeATrustForcedPasswordChange(loginCtx, authHost, authSettings, dial, ask)
 			if changeErr != nil {
 				_ = s.Close()
 				if loginCtx.Err() != nil {
@@ -165,14 +205,15 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 			}
 			if changed {
 				settings.Password = newPassword
+				authSettings.Password = newPassword
 				if settings.OnPasswordChanged != nil {
 					settings.OnPasswordChanged(newPassword)
 				}
 			}
 			if changed || skipped {
-				retrySettings := settings
-				retrySettings.Resume = StripSessionBytesForReauth(settings.Resume)
-				loginResult, authErr = authenticateATrust(loginCtx, gateway, authHost, retrySettings, transport.DialContext, ask)
+				retrySettings := authSettings
+				retrySettings.Resume = StripSessionBytesForReauth(authSettings.Resume)
+				loginResult, authErr = authenticateATrust(loginCtx, gateway, authHost, retrySettings, dial, ask)
 			}
 		}
 		if authErr != nil {
@@ -182,7 +223,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 			}
 			return nil, localizeATrustError(authErr)
 		}
-		clientData, marshalErr := json.Marshal(loginResult.ClientData)
+		sessionClientData, marshalErr := json.Marshal(loginResult.ClientData)
 		if marshalErr != nil {
 			_ = s.Close()
 			return nil, errors.New("无法序列化登录会话")
@@ -194,12 +235,12 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 				DeviceID:     loginResult.ClientData.DeviceID,
 				MACAddresses: loginResult.ClientData.MACAddresses,
 			},
-			UnderlayDialer: transport,
+			UnderlayDialer: newDialer(),
 		})
 		s.client = c
 		data, err = c.SetupContext(loginCtx, atrust.SetupOptions{
 			ServerAddress: gateway.Hostname(), ServerPort: port,
-			ClientData: clientData, ResourceData: loginResult.ResourceData,
+			ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
 			ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
 		})
 	}
@@ -242,7 +283,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	}
 	s.health.gateway = authHost
 	s.health.sid = c.SID
-	s.health.dial = transport.DialContext
+	s.health.dial = dial
 	s.health.save = settings.Save
 	if err := json.Unmarshal(data, &s.health.data); err != nil {
 		_ = s.Close()
@@ -251,7 +292,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	if info, parseErr := auth.ParseServerVersionInfo(s.health.data.ServerVersionInfo); parseErr == nil {
 		s.zeroRTT = info.TCPTunnelZeroRTT()
 	}
-	if names := fetchAppNames(ctx, authHost, transport.DialContext, c.SID, s.health.data); len(names) > 0 {
+	if names := fetchAppNames(ctx, authHost, dial, c.SID, s.health.data); len(names) > 0 {
 		applyAppNames(s.resources, names)
 	}
 	if settings.Save != nil {
