@@ -142,10 +142,21 @@ func validateProfileSOCKSPort(profiles []store.Profile, profileID string, unifie
 	return nil
 }
 
+// UnifiedSOCKSPortConflict lets the settings editor retain the previous
+// unified port while saving unrelated edits.
+type UnifiedSOCKSPortConflict struct {
+	Port        int
+	ProfileName string
+}
+
+func (e *UnifiedSOCKSPortConflict) Error() string {
+	return fmt.Sprintf("统一入口端口 %d 已被接入点「%s」的独立 SOCKS5 端口占用", e.Port, e.ProfileName)
+}
+
 func validateUnifiedSOCKSPort(profiles []store.Profile, unifiedPort int) error {
 	for _, profile := range profiles {
 		if profile.SOCKSPort == unifiedPort && unifiedPort > 0 {
-			return fmt.Errorf("统一入口端口 %d 已被接入点「%s」的独立 SOCKS5 端口占用", unifiedPort, profileDisplayName(profile))
+			return &UnifiedSOCKSPortConflict{Port: unifiedPort, ProfileName: profileDisplayName(profile)}
 		}
 	}
 	return nil

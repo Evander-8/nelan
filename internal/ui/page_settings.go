@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"nelan/internal/app"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
@@ -174,9 +175,24 @@ func (w *workspace) renderSettingsPage() {
 		}
 
 		prev := committed
-		if err := w.service.UpdateSettings(next); err != nil {
+		err := w.service.UpdateSettings(next)
+		var conflict *app.UnifiedSOCKSPortConflict
+		if errors.As(err, &conflict) {
+			socksPortErr.Set(err.Error())
+			if next.SOCKSPort != committed.SOCKSPort {
+				next.SOCKSPort = committed.SOCKSPort
+				if settingsEqual(next, committed) {
+					return
+				}
+				err = w.service.UpdateSettings(next)
+			}
+		}
+		if err != nil {
+			socksEnabled.Set(committed.IsSOCKSEnabled())
+			autoReconnect.Set(committed.IsAutoReconnect())
+			notifyOnDisconnect.Set(committed.IsNotifyOnDisconnect())
 			if !errors.Is(err, net.ErrClosed) {
-				listenAddrErr.Set(err.Error())
+				kit.ToastError(c, err.Error())
 			}
 			return
 		}
@@ -239,16 +255,17 @@ func (w *workspace) renderSettingsPage() {
 		notifyOnDisconnect bool
 	}
 
-	discreteMounted := false
 	ui.Watch(func() discreteSettings {
 		return discreteSettings{
 			socksEnabled:       socksEnabled.Get(),
 			autoReconnect:      autoReconnect.Get(),
 			notifyOnDisconnect: notifyOnDisconnect.Get(),
 		}
-	}, func(_, _ discreteSettings) {
-		if !discreteMounted {
-			discreteMounted = true
+	}, func(v, _ discreteSettings) {
+		// Ignore the initial snapshot and a rollback after a write failure.
+		if v.socksEnabled == committed.IsSOCKSEnabled() &&
+			v.autoReconnect == committed.IsAutoReconnect() &&
+			v.notifyOnDisconnect == committed.IsNotifyOnDisconnect() {
 			return
 		}
 		commitSettings()

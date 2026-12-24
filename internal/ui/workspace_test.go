@@ -931,6 +931,67 @@ func TestOverrideRouteTestCardNoVerticalJump(t *testing.T) {
 	assertCleanUI(t, tt)
 }
 
+func TestSettingsConflictAndFailedSaveKeepSwitchesConsistent(t *testing.T) {
+	for _, tc := range []string{"port conflict", "write failure"} {
+		t.Run(tc, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			svc, err := app.Open(path, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			if tc == "port conflict" {
+				if err := svc.SaveProfile(store.Profile{ID: "office", Name: "办公网", Gateway: "vpn.example.test", SOCKSPort: 2081}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			tt := ui.NewTester(View(svc, network.DefaultSOCKSAddress, NetworkOptions{}), 1080, 800)
+			defer tt.Close()
+			defer assertCleanUI(t, tt)
+			tt.Key(ui.Cmd, ui.Key5)
+			tt.Advance(300 * time.Millisecond)
+			if tc == "port conflict" {
+				if err := tt.Click("统一入口端口"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Key(ui.Cmd, ui.KeyA)
+				tt.Type("2081")
+				tt.Advance(400 * time.Millisecond)
+				port, _ := tt.AccessByRole(ui.RoleTextField, "统一入口端口")
+				addr, _ := tt.AccessByRole(ui.RoleTextField, "监听地址")
+				if !port.Invalid || addr.Invalid || !tt.HasText("统一入口端口 2081 已被接入点「办公网」的独立 SOCKS5 端口占用") {
+					t.Errorf("wrong field marked invalid: port=%v addr=%v", port.Invalid, addr.Invalid)
+				}
+			}
+			sw, ok := tt.AccessByRole(ui.RoleSwitch, "连接断开时自动重连")
+			if !ok || !sw.Checked {
+				t.Fatal("missing enabled auto-reconnect switch")
+			}
+			tt.ClickAt(sw.Bounds.Center())
+			tt.Advance(300 * time.Millisecond)
+			sw, _ = tt.AccessByRole(ui.RoleSwitch, "连接断开时自动重连")
+			saved := svc.Settings()
+			if want := tc == "write failure"; sw.Checked != want || saved.IsAutoReconnect() != want || saved.SOCKSPort != store.DefaultSOCKSPort {
+				t.Fatalf("inconsistent switch: UI=%t saved=%t port=%d", sw.Checked, saved.IsAutoReconnect(), saved.SOCKSPort)
+			}
+			if tc == "port conflict" {
+				if err := tt.Click("统一入口端口"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Key(ui.Cmd, ui.KeyA)
+				tt.Type("2082")
+				tt.Advance(400 * time.Millisecond)
+				port, _ := tt.AccessByRole(ui.RoleTextField, "统一入口端口")
+				if port.Invalid || svc.Settings().SOCKSPort != 2082 || svc.Settings().IsAutoReconnect() {
+					t.Fatal("correcting the port must clear the conflict and preserve other settings")
+				}
+			}
+		})
+	}
+}
+
 func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 	if err != nil {
