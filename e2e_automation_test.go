@@ -1174,6 +1174,10 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click("YAML 覆写"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
 	if err := tt.Click("路由测试目标"); err != nil {
 		t.Fatal(err)
 	}
@@ -1182,8 +1186,8 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(300 * time.Millisecond)
-	if !tt.HasText("已命中") {
-		t.Fatalf("覆写页面路由测试未命中：%v", tt.Texts())
+	if !tt.HasText("已命中") || !tt.HasText("proxies:") || !tt.HasText("rules:") {
+		t.Fatalf("YAML 覆写预览或路由测试结果不正确：%v", tt.Texts())
 	}
 	saveImageIfConfigured(t, "state_14_override_yaml_light.png", tt.Image())
 
@@ -1196,7 +1200,7 @@ func TestRenderAllScreensAndStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, tt, "saved choice pill shown on override page", func() bool {
-		return tt.HasText("已固定归属：") && tt.HasText("gitlab.corp.example.com:443 → 总部办公网 ×")
+		return tt.HasText("function main(config) {") && tt.HasText("已固定归属：") && tt.HasText("gitlab.corp.example.com:443 → 总部办公网 ×")
 	})
 	tt.Advance(300 * time.Millisecond)
 	saveImageIfConfigured(t, "state_15_override_js_dark.png", tt.Image())
