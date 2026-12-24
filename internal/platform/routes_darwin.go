@@ -82,6 +82,9 @@ func (b routingTable) Install(ctx context.Context, entry Route) error {
 }
 
 func (b routingTable) Remove(ctx context.Context, entry Route) error {
+	if !IsElevated() {
+		return errUTUNCleanupPending
+	}
 	return b.apply(ctx, "delete", entry, false)
 }
 

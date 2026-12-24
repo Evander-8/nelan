@@ -96,6 +96,37 @@ func TestAdminOnlyChangesOwnedRoutes(t *testing.T) {
 	}
 }
 
+func TestAdminPreflightCanRecoverAfterPreviousHelperExits(t *testing.T) {
+	ctx := t.Context()
+	prefixes := testPrefixes()
+	r, system, journal := newFakeRoutes(t, nil)
+	if err := r.Install(ctx, "utun3", prefixes); err != nil {
+		t.Fatal(err)
+	}
+	system.failRemove = map[string]error{prefixes[0].String(): errUTUNCleanupPending}
+	reopened, err := openRoutes(journal, system)
+	if err != nil || reopened == nil {
+		t.Fatalf("TUN unavailable for the rest of this run: %v", err)
+	}
+	if _, err := reopened.prepareAdminPlan(ctx, prefixes); !errors.Is(err, errUTUNCleanupPending) {
+		t.Fatalf("started new helper before cleanup: %v", err)
+	}
+	if _, err := os.Stat(journal); err != nil || len(system.routes) != len(prefixes) {
+		t.Fatal("lost journal or modified live routes before cleanup")
+	}
+	// The original utun closed. Another process now owns one of the prefixes.
+	other := Route{Prefix: prefixes[0], Interface: "en0"}
+	system.routes = []Route{other}
+	var conflict *RouteConflictError
+	if _, err := reopened.prepareAdminPlan(ctx, prefixes); !errors.As(err, &conflict) || !slices.Equal(conflict.Remaining, prefixes[1:]) {
+		t.Fatalf("new route conflict = %v", err)
+	}
+	journalGone(t, journal)
+	if _, err := reopened.prepareAdminPlan(ctx, conflict.Remaining); err != nil || !slices.Equal(system.routes, []Route{other}) {
+		t.Fatalf("preflight after cleanup = %v, routes = %v", err, system.routes)
+	}
+}
+
 func TestAdminRejectsInvalidPlansAndCommands(t *testing.T) {
 	for _, plan := range []string{"[]", "null", "oops", `["::/64"]`, `["0.0.0.0/0"]`, `["192.0.2.19/24"]`} {
 		var wire bytes.Buffer

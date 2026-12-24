@@ -60,6 +60,14 @@ func (r *Routes) prepareAdminPlan(ctx context.Context, prefixes []netip.Prefix) 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, active := r.backend.(*adminRoutes); active {
+		return adminPlan{}, errors.New("TUN 授权进程仍在使用，请先关闭 TUN")
+	}
+	// An old helper may have finished cleaning up since OpenRoutes. Recheck
+	// the journal locally, before launching a helper for a different utun.
+	if err := r.restore(ctx); err != nil {
+		return adminPlan{}, err
+	}
 	if _, err := r.pending(ctx, plan); err != nil {
 		return adminPlan{}, err
 	}

@@ -67,6 +67,10 @@ type Routes struct {
 	mu          sync.Mutex
 }
 
+// A previous session's helper can still own the utun while a new instance
+// starts. The ordinary user must not authorize deletion from a saved journal.
+var errUTUNCleanupPending = errors.New("上次 TUN 的路由仍在使用，已保留恢复日志，请稍后重试")
+
 // OpenRoutes builds the platform route controller and removes the routes
 // left behind by the previous abnormal exit, if any. Platforms without
 // system route support return an error.
@@ -82,7 +86,7 @@ func openRoutes(journalPath string, backend routesBackend) (*Routes, error) {
 	r := &Routes{backend: backend, journalPath: journalPath}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := r.restore(ctx); err != nil {
+	if err := r.restore(ctx); err != nil && !errors.Is(err, errUTUNCleanupPending) {
 		return nil, err
 	}
 	return r, nil
@@ -197,6 +201,9 @@ func (r *Routes) restore(ctx context.Context) error {
 		if err := retryWrite(ctx, func(ctx context.Context) error {
 			return r.backend.Remove(ctx, written)
 		}); err != nil {
+			if errors.Is(err, errUTUNCleanupPending) {
+				return err
+			}
 			failed = append(failed, fmt.Sprintf("移除路由 %s：%v", written.Prefix, err))
 		}
 	}
