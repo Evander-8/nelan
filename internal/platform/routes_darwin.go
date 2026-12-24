@@ -34,7 +34,7 @@ func (routingTable) Lookup(ctx context.Context, prefix netip.Prefix) ([]Route, e
 	var found []Route
 	for _, message := range messages {
 		row, ok := message.(*route.RouteMessage)
-		if !ok || row.Flags&unix.RTF_LLINFO != 0 || darwinRoutePrefix(row) != prefix {
+		if !ok || darwinRouteCache(row.Flags) || darwinRoutePrefix(row) != prefix {
 			continue
 		}
 		iface, err := net.InterfaceByIndex(row.Index)
@@ -55,6 +55,19 @@ func (routingTable) Lookup(ctx context.Context, prefix netip.Prefix) ([]Route, e
 		found = append(found, Route{Prefix: prefix, Interface: iface.Name, Gateway: gateway, Scoped: row.Flags&unix.RTF_IFSCOPE != 0})
 	}
 	return found, nil
+}
+
+// XNU creates transient per-destination host entries when resolving a
+// cloning route. They can disappear or be replaced by a real host route.
+// Keep the parent, explicit routes, and protected destinations in preflight.
+func darwinRouteCache(flags int) bool {
+	if flags&unix.RTF_LLINFO != 0 {
+		return true
+	}
+	const clone = unix.RTF_HOST | unix.RTF_WASCLONED
+	const protected = unix.RTF_STATIC | unix.RTF_PINNED | unix.RTF_LOCAL |
+		unix.RTF_BROADCAST | unix.RTF_MULTICAST | unix.RTF_REJECT | unix.RTF_BLACKHOLE
+	return flags&clone == clone && flags&protected == 0
 }
 
 func darwinRoutePrefix(row *route.RouteMessage) netip.Prefix {
