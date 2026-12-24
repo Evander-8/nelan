@@ -23,8 +23,14 @@ func (w *workspace) renderProfileModal() {
 		ui.OnCleanup(func() { modalAlive = false })
 
 		profile := draft.Profile
-		hasSavedPW := !draft.IsNew && w.service.HasSavedPassword(profile.ID)
-		hasSavedSPA := !draft.IsNew && w.service.HasSavedSPA(profile.ID)
+		var hasSavedPW, hasSavedSPA bool
+		var pwErr, spaErr error
+		if !draft.IsNew {
+			hasSavedPW, pwErr = w.service.PasswordAvailable(profile.ID)
+			var value string
+			value, spaErr = w.service.ReadSavedSPA(profile.ID)
+			hasSavedSPA = value != ""
+		}
 
 		name := ui.NewSignal(profile.Name)
 		protocolLabel := ui.NewSignal(protocolLabelFor(profile.NormalizedProtocol()))
@@ -81,7 +87,11 @@ func (w *workspace) renderProfileModal() {
 			detecting.Set(false)
 			auth.reset()
 		}
-		errMsg := ui.NewSignal("")
+		var vaultProblem string
+		if pwErr != nil {
+			vaultProblem = pwErr.Error()
+		}
+		errMsg := ui.NewSignal(vaultProblem)
 
 		pwPlaceholder := "输入密码（安全存储）"
 		if hasSavedPW {
@@ -93,6 +103,9 @@ func (w *workspace) renderProfileModal() {
 			return hasSavedSPA && vpn.SameGatewayAddress(gateway.Get(), profile.Gateway)
 		}
 		spaPlaceholder := func() string {
+			if spaErr != nil && vpn.SameGatewayAddress(gateway.Get(), profile.Gateway) {
+				return "无法读取安全码"
+			}
 			if savedSPAApplies() && !clearSPA.Get() {
 				return "已保存，留空保留"
 			}
@@ -123,13 +136,17 @@ func (w *workspace) renderProfileModal() {
 			detectCtx, cancel := context.WithTimeout(w.ctx, 20*time.Second)
 			detectCancel = cancel
 			spaCode := strings.TrimSpace(spa.Peek())
-			useSaved := spaCode == "" && savedSPAApplies() && !clearSPA.Peek()
+			useSaved := spaCode == "" && !clearSPA.Peek() && !draft.IsNew && vpn.SameGatewayAddress(gw, profile.Gateway)
 			go func() {
 				defer cancel()
+				var config vpn.GatewayAuth
+				var err error
 				if useSaved {
-					spaCode = w.service.SavedSPA(profile.ID)
+					spaCode, err = w.service.ReadSavedSPA(profile.ID)
 				}
-				config, err := w.service.DetectGatewayWithSPA(detectCtx, gw, spaCode)
+				if err == nil {
+					config, err = w.service.DetectGatewayWithSPA(detectCtx, gw, spaCode)
+				}
 				c.Post(func() {
 					if !modalAlive || id != detectID || w.ctx.Err() != nil || w.form.Peek() != draft {
 						return
@@ -751,14 +768,18 @@ func (w *workspace) renderChangePasswordModal() {
 		})
 
 		p := lookup(w.state.Peek(), profileID)
-		hasSavedPW := w.service.HasSavedPassword(profileID)
+		hasSavedPW, pwErr := w.service.PasswordAvailable(profileID)
 		protoLabel := protocolLabelFor(p.NormalizedProtocol())
 
 		oldPwd := ui.NewSignal("")
 		newPwd := ui.NewSignal("")
 		confirmPwd := ui.NewSignal("")
 		submitting := ui.NewSignal(false)
-		errMsg := ui.NewSignal("")
+		var problem string
+		if pwErr != nil {
+			problem = pwErr.Error()
+		}
+		errMsg := ui.NewSignal(problem)
 
 		oldPlaceholder := "输入当前密码"
 		if hasSavedPW {

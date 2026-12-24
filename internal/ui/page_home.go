@@ -850,8 +850,7 @@ func (w *workspace) renderProfileCard(id string) {
 									if cur.ID == "" {
 										return
 									}
-									if (cur.Method == "" || cur.Method == "auth/psw") && !w.service.HasSavedPassword(id) {
-										w.loginPasswordTarget.Set(id)
+									if w.promptForLoginPassword(cur) {
 										return
 									}
 									runScoped("login", func() error { return w.service.Connect(id, "") })

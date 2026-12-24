@@ -41,6 +41,39 @@ func (v *loginTestVault) Delete(key string) error {
 	return v.maxSizedBaseSecrets.Delete(key)
 }
 
+func TestManualPasswordCanRecoverAnUnreadableSession(t *testing.T) {
+	vault := &loginTestVault{maxSizedBaseSecrets: newMaxSizedBaseSecrets(mygo.MaxSecretSize)}
+	var calls atomic.Int32
+	s, err := Open(filepath.Join(t.TempDir(), "config.json"), vault, func(_ context.Context, settings vpn.Settings, _ func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		calls.Add(1)
+		if settings.Password != "entered" || len(settings.Resume) != 0 || settings.ResumeOnly {
+			t.Error("did not use the explicitly entered password")
+		}
+		return &snapshotSession{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := store.Profile{ID: "a", Name: "Campus", Gateway: "vpn.example.org", Username: "alice", Remember: true}
+	if err := s.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	vault.failGet = "a.password"
+	if found, err := s.PasswordAvailable(p.ID); found || err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("locked vault password lookup: %t, %v", found, err)
+	}
+	vault.failGet = "a.session"
+	if err := s.Connect(p.ID, "entered"); err != nil {
+		t.Fatal(err)
+	}
+	waitProfileStatus(t, s, p.ID, Online)
+	logs := s.Logs().FormatAll()
+	if calls.Load() != 1 || !strings.Contains(logs, "可能需要重新验证设备") || strings.Contains(logs, "private vault detail") {
+		t.Fatalf("calls = %d, unexpected diagnostics", calls.Load())
+	}
+}
+
 func TestAutoLoginAfterRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name, protocol, unreadable, problem string

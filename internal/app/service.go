@@ -547,21 +547,27 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 }
 
 func (s *Service) HasSavedPassword(id string) bool {
+	available, _ := s.PasswordAvailable(id)
+	return available
+}
+
+// PasswordAvailable distinguishes a missing password from a vault read failure.
+func (s *Service) PasswordAvailable(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := s.profileIndex(id)
 	if index < 0 {
-		return false
+		return false, nil
 	}
 	if current := s.connections[id]; current != nil && current.passphrase != "" {
-		return true
+		return true, nil
 	}
 	profile := s.config.Profiles[index]
-	if profile.Remember && s.secrets != nil {
-		value, err := s.secrets.Get(id + ".password")
-		return err == nil && len(value) > 0
+	if profile.Remember {
+		value, err := s.loginSecretLocked(id+".password", "密码")
+		return len(value) > 0, err
 	}
-	return false
+	return false, nil
 }
 
 func (s *Service) HasSavedSPA(id string) bool {
@@ -569,17 +575,20 @@ func (s *Service) HasSavedSPA(id string) bool {
 }
 
 func (s *Service) SavedSPA(id string) string {
+	value, _ := s.ReadSavedSPA(id)
+	return value
+}
+
+// ReadSavedSPA lets discovery report denied access instead of probing without SPA.
+func (s *Service) ReadSavedSPA(id string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := s.profileIndex(id)
 	if s.secrets == nil || index < 0 || s.config.Profiles[index].NormalizedProtocol() != store.ProtocolATrust {
-		return ""
+		return "", nil
 	}
-	value, err := s.secrets.Get(id + ".spa")
-	if err != nil {
-		return ""
-	}
-	return string(value)
+	value, err := s.loginSecretLocked(id+".spa", "安全码")
+	return string(value), err
 }
 
 func (s *Service) StartAutoLogin() {

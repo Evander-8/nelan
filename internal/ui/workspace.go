@@ -876,13 +876,26 @@ func (w *workspace) run(action func() error, done func()) {
 	}()
 }
 
+func (w *workspace) promptForLoginPassword(p app.ProfileState) bool {
+	if p.Method != "" && p.Method != "auth/psw" {
+		return false
+	}
+	available, err := w.service.PasswordAvailable(p.ID)
+	if err != nil {
+		kit.ToastWarning(ui.Current(), err.Error())
+	}
+	if !available {
+		w.loginPasswordTarget.Set(p.ID)
+	}
+	return !available
+}
+
 func (w *workspace) startConnect(id string) {
 	p := lookup(w.state.Peek(), id)
 	if p.ID == "" {
 		return
 	}
-	if (p.Method == "" || p.Method == "auth/psw") && !w.service.HasSavedPassword(id) {
-		w.loginPasswordTarget.Set(id)
+	if w.promptForLoginPassword(p) {
 		return
 	}
 	w.run(func() error { return w.service.Connect(id, "") }, nil)

@@ -115,8 +115,14 @@ func (s *Service) ConnectAll() int {
 		if method == "" {
 			method = "auth/psw"
 		}
-		if method == "auth/psw" && !s.HasSavedPassword(profile.ID) {
-			continue
+		if method == "auth/psw" {
+			available, err := s.PasswordAvailable(profile.ID)
+			if err != nil {
+				s.logs.Addf(LogWarn, "接入点「%s」批量登录暂停：%s", profile.Name, err)
+			}
+			if !available {
+				continue
+			}
 		}
 		ok, err := s.connectWithStatus(profile.ID, "", false)
 		if err != nil {
@@ -157,6 +163,12 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		}
 		if readErr == nil && isATrust && len(resume) == 0 {
 			resume, readErr = s.loginSecretLocked(profile.ID+".session", "会话")
+			if readErr != nil && fresh && !autoReconnect && !current.startup && passwordLogin && passphrase != "" {
+				// An explicit password can authenticate even when the previously
+				// stored session is damaged. Never do this on unattended logins.
+				s.logs.Addf(LogWarn, "接入点「%s」无法读取已保存的会话，将使用本次输入的密码登录，可能需要重新验证设备", profile.Name)
+				readErr = nil
+			}
 		}
 	}
 	needsPassword := current.startup && passwordLogin && passphrase == ""
@@ -415,14 +427,18 @@ func (s *Service) ChangePassword(ctx context.Context, id, oldPassword, newPasswo
 		current.resume = slices.Clone(previous.resume)
 		current.passphrase = previous.passphrase
 	}
-	if len(current.resume) == 0 && profile.Remember && s.secrets != nil {
-		current.resume, _ = s.secrets.Get(id + ".session")
-	}
 	var spaCode string
 	if profile.NormalizedProtocol() == store.ProtocolATrust && s.secrets != nil {
-		if value, err := s.secrets.Get(profile.ID + ".spa"); err == nil {
-			spaCode = string(value)
+		value, err := s.loginSecretLocked(profile.ID+".spa", "安全码")
+		if err == nil && len(current.resume) == 0 && profile.Remember {
+			current.resume, err = s.loginSecretLocked(id+".session", "会话")
 		}
+		if err != nil {
+			cancel()
+			s.mu.Unlock()
+			return err
+		}
+		spaCode = string(value)
 	}
 	s.connections[id] = current
 	changer := s.changePassword

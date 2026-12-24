@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +61,40 @@ type blockingProfileSecrets struct {
 	testSecrets
 	started chan struct{}
 	release chan error
+}
+
+type deniedSPASecrets struct{ testSecrets }
+
+func (s deniedSPASecrets) Get(key string) ([]byte, error) {
+	if strings.HasSuffix(key, ".spa") {
+		return nil, errors.New("private vault detail")
+	}
+	return s.testSecrets.Get(key)
+}
+
+func TestProfileDiscoveryDoesNotDropUnreadableSPA(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), deniedSPASecrets{testSecrets{}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	var calls atomic.Int32
+	svc.SetDetector(func(context.Context, string) (vpn.GatewayAuth, error) {
+		calls.Add(1)
+		return vpn.GatewayAuth{}, errors.New("unexpected network access")
+	})
+	if err := svc.SaveProfile(store.Profile{ID: "office", Name: "办公网", Gateway: "vpn.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(View(svc, "", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "检测")
+	waitForAuthText(t, tt, "无法读取已保存的安全码")
+	if calls.Load() != 0 || tt.HasText("private vault detail") || tt.HasText("unexpected network access") {
+		t.Fatalf("vault failure triggered insecure discovery or exposed details: %v", tt.Texts())
+	}
 }
 
 func (s blockingProfileSecrets) Set(key string, value []byte) error {
