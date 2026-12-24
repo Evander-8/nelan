@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
@@ -127,6 +128,27 @@ func authenticateATrust(
 		sess := newATrustLoginSession(authHost, data, dial, ask, handler)
 		defer sess.httpClient.CloseIdleConnections()
 		sess.serverVersionInfo = data.ServerVersionInfo
+		if settings.Save != nil && (data.DeviceID == "" || len(data.MACAddresses) == 0) {
+			// A pending approval is tied to this device. Keep its identity
+			// across retries without persisting any partially authenticated
+			// cookies or reviving a SID from the previous login.
+			sess.saveBindingIdentity = func() error {
+				identity := auth.ClientAuthData{
+					DeviceID: sess.deviceID, MACAddresses: sess.macAddresses,
+					ServerVersionInfo: data.ServerVersionInfo,
+				}
+				for _, cookie := range data.Cookies {
+					if cookie.Name != "sid" {
+						identity.Cookies = append(identity.Cookies, cookie)
+					}
+				}
+				raw, err := json.Marshal(identity)
+				if err != nil || settings.Save(raw) != nil {
+					return errors.New("无法保存申请绑定的设备信息，请检查系统凭据库")
+				}
+				return nil
+			}
+		}
 
 		policy, err := sess.loginSteps(ctx, settings)
 		if err != nil {
@@ -858,7 +880,14 @@ type atrustTrustedDeviceInfo struct {
 }
 
 func (s *atrustPwdSession) bindAuthDevice(ctx context.Context) (atrustAuthStep, error) {
-	result, err := s.requestBindAuthDevice(ctx, "[]")
+	if s.saveBindingIdentity != nil {
+		if err := s.saveBindingIdentity(); err != nil {
+			return atrustAuthStep{}, err
+		}
+		s.saveBindingIdentity = nil
+	}
+	var reason string
+	result, err := s.requestBindAuthDevice(ctx, "[]", &reason)
 	if err != nil {
 		return atrustAuthStep{}, err
 	}
@@ -866,21 +895,24 @@ func (s *atrustPwdSession) bindAuthDevice(ctx context.Context) (atrustAuthStep, 
 		return atrustStepFromData(atrustModifyPwdData{NextService: result.Data.NextService, NextServiceList: result.Data.NextServiceList}), nil
 	}
 	if len(result.Data.TrustedDeviceList) == 0 {
-		return atrustAuthStep{}, errors.New("bindAuthDevice needs a trusted device unbound, but the server sent no trustedDeviceList")
+		return atrustAuthStep{}, errors.New("受信任设备已达上限，网关未提供可解绑设备，请联系管理员")
 	}
 	need := max(1, result.Data.CurBindNum-result.Data.BindNumLimit+1)
+	if need > len(result.Data.TrustedDeviceList) {
+		return atrustAuthStep{}, errors.New("可解绑设备不足，请联系管理员调整受信任设备数量")
+	}
 	var message strings.Builder
 	if result.Message != "" {
-		fmt.Fprintf(&message, "%s\n", result.Message)
+		fmt.Fprintf(&message, "%s\n", sanitizeDetail(result.Message, 140))
 	}
 	for i, device := range result.Data.TrustedDeviceList {
 		name := device.DeviceName
 		if name == "" {
 			name = device.ID
 		}
-		fmt.Fprintf(&message, "%d) %s  os=%s  type=%s  bindTime=%s\n", i+1, name, device.OS, device.DeviceType, device.BindTime)
+		fmt.Fprintf(&message, "%d) %s\n", i+1, sanitizeDetail(strings.Join([]string{name, device.OS, device.DeviceType, device.BindTime}, " "), 120))
 	}
-	fmt.Fprintf(&message, "Trusted devices: %d/%d, enter %d number(s) to unbind, comma separated:", result.Data.CurBindNum, result.Data.BindNumLimit, need)
+	fmt.Fprintf(&message, "已绑定 %d 台，上限 %d 台，请选 %d 台解绑。", result.Data.CurBindNum, result.Data.BindNumLimit, need)
 	response, err := s.promptCode(authchallenge.CodeChallenge{
 		Kind:    authchallenge.CodeDevice,
 		Message: message.String(),
@@ -888,31 +920,99 @@ func (s *atrustPwdSession) bindAuthDevice(ctx context.Context) (atrustAuthStep, 
 	if err != nil {
 		return atrustAuthStep{}, fmt.Errorf("complete trusted device challenge: %w", err)
 	}
-	numbers := strings.Split(response.Code, ",")
+	numbers := strings.Split(strings.ReplaceAll(response.Code, "，", ","), ",")
 	if len(numbers) != need {
-		return atrustAuthStep{}, fmt.Errorf("need %d trusted device number(s), got %d", need, len(numbers))
+		return atrustAuthStep{}, fmt.Errorf("请输入 %d 个要解绑的设备序号", need)
 	}
 	unbindIDs := make([]string, 0, need)
+	selected := make(map[string]bool, need)
 	for _, number := range numbers {
 		index, err := strconv.Atoi(strings.TrimSpace(number))
 		if err != nil || index < 1 || index > len(result.Data.TrustedDeviceList) {
-			return atrustAuthStep{}, fmt.Errorf("invalid trusted device number %q", number)
+			return atrustAuthStep{}, errors.New("解绑设备序号无效")
 		}
-		unbindIDs = append(unbindIDs, result.Data.TrustedDeviceList[index-1].ID)
+		id := result.Data.TrustedDeviceList[index-1].ID
+		if strings.TrimSpace(id) == "" || selected[id] {
+			return atrustAuthStep{}, errors.New("解绑设备重复或缺少标识，未提交解绑请求")
+		}
+		selected[id] = true
+		unbindIDs = append(unbindIDs, id)
 	}
 	unbindList, err := json.Marshal(unbindIDs)
 	if err != nil {
 		return atrustAuthStep{}, err
 	}
-	result, err = s.requestBindAuthDevice(ctx, string(unbindList))
+	result, err = s.requestBindAuthDevice(ctx, string(unbindList), &reason)
 	if err != nil {
 		return atrustAuthStep{}, err
+	}
+	if result.Data.BindStatus == 1 {
+		return atrustAuthStep{}, errors.New("网关仍要求解绑设备，请检查绑定状态或联系管理员")
 	}
 	return atrustStepFromData(atrustModifyPwdData{NextService: result.Data.NextService, NextServiceList: result.Data.NextServiceList}), nil
 }
 
-func (s *atrustPwdSession) requestBindAuthDevice(ctx context.Context, unbindList string) (atrustBindAuthDeviceResponse, error) {
-	body, err := json.Marshal(map[string]string{"unbindList": unbindList, "reason": ""})
+// Sangfor's trusted-device flow distinguishes self-service binding from an
+// approval request. Only ask for a reason when required by this gateway.
+const (
+	bindReasonRequired = 75500004
+	bindLimitReached   = 75500311
+	bindPending        = 75500501
+)
+
+var ErrDeviceApprovalPending = errors.New("受信任设备绑定申请已提交，请等待管理员审批后再登录（75500501）")
+
+func ValidateBindingReason(reason string) error {
+	if n := utf8.RuneCountInString(strings.TrimSpace(reason)); n < 5 || n > 512 {
+		return errors.New("申请理由须为 5 至 512 个字符")
+	}
+	return nil
+}
+
+func (s *atrustPwdSession) requestBindAuthDevice(ctx context.Context, unbindList string, reason *string) (atrustBindAuthDeviceResponse, error) {
+	result, err := s.postBinding(ctx, unbindList, *reason)
+	if err != nil {
+		return atrustBindAuthDeviceResponse{}, err
+	}
+	if result.Code == bindReasonRequired && *reason == "" && s.ask != nil {
+		answer, err := s.ask(ctx, Challenge{
+			Kind:    "device-reason",
+			Message: "网关要求填写绑定本机的理由，提交后由管理员审批。请勿填写密码或验证码。",
+		})
+		if err != nil {
+			return atrustBindAuthDeviceResponse{}, err
+		}
+		if err := ValidateBindingReason(answer.Text); err != nil {
+			return atrustBindAuthDeviceResponse{}, err
+		}
+		*reason = strings.TrimSpace(answer.Text)
+		result, err = s.postBinding(ctx, unbindList, *reason)
+		if err != nil {
+			return atrustBindAuthDeviceResponse{}, err
+		}
+	}
+	switch result.Code {
+	case 0:
+		return result, nil
+	case bindReasonRequired:
+		return atrustBindAuthDeviceResponse{}, errors.New("绑定受信任设备需要至少 5 个字符的申请理由（错误码 75500004）")
+	case bindPending:
+		return atrustBindAuthDeviceResponse{}, ErrDeviceApprovalPending
+	case bindLimitReached:
+		if result.Data.BindStatus == 1 && len(result.Data.TrustedDeviceList) > 0 {
+			return result, nil
+		}
+		return atrustBindAuthDeviceResponse{}, errors.New("受信任设备已达上限，请联系管理员解绑（错误码 75500311）")
+	}
+	message := result.Message
+	if *reason != "" {
+		message = strings.ReplaceAll(message, *reason, "[redacted]")
+	}
+	return atrustBindAuthDeviceResponse{}, fmt.Errorf("bindAuthDevice failed with code %d: %s", result.Code, message)
+}
+
+func (s *atrustPwdSession) postBinding(ctx context.Context, unbindList, reason string) (atrustBindAuthDeviceResponse, error) {
+	body, err := json.Marshal(map[string]string{"unbindList": unbindList, "reason": reason})
 	if err != nil {
 		return atrustBindAuthDeviceResponse{}, err
 	}
@@ -923,9 +1023,6 @@ func (s *atrustPwdSession) requestBindAuthDevice(ctx context.Context, unbindList
 	var result atrustBindAuthDeviceResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return atrustBindAuthDeviceResponse{}, err
-	}
-	if result.Code != 0 {
-		return atrustBindAuthDeviceResponse{}, fmt.Errorf("bindAuthDevice failed with code %d: %s", result.Code, result.Message)
 	}
 	return result, nil
 }

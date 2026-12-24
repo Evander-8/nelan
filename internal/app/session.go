@@ -283,6 +283,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		}
 		current.status, current.problem = Offline, problem
 		current.passphrase = ""
+		// A device-binding attempt may have saved a new SID-free identity
+		// before the administrator's approval arrives.
+		if len(current.resume) > 0 && !vpn.HasSessionSID(current.resume) {
+			resume = current.resume
+		}
 		if errors.Is(err, context.Canceled) {
 			current.resume = slices.Clone(resume)
 		} else {
@@ -291,8 +296,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		if !(renewing && autoReconnect) {
 			current.cancel()
 		}
+		current.awaitingApproval = errors.Is(err, vpn.ErrDeviceApprovalPending) || errors.Is(err, vpn.ErrHIDApprovalPending)
 		s.rebuildLocked()
-		if !renewing {
+		if current.awaitingApproval {
+			s.logs.Addf(LogInfo, "接入点「%s」%s", profile.Name, problem)
+		} else if !renewing {
 			s.logs.Addf(LogError, "接入点「%s」登录失败：%s", profile.Name, problem)
 		}
 		return false, asked.Load()
@@ -474,6 +482,8 @@ func challengeLabel(c vpn.Challenge) string {
 		return "图形验证码"
 	case "external":
 		return "浏览器认证"
+	case "device-reason":
+		return "受信任设备绑定申请"
 	case "confirm":
 		if c.CodeKind == "hid-register" {
 			return "设备绑定确认"

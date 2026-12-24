@@ -572,9 +572,17 @@ func (w *workspace) handleStateTransition(prev, next app.State, c *ui.Context) {
 		old, hadOld := prevByID[p.ID]
 
 		if hadOld && old.Status != app.Online && p.Status == app.Online {
-			kit.ToastSuccess(c, "接入点「"+p.Name+"」已连接")
+			if p.Problem != "" {
+				kit.ToastWarning(c, "接入点「"+p.Name+"」已连接，"+p.Problem)
+			} else {
+				kit.ToastSuccess(c, "接入点「"+p.Name+"」已连接")
+			}
 		} else if hadOld && p.Status == app.Offline && p.Problem != "" && (old.Status == app.Connecting || p.Problem != old.Problem) {
-			kit.ToastError(c, "接入点「"+p.Name+"」连接失败："+p.Problem)
+			if p.AwaitingApproval {
+				kit.ToastInfo(c, "接入点「"+p.Name+"」"+p.Problem)
+			} else {
+				kit.ToastError(c, "接入点「"+p.Name+"」连接失败："+p.Problem)
+			}
 		}
 
 		if p.Pending != nil {

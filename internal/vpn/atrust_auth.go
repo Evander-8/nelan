@@ -161,23 +161,24 @@ type atrustModifyPwdData struct {
 }
 
 type atrustPwdSession struct {
-	baseHost          string
-	baseURL           string
-	rid               string
-	env               string
-	deviceID          string
-	macAddresses      []string
-	username          string
-	csrfToken         string
-	pubKey            string
-	pubKeyExp         string
-	antiReplayRand    string
-	signKey           []byte
-	ticket            string
-	serverVersionInfo json.RawMessage
-	httpClient        *http.Client
-	ask               func(context.Context, Challenge) (Answer, error)
-	challenges        authchallenge.Handler
+	baseHost            string
+	baseURL             string
+	rid                 string
+	env                 string
+	deviceID            string
+	macAddresses        []string
+	username            string
+	csrfToken           string
+	pubKey              string
+	pubKeyExp           string
+	antiReplayRand      string
+	signKey             []byte
+	ticket              string
+	serverVersionInfo   json.RawMessage
+	httpClient          *http.Client
+	ask                 func(context.Context, Challenge) (Answer, error)
+	challenges          authchallenge.Handler
+	saveBindingIdentity func() error
 }
 
 func newATrustPwdSession(baseHost string, dial func(context.Context, string, string) (net.Conn, error), ask func(context.Context, Challenge) (Answer, error)) *atrustPwdSession {

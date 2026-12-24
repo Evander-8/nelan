@@ -45,10 +45,11 @@ const (
 
 type ProfileState struct {
 	store.Profile
-	Status    Status
-	Problem   string
-	Resources []routing.Resource
-	Pending   *Prompt
+	Status           Status
+	Problem          string
+	AwaitingApproval bool
+	Resources        []routing.Resource
+	Pending          *Prompt
 }
 
 type Prompt struct {
@@ -76,17 +77,18 @@ type GatewayDetector func(context.Context, string) (vpn.GatewayAuth, error)
 type PasswordChanger func(context.Context, vpn.Settings, vpn.PasswordChangeRequest, func(context.Context, vpn.Challenge) (vpn.Answer, error)) error
 
 type connection struct {
-	cancel     context.CancelFunc
-	session    Session
-	resources  []routing.Resource
-	status     Status
-	problem    string
-	prompt     *Prompt
-	answer     chan vpn.Answer
-	resume     []byte
-	passphrase string
-	startup    bool
-	expiring   bool
+	cancel           context.CancelFunc
+	session          Session
+	resources        []routing.Resource
+	status           Status
+	problem          string
+	awaitingApproval bool
+	prompt           *Prompt
+	answer           chan vpn.Answer
+	resume           []byte
+	passphrase       string
+	startup          bool
+	expiring         bool
 }
 
 type Service struct {
@@ -367,6 +369,7 @@ func (s *Service) State() State {
 		view := ProfileState{Profile: profile, Status: Offline}
 		if current := s.connections[profile.ID]; current != nil {
 			view.Status, view.Problem = current.status, current.problem
+			view.AwaitingApproval = current.awaitingApproval
 			view.Resources = slices.Clone(current.resources)
 			if current.prompt != nil {
 				prompt := *current.prompt

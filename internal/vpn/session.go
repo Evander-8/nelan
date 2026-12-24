@@ -175,7 +175,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	loginResult, authErr := authenticateATrust(loginCtx, gateway, authHost, authSettings, dial, ask)
 	if authErr != nil {
 		_ = s.Close()
-		if errors.Is(authErr, ErrSessionExpired) {
+		if errors.Is(authErr, ErrSessionExpired) || errors.Is(authErr, ErrDeviceApprovalPending) {
 			return nil, authErr
 		}
 		if loginCtx.Err() != nil {

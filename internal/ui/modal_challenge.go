@@ -43,6 +43,8 @@ func challengeStepTitle(ch vpn.Challenge) string {
 		return "图形验证码"
 	case "external":
 		return "浏览器认证"
+	case "device-reason":
+		return "申请绑定受信任设备"
 	case "confirm":
 		if ch.CodeKind == "hid-register" {
 			return "设备绑定确认"
@@ -113,7 +115,7 @@ func (w *workspace) renderChallengeModal() {
 			if id := w.challengeProfileID.Peek(); id != "" {
 				if p := lookup(w.state.Peek(), id); p.Pending != nil {
 					switch p.Pending.Challenge.Kind {
-					case "confirm":
+					case "confirm", "device-reason":
 						submitText = "提交申请"
 					case "password-change":
 						submitText = "修改并继续"
@@ -465,6 +467,12 @@ func (w *workspace) renderCodeChallengeStep(
 	if ch.Kind == "external" {
 		label = "回调地址"
 		placeholder = "粘贴认证完成后的回调地址"
+	} else if ch.Kind == "device-reason" {
+		label = "申请理由"
+		placeholder = "请填写 5 至 512 个字符"
+	} else if ch.CodeKind == "device" {
+		label = "要解绑的设备序号"
+		placeholder = "多个序号用逗号分隔"
 	}
 
 	submitCode := func() {
@@ -472,6 +480,12 @@ func (w *workspace) renderCodeChallengeStep(
 			return
 		}
 		val := strings.TrimSpace(codeText.Peek())
+		if ch.Kind == "device-reason" {
+			if err := vpn.ValidateBindingReason(val); err != nil {
+				errMsg.Set(err.Error())
+				return
+			}
+		}
 		if val == "" {
 			errMsg.Set("请输入验证内容")
 			return

@@ -928,10 +928,17 @@ func (w *workspace) renderProfileCard(id string) {
 				style.Enter(style.Collapse(true), style.Opacity(0)),
 				style.Exit(style.Collapse(true), style.Opacity(0)),
 			).Children(func() {
-				kit.Icon(kit.IconAlert, 14, kit.Tokens.Danger)
+				ui.DynamicOn(func() bool { return profile().AwaitingApproval }, func(pending bool) {
+					if pending {
+						kit.Icon(kit.IconShield, 14, kit.Tokens.Info)
+					} else {
+						kit.Icon(kit.IconAlert, 14, kit.Tokens.Danger)
+					}
+				})
 				ui.Text(func() string { return profile().Problem }).Style(
 					kit.TextCaption,
 					style.TextColor(kit.Tokens.Danger),
+					style.When(func() bool { return profile().AwaitingApproval }, style.TextColor(kit.Tokens.Info)),
 					style.Grow(1),
 					style.MinWidth(0),
 				)
