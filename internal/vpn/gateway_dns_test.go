@@ -18,7 +18,7 @@ import (
 	"github.com/mythologyli/zju-connect/client"
 	"golang.org/x/net/dns/dnsmessage"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 // dnsResponder answers every A query with 10.0.0.5 after dropping some.

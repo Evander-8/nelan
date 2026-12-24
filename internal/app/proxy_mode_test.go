@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/tun"
+	"nelan/internal/network/tun"
 )
 
 type fakeSystemProxy struct {

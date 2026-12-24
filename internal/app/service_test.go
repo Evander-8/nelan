@@ -19,10 +19,10 @@ import (
 	"golang.org/x/net/proxy"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/network"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type gateway struct {

@@ -17,9 +17,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 
-	"nelan/internal/vpn"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type maxSizedBaseSecrets struct {

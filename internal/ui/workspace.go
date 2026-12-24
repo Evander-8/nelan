@@ -21,12 +21,12 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/assets"
+	"nelan/internal/desktop/updater"
+	"nelan/internal/network/routing"
+	"nelan/internal/network/tun"
 	"nelan/internal/platform"
-	"nelan/internal/routing"
 	"nelan/internal/store"
-	"nelan/internal/tun"
 	"nelan/internal/ui/kit"
-	"nelan/internal/updater"
 )
 
 // PageID identifies a top-level page inside the main floating card.

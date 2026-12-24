@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 const (

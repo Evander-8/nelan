@@ -10,8 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/network/routing"
 	"nelan/internal/platform"
-	"nelan/internal/routing"
 	"nelan/internal/ui/kit"
 )
 

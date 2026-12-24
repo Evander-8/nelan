@@ -1,4 +1,4 @@
-package workspace_test
+package integration_test
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/network"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
 	"nelan/internal/ui"
 	"nelan/internal/vpn"

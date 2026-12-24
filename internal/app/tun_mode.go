@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"nelan/internal/network/tun"
 	"nelan/internal/platform"
-	"nelan/internal/tun"
 )
 
 // The macOS prompt has its own two-minute limit. Leave time for the helper

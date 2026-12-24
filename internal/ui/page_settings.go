@@ -13,10 +13,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/desktop/updater"
 	"nelan/internal/platform"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
-	"nelan/internal/updater"
 )
 
 type updateBtnPhase uint8

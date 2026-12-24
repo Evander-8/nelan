@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 // Only a miss in the routing snapshot permits direct HTTP traffic. An

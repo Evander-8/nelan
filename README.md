@@ -125,11 +125,11 @@ go tool mygo build -platform windows/amd64,windows/arm64
 
 ### 测试与静态检查
 
-提交改动前，在仓库根目录运行全套单元测试与 MyGo 静态检查。
+提交改动前，在仓库根目录运行单元测试、集成测试和静态检查。
 
 ```sh
 CGO_ENABLED=0 go test -count=1 ./...
-go vet -tags e2e . ./internal/desktop ./internal/e2e ./internal/ui
+go vet -tags e2e . ./internal/desktop ./internal/ui ./tests/...
 go tool mygo vet .
 go tool mygo vet ./internal/desktop
 go tool mygo vet ./internal/ui
@@ -139,7 +139,7 @@ go tool mygo vet ./internal/ui/kit
 运行真实窗口端到端自动化测试时，启用 `e2e` 构建标签。设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图。
 
 ```sh
-go test -tags e2e -v ./internal/e2e ./internal/ui
+go test -tags e2e -v ./tests/...
 ```
 
 ### 常用环境变量
@@ -156,7 +156,7 @@ go test -tags e2e -v ./internal/e2e ./internal/ui
 
 ## 项目结构
 
-仓库按职责划分为以下内部包。
+单元测试与实现放在同一目录，跨模块测试集中在 `tests/`。
 
 ```text
 .
@@ -166,16 +166,18 @@ go test -tags e2e -v ./internal/e2e ./internal/ui
 │   ├── app/                # 核心服务、多接入点会话、路由诊断、网络模式与日志存储
 │   ├── assets/             # 图标、字标与图标生成器
 │   ├── desktop/            # 窗口配置、托盘、TUN 启动与生命周期
-│   ├── e2e/                # 真窗口自动化测试
-│   ├── testutil/           # 跨包测试辅助函数
-│   ├── vpn/                # aTrust / EasyConnect 协议适配、认证探测、二次验证、auth/hid 与会话保活
+│   │   └── updater/        # 基于官方 mygo.Updater 的应用内更新状态机
 │   ├── network/            # 回环 SOCKS5 与 HTTP CONNECT 代理监听
+│   │   ├── routing/        # 应用规则编译、目标匹配与多接入点冲突检测
+│   │   └── tun/            # sing-tun 虚拟网卡与 gVisor IPv4 TCP 协议栈
 │   ├── platform/           # Windows 与 macOS 系统代理及路由管理（含预写恢复日志）
-│   ├── routing/            # 应用规则编译、目标匹配与多接入点冲突检测
 │   ├── store/              # 原子配置持久化与系统密钥库封装
-│   ├── tun/                # sing-tun 虚拟网卡与 gVisor IPv4 TCP 协议栈
 │   ├── ui/                 # MyGo 原生界面与 kit 组件库
-│   └── updater/            # 基于官方 mygo.Updater 的应用内更新状态机
+│   └── vpn/                # aTrust / EasyConnect 协议适配、认证探测、二次验证、auth/hid 与会话保活
+├── tests/
+│   ├── e2e/                # 真窗口自动化测试
+│   ├── integration/        # 跨模块集成测试与界面截图测试
+│   └── testutil/           # 跨测试包共用的辅助函数
 └── docs/banner.png         # README 顶部横幅
 ```
 

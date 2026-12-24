@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
 	"nelan/internal/vpn"
 )

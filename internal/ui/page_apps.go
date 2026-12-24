@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/ui/kit"
 )
 
@@ -465,8 +465,8 @@ func (w *workspace) renderAppsPage() {
 												ui.Text(firstEndpoint).Style(kit.TextMuted, style.SingleLine(true), style.MinWidth(0))
 												if len(endpoints) > 1 {
 													ui.ButtonBase().
-														Key("app-expand-"+appID).
-														Label("展开 "+appName).
+														Key("app-expand-" + appID).
+														Label("展开 " + appName).
 														Expanded(isExpanded).
 														Style(appExpandButtonStyle).
 														OnClick(func() {

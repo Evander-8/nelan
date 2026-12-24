@@ -10,7 +10,9 @@
 ## 目录与测试归属
 
 - 根目录的 Go 文件保留 `main.go`（调用 `desktop.Run()`）与 `main_test.go`（入口和 `mygo.json` 配置测试）。窗口、托盘、TUN 启动适配与生命周期逻辑放在 `internal/desktop`。
-- 测试随实现放置。跨页面 UI 测试按功能拆分到 `internal/ui` 的 `workspace_test` 包，真窗口测试放在 `internal/e2e`，跨包共用的测试辅助函数放在 `internal/testutil`。
+- 新增功能优先放入职责相符的现有包，按职责、依赖方向和独立性决定是否拆包。应用更新放在 `internal/desktop/updater`，路由和虚拟网卡分别放在 `internal/network/routing` 和 `internal/network/tun`。
+- 单元测试使用 `*_test.go`，与实现同目录。测试数据放在对应包的 `testdata/` 下。
+- 跨模块集成测试按功能放在 `tests/integration`，真窗口测试放在 `tests/e2e`，跨测试包共用的辅助函数放在 `tests/testutil`。正式代码不得依赖测试包。
 - 图标、字标、嵌入声明和生成器统一放在 `internal/assets`。修改 `logo_hd.png` 或 `tray_template.svg` 后，在仓库根目录运行 `go generate ./internal/assets`。
 
 ## 构建、检查与 E2E 自动化
@@ -18,13 +20,13 @@
 - 常用检查（仓库根目录执行）：
   - `CGO_ENABLED=0 go test ./...`
   - `go tool mygo vet .`
-  - `go vet -tags e2e . ./internal/desktop ./internal/e2e ./internal/ui`
+  - `go vet -tags e2e . ./internal/desktop ./internal/ui ./tests/...`
   - `go tool mygo vet ./internal/desktop`
   - `go tool mygo vet ./internal/ui`
   - `go tool mygo vet ./internal/ui/kit`
 - E2E 真窗口自动化测试：
-  - `go test -tags e2e -v ./internal/e2e ./internal/ui`（设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图）
-- E2E 已知坑点（见 `internal/desktop/automation_e2e.go`、`internal/e2e/automation_test.go`）：
+  - `go test -tags e2e -v ./tests/...`（设置 `NELAN_SCREENSHOT_DIR` 可导出测试截图）
+- E2E 已知坑点（见 `internal/desktop/automation_e2e.go`、`tests/e2e/automation_test.go`）：
   - 必须带 `-tags e2e` 编译/运行，才会链接 `internal/desktop/automation_e2e.go` 中的 `github.com/egoist/mygo/plugins/automation`。
   - 始终通过 `NELAN_CONFIG_DIR` 指向临时目录以隔离用户真实配置。
   - Windows 受 `AF_UNIX` `sun_path` 长度限制，`MYGO_AUTOMATION` 必须使用极短路径（如 `filepath.Join(os.MkdirTemp("", "mg-"), "a.sock")`）。
@@ -35,7 +37,7 @@
   - `zju-connect` 上游刷新在会话过期时会直接终止进程，禁止随意依赖其自动刷新；会话保活由 `internal/vpn/atrust_health.go` 承担。
   - 网关校验（`parseGatewayPort`）拒绝 IPv6 字面量，仅接受域名或 IPv4。
   - 若 `tun.Supported()` 为真，underlay dialer 必须调用 `transport.ExcludeIP(tun.InterfaceAddress().AsSlice())` 防止流量回环。
-- **`internal/tun`**：
+- **`internal/network/tun`**：
   - 基于 `sing-tun`（`MTU=1400`，虚拟接口前缀 `198.18.0.1/30`）+ gVisor IPv4 TCP 协议栈，仅承载 TCP。
   - Windows 创建 TUN 网卡后、安装路由前必须先通过 `netsh` 清除网卡 DNS（`clearInterfaceDNS`），避免将查询指向无监听器的虚拟地址。
 - **`internal/platform`**：

@@ -6,8 +6,8 @@ import (
 	"os"
 
 	"nelan/internal/app"
+	"nelan/internal/network/tun"
 	"nelan/internal/platform"
-	"nelan/internal/tun"
 )
 
 func runTUNHelper() bool {

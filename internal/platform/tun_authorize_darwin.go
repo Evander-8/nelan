@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"nelan/internal/tun"
+	"nelan/internal/network/tun"
 )
 
 const tunHelperFlag = "--nelan-utun-helper"

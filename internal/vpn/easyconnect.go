@@ -15,7 +15,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/client/easyconnect"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 type easyConnectClient struct {

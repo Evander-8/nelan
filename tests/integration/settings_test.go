@@ -1,4 +1,4 @@
-package workspace_test
+package integration_test
 
 import (
 	"context"
@@ -15,12 +15,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/desktop/updater"
 	"nelan/internal/network"
 	"nelan/internal/store"
-	"nelan/internal/testutil"
 	"nelan/internal/ui"
-	"nelan/internal/updater"
 	"nelan/internal/vpn"
+	"nelan/tests/testutil"
 )
 
 func TestSettingsPageSOCKSManagerAndAbout(t *testing.T) {

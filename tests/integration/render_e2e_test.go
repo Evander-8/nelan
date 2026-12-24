@@ -1,6 +1,6 @@
 //go:build e2e
 
-package workspace_test
+package integration_test
 
 import (
 	"bytes"
@@ -19,12 +19,12 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/network"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
+	"nelan/internal/network/tun"
 	"nelan/internal/store"
-	"nelan/internal/testutil"
-	"nelan/internal/tun"
 	workspace "nelan/internal/ui"
 	"nelan/internal/vpn"
+	"nelan/tests/testutil"
 )
 
 func saveImageIfConfigured(t *testing.T, name string, img image.Image) {

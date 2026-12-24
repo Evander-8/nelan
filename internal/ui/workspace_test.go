@@ -18,13 +18,13 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
+	"nelan/internal/desktop/updater"
 	"nelan/internal/network"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
+	"nelan/internal/network/tun"
 	"nelan/internal/store"
-	"nelan/internal/tun"
 	"nelan/internal/ui/kit"
-	"nelan/internal/updater"
+	"nelan/internal/vpn"
 )
 
 // assertCleanUI asserts the reactive graph is clean per the MyGo testing
@@ -44,17 +44,17 @@ func assertCleanUI(t *testing.T, tt *ui.Tester) {
 
 func newTestWorkspace(st app.State) *workspace {
 	w := &workspace{
-		activePage: ui.NewSignal(PageHome),
-		state:      ui.NewSignalFunc(st, nil),
-		stats:      ui.NewSignal(st.Stats),
+		activePage:     ui.NewSignal(PageHome),
+		state:          ui.NewSignalFunc(st, nil),
+		stats:          ui.NewSignal(st.Stats),
 		busy:           ui.NewSignal(false),
 		proxyBusy:      ui.NewSignal(false),
 		tunBusy:        ui.NewSignal(false),
 		tunNeedElevate: ui.NewSignal(false),
 		tunElevating:   ui.NewSignal(false),
-		appsTabID:  ui.NewSignal(""),
-		appsSearch: ui.NewSignal(""),
-		appsFilter: ui.NewSignal("all"),
+		appsTabID:      ui.NewSignal(""),
+		appsSearch:     ui.NewSignal(""),
+		appsFilter:     ui.NewSignal("all"),
 	}
 	if len(st.Profiles) > 0 {
 		w.appsTabID.Set(st.Profiles[0].ID)
@@ -1590,9 +1590,12 @@ func TestForcedPasswordChangeChallengeModal(t *testing.T) {
 
 type testSecrets map[string][]byte
 
-func (m testSecrets) Get(key string) ([]byte, error)   { return m[key], nil }
-func (m testSecrets) Set(key string, val []byte) error { m[key] = append([]byte(nil), val...); return nil }
-func (m testSecrets) Delete(key string) error          { delete(m, key); return nil }
+func (m testSecrets) Get(key string) ([]byte, error) { return m[key], nil }
+func (m testSecrets) Set(key string, val []byte) error {
+	m[key] = append([]byte(nil), val...)
+	return nil
+}
+func (m testSecrets) Delete(key string) error { delete(m, key); return nil }
 
 func TestEditProfileManualChangePasswordModal(t *testing.T) {
 	secrets := testSecrets{}

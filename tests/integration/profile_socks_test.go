@@ -1,4 +1,4 @@
-package workspace_test
+package integration_test
 
 import (
 	"context"
@@ -11,11 +11,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
-	"nelan/internal/testutil"
 	"nelan/internal/ui"
 	"nelan/internal/vpn"
+	"nelan/tests/testutil"
 )
 
 func TestProfileModalDedicatedSOCKSDefaultsOffAndPersists(t *testing.T) {

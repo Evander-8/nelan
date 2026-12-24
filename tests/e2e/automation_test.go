@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"nelan/internal/store"
-	"nelan/internal/testutil"
+	"nelan/tests/testutil"
 )
 
 type autoClient struct {

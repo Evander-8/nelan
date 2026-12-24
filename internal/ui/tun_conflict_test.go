@@ -11,8 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/network/tun"
 	"nelan/internal/platform"
-	"nelan/internal/tun"
 )
 
 type conflictingRoutes struct {

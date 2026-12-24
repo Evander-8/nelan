@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 type RouteVerdict string

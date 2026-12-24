@@ -1,4 +1,4 @@
-package workspace_test
+package integration_test
 
 import (
 	"bytes"
@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/vpn"
 )
 

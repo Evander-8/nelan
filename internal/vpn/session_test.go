@@ -16,7 +16,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 func TestGatewayIdentityUsesValidatedHostAndEffectivePort(t *testing.T) {

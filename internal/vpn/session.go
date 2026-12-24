@@ -21,7 +21,7 @@ import (
 	"github.com/mythologyli/zju-connect/resolve"
 	"golang.org/x/net/idna"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 type Settings struct {

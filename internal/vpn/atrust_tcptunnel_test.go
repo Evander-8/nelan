@@ -20,7 +20,7 @@ import (
 	zjuatrust "github.com/mythologyli/zju-connect/client/atrust"
 	"github.com/mythologyli/zju-connect/resolve"
 
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 )
 
 func startMockTCPTunnelServer(t *testing.T, onConn func(net.Conn)) string {

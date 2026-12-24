@@ -14,7 +14,7 @@ import (
 	"golang.org/x/net/proxy"
 
 	"nelan/internal/app"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
 	"nelan/internal/vpn"
 )

@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
+	"nelan/internal/network/tun"
 	"nelan/internal/store"
-	"nelan/internal/tun"
 	"nelan/internal/vpn"
 )
 

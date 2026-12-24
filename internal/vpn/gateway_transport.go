@@ -12,7 +12,7 @@ import (
 	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/underlay"
 
-	"nelan/internal/tun"
+	"nelan/internal/network/tun"
 )
 
 type gatewayTransport struct {

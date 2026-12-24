@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
-	"nelan/internal/routing"
+	"nelan/internal/network/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type failingDialGateway struct {

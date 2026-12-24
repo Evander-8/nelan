@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"nelan/internal/app"
+	"nelan/internal/network/tun"
 	"nelan/internal/store"
-	"nelan/internal/tun"
 )
 
 func TestNetworkModeOptInAndPartialPlan(t *testing.T) {

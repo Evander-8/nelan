@@ -109,7 +109,7 @@ jobs:
       - name: Run Go & MyGo vet
         shell: bash
         run: |
-          go vet -tags e2e . ./internal/desktop ./internal/e2e ./internal/ui
+          go vet -tags e2e . ./internal/desktop ./internal/ui ./tests/...
           go tool mygo vet .
           go tool mygo vet ./internal/desktop
           go tool mygo vet ./internal/ui
@@ -142,7 +142,7 @@ jobs:
         shell: bash
         run: |
           CGO_ENABLED=0 go test -count=1 ./...
-          go vet -tags e2e . ./internal/desktop ./internal/e2e ./internal/ui
+          go vet -tags e2e . ./internal/desktop ./internal/ui ./tests/...
           go tool mygo vet .
           go tool mygo vet ./internal/desktop
           go tool mygo vet ./internal/ui
