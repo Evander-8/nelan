@@ -279,6 +279,9 @@ func runMain() bool {
 										}
 									}
 									err := options.Proxy.Set(ctx, targetEnabled)
+									if err == nil {
+										service.RecordNetworkMode(options.Proxy, options.TUN)
+									}
 									if err != nil && wasTUNActive && !options.Proxy.Active() {
 										restore, stop := context.WithTimeout(trayCtx, app.TunStartTimeout())
 										defer stop()

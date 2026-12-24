@@ -329,6 +329,22 @@ func (w *workspace) renderSettingsPage() {
 			kit.Card(func() {
 				ui.Text("网络与代理").Style(kit.TextTitle)
 
+				if w.options.TUN != nil || w.options.Proxy != nil {
+					const title = "记住上次网络模式"
+					renderSettingRow(title, "连接后恢复系统代理或 TUN。部分路由模式仅本次生效。", nil, func() {
+						kit.ControlledSwitch(w.rememberMode.Get, func() bool {
+							return w.busy.Get() || w.tunBusy.Get() || w.proxyBusy.Get()
+						}, func() {
+							enable := !w.rememberMode.Peek()
+							w.startupMode = store.ModeForget
+							w.run(func() error {
+								return w.service.RememberNetworkMode(enable, w.options.Proxy, w.options.TUN)
+							}, func() { w.rememberMode.Set(enable) })
+						}, "", "switch-remember-network", kit.WithAriaLabel(title))
+					})
+					ui.Divider()
+				}
+
 				renderSettingRow(
 					"开启统一入口 SOCKS5 代理",
 					"在本地提供统一 SOCKS5 入口，供系统代理或第三方工具接入",
@@ -652,7 +668,7 @@ func (w *workspace) renderSettingsPage() {
 					).Children(func() {
 						for _, proj := range openSourceThanks {
 							p := proj
-							ui.Row().Key("thanks-card-" + p.name).Label("thanks-card-" + p.name).Style(
+							ui.Row().Key("thanks-card-"+p.name).Label("thanks-card-"+p.name).Style(
 								style.Width(style.Fill),
 								style.Align(style.Center),
 								style.Gap(10),

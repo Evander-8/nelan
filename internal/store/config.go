@@ -107,11 +107,23 @@ type Choice struct {
 	ProfileID string         `json:"profile_id"`
 }
 
+// NetworkMode is independent of SOCKS listeners. An empty value means the
+// user did not opt into changing system settings after the next login.
+type NetworkMode string
+
+const (
+	ModeForget NetworkMode = ""
+	ModeOff    NetworkMode = "off"
+	ModeProxy  NetworkMode = "proxy"
+	ModeTUN    NetworkMode = "tun"
+)
+
 type Config struct {
-	Version  int       `json:"version"`
-	Profiles []Profile `json:"profiles"`
-	Choices  []Choice  `json:"choices,omitempty"`
-	Settings Settings  `json:"settings,omitempty"`
+	LastMode NetworkMode `json:"last_network_mode,omitempty"`
+	Version  int         `json:"version"`
+	Profiles []Profile   `json:"profiles"`
+	Choices  []Choice    `json:"choices,omitempty"`
+	Settings Settings    `json:"settings,omitempty"`
 }
 
 // ValidateProfileID checks the key used for sessions, listeners and credentials.
@@ -156,6 +168,11 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	config.Settings = NormalizeSettings(config.Settings)
+	switch config.LastMode {
+	case ModeOff, ModeProxy, ModeTUN:
+	default:
+		config.LastMode = ModeForget
+	}
 	return config, nil
 }
 

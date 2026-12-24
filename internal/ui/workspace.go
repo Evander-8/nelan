@@ -277,6 +277,8 @@ type workspace struct {
 	tunConflict    *ui.Signal[*platform.RouteConflictError]
 	tunNeedElevate *ui.Signal[bool]
 	tunElevating   *ui.Signal[bool]
+	rememberMode   *ui.Signal[bool]
+	startupMode    store.NetworkMode
 
 	socksAddr    *ui.Signal[string]
 	socksEnabled *ui.Signal[bool]
@@ -367,6 +369,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			initialProfileSOCKS = fallbackProfileSOCKS(service)
 		}
 
+		lastMode := service.LastNetworkMode()
 		w := &workspace{
 			service: service,
 			options: options,
@@ -387,6 +390,8 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			tunConflict:    ui.NewSignal[*platform.RouteConflictError](nil),
 			tunNeedElevate: ui.NewSignal(false),
 			tunElevating:   ui.NewSignal(false),
+			rememberMode:   ui.NewSignal(lastMode != store.ModeForget),
+			startupMode:    lastMode,
 
 			socksAddr:    ui.NewSignal(socksAddr),
 			socksEnabled: ui.NewSignal(socksEnabled),
@@ -462,6 +467,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 		go w.watchBackend(c, ctx, state.Stats, stateCh, unsubState, logCh, unsubLogs, updateCh, unsubUpdate)
 
 		w.render()
+		c.Post(func() { w.restoreNetworkMode(w.state.Peek()) })
 	}
 }
 
@@ -508,6 +514,7 @@ func (w *workspace) watchBackend(
 				w.state.Set(next)
 				w.stats.Set(next.Stats)
 				w.handleStateTransition(prev, next, c)
+				w.restoreNetworkMode(next)
 			})
 		case <-logCh:
 			entries := w.service.Logs().Entries()
@@ -919,11 +926,41 @@ func (w *workspace) cancelLogin(id string, c *ui.Context) {
 	}()
 }
 
+// Wait for connected profiles and, for TUN, a usable route plan. A rejected
+// prompt or route conflict must not retry on each backend notification.
+func (w *workspace) restoreNetworkMode(state app.State) {
+	mode := w.startupMode
+	if w.ctx.Err() != nil || (mode != store.ModeProxy && mode != store.ModeTUN) {
+		return
+	}
+	if w.tunOn.Peek() || w.proxyOn.Peek() || w.tunBusy.Peek() || w.proxyBusy.Peek() || w.service.LastNetworkMode() != mode {
+		w.startupMode = store.ModeForget
+		return
+	}
+	online := false
+	for _, p := range state.Profiles {
+		if mode == store.ModeTUN && p.Status == app.Connecting && p.AutoLogin {
+			return
+		}
+		online = online || p.Status == app.Online
+	}
+	if !online || mode == store.ModeTUN && len(w.service.IPv4Routes()) == 0 {
+		return
+	}
+	w.startupMode = store.ModeForget
+	if mode == store.ModeTUN {
+		w.setTUN(true, nil)
+	} else {
+		w.toggleSystemProxy()
+	}
+}
+
 func (w *workspace) toggleSystemProxy() {
 	if w.options.Proxy == nil || w.proxyBusy.Peek() || w.tunBusy.Peek() {
 		return
 	}
 	enabled := !w.proxyOn.Peek()
+	w.startupMode = store.ModeForget
 	w.proxyBusy.Set(true)
 	c := ui.Current()
 	go func() {
@@ -943,6 +980,9 @@ func (w *workspace) toggleSystemProxy() {
 				defer stop()
 				err = errors.Join(err, w.options.TUN.Restore(restore))
 			}
+		}
+		if err == nil {
+			w.service.RecordNetworkMode(w.options.Proxy, w.options.TUN)
 		}
 		proxyActive := w.options.Proxy != nil && w.options.Proxy.Active()
 		tunActive := w.options.TUN != nil && w.options.TUN.Active()
@@ -980,6 +1020,7 @@ func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
 	if retry != nil && (w.tunConflict.Peek() != retry || w.tunOn.Peek()) {
 		return
 	}
+	w.startupMode = store.ModeForget
 	w.tunBusy.Set(true)
 	w.tunNeedElevate.Set(false)
 	c := ui.Current()
@@ -1008,6 +1049,9 @@ func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
 				defer stop()
 				err = errors.Join(err, w.options.Proxy.Set(restore, true))
 			}
+		}
+		if err == nil {
+			w.service.RecordNetworkMode(w.options.Proxy, w.options.TUN)
 		}
 		proxyActive := w.options.Proxy != nil && w.options.Proxy.Active()
 		tunActive := w.options.TUN != nil && w.options.TUN.Active()
