@@ -175,6 +175,34 @@ func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
 	}
 }
 
+func TestEditingSPAInvalidatesDetectedSourcesButKeepsDomain(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		_, tt := openAuthForm(t, func(context.Context, string) (vpn.GatewayAuth, error) {
+			return vpn.GatewayAuth{Options: []vpn.AuthOption{{
+				AuthType: "auth/psw", LoginDomain: "staff", AuthName: "员工账号", Supported: supported,
+			}}}, nil
+		})
+		clickAuthControl(t, tt, "检测")
+		if supported {
+			waitForAuthText(t, tt, "员工账号")
+		} else {
+			waitForAuthText(t, tt, "暂无可用方式")
+		}
+		clickAuthControl(t, tt, "安全码（SPA）")
+		tt.Type("fc14116030915409")
+		tt.Advance(300 * time.Millisecond)
+		if tt.HasText("员工账号") || tt.HasText("暂无可用方式") || !tt.HasText("账号密码") {
+			t.Fatalf("previous SPA discovery still controls the editor: %v", tt.Texts())
+		}
+		if field, ok := tt.AccessByRole(ui.RoleTextField, "手动认证域"); supported && (!ok || field.Value != "staff") {
+			t.Fatalf("selected domain lost when editing SPA: field=%+v", field)
+		}
+		if save, ok := tt.AccessByRole(ui.RoleButton, "保存接入点"); !ok || save.Disabled {
+			t.Fatal("old discovery should no longer disable saving")
+		}
+	}
+}
+
 func TestProfileAuthSavedSPAIsScopedToOriginalGateway(t *testing.T) {
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), testSecrets{}, nil)
 	if err != nil {

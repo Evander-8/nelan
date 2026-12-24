@@ -46,14 +46,26 @@ func (a *profileAuth) selection() [3]string {
 }
 
 func (a *profileAuth) offline(err error) {
-	a.config.Set(nil)
+	a.clearDiscovery()
+	a.problem.Set(err.Error())
+}
+
+// A new SPA code can expose different authentication sources at the same
+// gateway. Keep the selected domain editable while waiting for another probe.
+func (a *profileAuth) clearDiscovery() {
+	if a.config.Peek() != nil {
+		a.config.Set(nil)
+		if a.domain.Peek() == "" {
+			a.domainMode.Set(automaticDomain)
+		}
+	}
 	if a.methodLabel.Peek() == "" {
 		a.methodLabel.Set(loginMethodLabels[0])
 	}
 	if a.domain.Peek() != "" {
 		a.domainMode.Set(manualDomain)
 	}
-	a.problem.Set(err.Error())
+	a.problem.Set("")
 }
 
 func (a *profileAuth) reset() {

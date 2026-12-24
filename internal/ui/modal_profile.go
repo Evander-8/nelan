@@ -102,7 +102,7 @@ func (w *workspace) renderProfileModal() {
 			stopDetection()
 			detecting.Set(false)
 			gatewayEdited = true
-			auth.problem.Set("")
+			auth.clearDiscovery()
 		}
 
 		runDetect := func() {
