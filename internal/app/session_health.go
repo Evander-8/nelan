@@ -35,9 +35,25 @@ type sessionHealth interface {
 	CheckSession(context.Context) error
 }
 
+const healthCheckRetryDelay = time.Minute
+
+// nextHealthCheckDelay bounds retries after a transient failure so a single
+// timeout does not postpone keepalive for the entire configured interval.
+func nextHealthCheckDelay(interval time.Duration, retry bool) time.Duration {
+	if retry && interval > healthCheckRetryDelay {
+		return healthCheckRetryDelay
+	}
+	return interval
+}
+
 func (s *Service) monitorSession(ctx context.Context, profile store.Profile, current *connection, session sessionHealth) {
-	interval := s.healthCheckInterval()
-	timer := time.NewTimer(interval)
+	s.monitorSessionWithInterval(ctx, profile, current, session, s.healthCheckInterval)
+}
+
+func (s *Service) monitorSessionWithInterval(ctx context.Context, profile store.Profile, current *connection, session sessionHealth, intervalFunc func() time.Duration) {
+	interval := intervalFunc()
+	retry := false
+	timer := time.NewTimer(nextHealthCheckDelay(interval, retry))
 	defer timer.Stop()
 	for {
 		wake := s.settingsWakeChan()
@@ -45,7 +61,7 @@ func (s *Service) monitorSession(ctx context.Context, profile store.Profile, cur
 		case <-ctx.Done():
 			return
 		case <-wake:
-			nextInterval := s.healthCheckInterval()
+			nextInterval := intervalFunc()
 			if nextInterval != interval {
 				interval = nextInterval
 				if !timer.Stop() {
@@ -54,7 +70,7 @@ func (s *Service) monitorSession(ctx context.Context, profile store.Profile, cur
 					default:
 					}
 				}
-				timer.Reset(interval)
+				timer.Reset(nextHealthCheckDelay(interval, retry))
 			}
 			continue
 		case <-timer.C:
@@ -69,6 +85,7 @@ func (s *Service) monitorSession(ctx context.Context, profile store.Profile, cur
 			s.replaceSession(profile, current, errors.Is(err, vpn.ErrSessionRotated))
 			return
 		}
+		retry = err != nil
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				s.logs.Addf(LogWarn, "接入点「%s」健康检查超时", profile.Name)
@@ -76,8 +93,8 @@ func (s *Service) monitorSession(ctx context.Context, profile store.Profile, cur
 				s.logs.Addf(LogWarn, "接入点「%s」健康检查失败：%s", profile.Name, vpn.ErrorDetail(err))
 			}
 		}
-		interval = s.healthCheckInterval()
-		timer.Reset(interval)
+		interval = intervalFunc()
+		timer.Reset(nextHealthCheckDelay(interval, retry))
 	}
 }
 

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
+	"nelan/internal/vpn"
 )
 
 type healthTestSession struct {
@@ -281,6 +281,90 @@ func TestDisconnectNotifyDisabledStaysSilent(t *testing.T) {
 	case ev := <-events:
 		t.Fatalf("关闭断开通知后不应发送通知：%+v", ev)
 	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestNextHealthCheckDelay(t *testing.T) {
+	tests := []struct {
+		interval time.Duration
+		retry    bool
+		want     time.Duration
+	}{
+		{time.Hour, false, time.Hour},
+		{time.Hour, true, time.Minute},
+		{30 * time.Second, true, 30 * time.Second},
+		{15 * time.Second, true, 15 * time.Second},
+	}
+	for _, tc := range tests {
+		if got := nextHealthCheckDelay(tc.interval, tc.retry); got != tc.want {
+			t.Errorf("nextHealthCheckDelay(%v, %v) = %v, want %v", tc.interval, tc.retry, got, tc.want)
+		}
+	}
+}
+
+func TestManualDisconnectDuringHealthCheckDoesNotReconnectOrNotify(t *testing.T) {
+	started := make(chan struct{})
+	sess := &healthTestSession{
+		checkFunc: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			// A canceled check may still observe an expiry-shaped error.
+			return vpn.ErrSessionExpired
+		},
+	}
+	var connectCalls atomic.Int32
+	connector := func(context.Context, vpn.Settings, func(context.Context, vpn.Challenge) (vpn.Answer, error)) (Session, error) {
+		connectCalls.Add(1)
+		return &healthTestSession{}, nil
+	}
+	service, err := Open(filepath.Join(t.TempDir(), "profiles.json"), nil, connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	events := make(chan NotifyEvent, 2)
+	service.SetNotifier(func(ev NotifyEvent) { events <- ev })
+
+	profile := store.Profile{ID: "a", Name: "Campus", Gateway: "https://a.test"}
+	if err := service.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	current := &connection{status: Online, session: sess, cancel: cancel}
+	service.mu.Lock()
+	service.connections["a"] = current
+	service.rebuildLocked()
+	service.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.monitorSessionWithInterval(ctx, profile, current, sess, func() time.Duration { return 5 * time.Millisecond })
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("health check did not start")
+	}
+	if err := service.Disconnect("a", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("monitor did not stop after manual disconnect")
+	}
+	if connectCalls.Load() != 0 {
+		t.Fatalf("manual disconnect triggered %d reconnect attempts", connectCalls.Load())
+	}
+	if st := service.State().Profiles[0]; st.Status != Offline {
+		t.Fatalf("status = %s, want Offline", st.Status)
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("manual disconnect during health check sent notification: %+v", ev)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 
