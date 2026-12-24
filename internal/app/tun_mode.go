@@ -14,10 +14,11 @@ import (
 	"nelan/internal/tun"
 )
 
-// Allow time to answer the system authorization dialog before route setup.
+// The macOS prompt has its own two-minute limit. Leave time for the helper
+// handshake and route installation even if the user approves near that limit.
 func TunStartTimeout() time.Duration {
 	if runtime.GOOS == "darwin" && !platform.IsElevated() {
-		return 2 * time.Minute
+		return 3 * time.Minute
 	}
 	return 30 * time.Second
 }
@@ -77,6 +78,8 @@ type TunMode struct {
 	lastSubset   []netip.Prefix
 	tunnel       TunDevice
 	cancel       context.CancelFunc
+	startCancel  context.CancelFunc
+	startDone    chan struct{}
 	unexpected   chan struct{}
 	logs         *LogStore
 	closed       bool
@@ -89,7 +92,7 @@ func NewTunMode(routes func() []netip.Prefix, dial tun.Dial, start TunStarter) *
 	if start == nil {
 		start = startTUN
 	}
-	return &TunMode{routes: routes, dial: dial, start: start, unexpected: make(chan struct{}, 1)}
+	return &TunMode{routes: routes, dial: dial, start: start, enableMu: new(sync.Mutex), unexpected: make(chan struct{}, 1)}
 }
 
 // LinkModes serializes enable requests for the paired modes. Call it before
@@ -134,8 +137,22 @@ func (m *TunMode) Restore(ctx context.Context) error {
 	return m.set(ctx, true, only)
 }
 
+func availableTUNRoutes(routes, selected []netip.Prefix) bool {
+	available := make(map[netip.Prefix]bool, len(routes))
+	for _, prefix := range routes {
+		available[prefix] = true
+	}
+	for _, prefix := range selected {
+		if !available[prefix] {
+			return false
+		}
+		delete(available, prefix)
+	}
+	return true
+}
+
 func (m *TunMode) set(ctx context.Context, enabled bool, only []netip.Prefix) error {
-	if enabled && m.enableMu != nil {
+	if enabled {
 		m.enableMu.Lock()
 		defer m.enableMu.Unlock()
 	}
@@ -162,40 +179,49 @@ func (m *TunMode) set(ctx context.Context, enabled bool, only []netip.Prefix) er
 	if m.peer != nil && m.peer.Active() {
 		return errors.New("系统代理正在使用，请先关闭系统代理再启用 TUN")
 	}
-	routes := m.routes()
+	routes := slices.Clone(m.routes())
 	if len(routes) == 0 {
 		return errors.New("没有可用的 IPv4 TCP 路由，请先连接接入点并启用应用")
 	}
 	if only != nil {
-		available := make(map[netip.Prefix]bool, len(routes))
-		for _, prefix := range routes {
-			available[prefix] = true
-		}
-		for _, prefix := range only {
-			if !available[prefix] {
-				return errors.New("可用路由已变化，请重新启用 TUN")
-			}
-			delete(available, prefix)
+		if !availableTUNRoutes(routes, only) {
+			return errors.New("可用路由已变化，请重新启用 TUN")
 		}
 		routes = slices.Clone(only)
 	}
 	tunnelCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopStart := context.AfterFunc(ctx, cancel)
+	// Keep the shared enable gate, but leave Active, Close and Set(false)
+	// available while the system authorization dialog is waiting for a user.
+	started := make(chan struct{})
+	m.startCancel, m.startDone = cancel, started
+	m.mu.Unlock()
 	device, err := m.start(tunnelCtx, routes, m.dial)
 	stopStart()
+	m.mu.Lock()
+	defer close(started)
+	m.startCancel, m.startDone = nil, nil
 	if err != nil {
 		cancel()
 		if errors.Is(err, platform.ErrElevationCanceled) {
 			m.logs.Add(LogInfo, "已取消 TUN 管理员授权")
 			return err
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = tunContextError{msg: "启用 TUN 超时，请重试", err: ctx.Err()}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			err = tunContextError{msg: "启用 TUN 超时，请重试", err: context.DeadlineExceeded}
+		} else if errors.Is(err, context.Canceled) {
+			return tunContextError{msg: "已取消启用 TUN", err: err}
 		}
 		m.logs.Addf(LogError, "启用 TUN 失败：%v", err)
 		return fmt.Errorf("启用 TUN 失败：%w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err = ctx.Err(); err == nil {
+		err = tunnelCtx.Err()
+	}
+	if err == nil && !availableTUNRoutes(m.routes(), routes) {
+		err = errors.New("可用路由已变化，请重新启用 TUN")
+	}
+	if err != nil {
 		cancel()
 		return errors.Join(err, device.Close())
 	}
@@ -285,6 +311,19 @@ func (m *TunMode) Close(ctx context.Context) error {
 }
 
 func (m *TunMode) stop(ctx context.Context) error {
+	if m.startCancel != nil {
+		m.startCancel()
+		done := m.startDone
+		m.mu.Unlock()
+		var err error
+		select {
+		case <-done:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		m.mu.Lock()
+		return err
+	}
 	if m.tunnel == nil {
 		return nil
 	}

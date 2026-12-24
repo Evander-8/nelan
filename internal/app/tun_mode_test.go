@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"nelan/internal/app"
-	"nelan/internal/vpn"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/tun"
+	"nelan/internal/vpn"
 )
 
 var (
@@ -84,6 +84,65 @@ func TestTunCancellationDuringStartup(t *testing.T) {
 		})
 	if err := mode.Set(ctx, true); !errors.Is(err, context.Canceled) || mode.Active() {
 		t.Fatalf("startup result = %v, active = %v", err, mode.Active())
+	}
+}
+
+func TestTunCloseCancelsPendingAuthorization(t *testing.T) {
+	for _, closing := range []bool{false, true} {
+		started := make(chan struct{})
+		device := &fakeTunnel{name: "utun4"}
+		routes := &fakeRouteManager{device: device}
+		mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} }, nil,
+			func(ctx context.Context, _ []netip.Prefix, _ tun.Dial) (app.TunDevice, error) {
+				close(started)
+				<-ctx.Done()
+				// Simulate the device arriving just as the prompt is canceled.
+				return device, nil
+			})
+		mode.WithRoutes(routes)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { result <- mode.Set(ctx, true) }()
+		<-started
+		stopped := make(chan error, 1)
+		go func() {
+			if mode.Active() || mode.InterfaceName() != "" {
+				stopped <- errors.New("authorization published a device before it was ready")
+				return
+			}
+			if closing {
+				stopped <- mode.Close(ctx)
+			} else {
+				stopped <- mode.Set(ctx, false)
+			}
+		}()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("mode query or cancellation blocked behind the authorization prompt")
+		}
+		if err := <-result; !errors.Is(err, context.Canceled) || !device.closed || mode.Active() || len(routes.installed) != 0 {
+			t.Fatalf("canceled startup = %v, closed = %t, installed = %v", err, device.closed, routes.installed)
+		}
+	}
+}
+
+func TestTunRechecksResourcesAfterAuthorization(t *testing.T) {
+	available := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	device := &fakeTunnel{name: "utun4"}
+	routes := &fakeRouteManager{device: device}
+	mode := app.NewTunMode(func() []netip.Prefix { return available }, nil,
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
+			available = nil // The VPN disconnected during authorization.
+			return device, nil
+		})
+	mode.WithRoutes(routes)
+	if err := mode.Set(t.Context(), true); err == nil || !strings.Contains(err.Error(), "可用路由已变化") || !device.closed || mode.Active() || len(routes.installed) != 0 {
+		t.Fatalf("stale plan = %v, closed = %t, installed = %v", err, device.closed, routes.installed)
 	}
 }
 

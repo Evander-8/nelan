@@ -1016,7 +1016,9 @@ func (w *workspace) setTUN(enabled bool, retry *platform.RouteConflictError) {
 			w.proxyOn.Set(proxyActive)
 			w.tunOn.Set(tunActive)
 			w.tunBusy.Set(false)
-			w.tunConflict.Set(nil)
+			if retry == nil || tunActive {
+				w.tunConflict.Set(nil)
+			}
 			if err != nil {
 				var conflict *platform.RouteConflictError
 				if enabled && !tunActive && errors.As(err, &conflict) && len(conflict.Existing) > 0 {
@@ -1081,9 +1083,10 @@ func (w *workspace) postNetworkState(c *ui.Context) {
 	tunActive := w.options.TUN != nil && w.options.TUN.Active()
 	c.Post(func() {
 		if w.ctx.Err() == nil {
+			wasActive := w.tunOn.Peek()
 			w.proxyOn.Set(proxyActive)
 			w.tunOn.Set(tunActive)
-			if !tunActive {
+			if wasActive && !tunActive {
 				w.tunConflict.Set(nil)
 			}
 		}

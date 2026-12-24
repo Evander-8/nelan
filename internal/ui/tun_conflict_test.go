@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -106,5 +107,42 @@ func TestHomeTUNConflictRequiresExplicitRetry(t *testing.T) {
 			t.Fatalf("conflict remained after dismissal: %v", tt.Texts())
 		}
 		assertCleanUI(t, tt)
+	}
+}
+
+func TestHomeTUNConflictSurvivesCanceledAuthorization(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	lan := netip.MustParsePrefix("10.10.254.0/24")
+	free := netip.MustParsePrefix("192.0.2.0/24")
+	var prompts atomic.Int32
+	mode := app.NewTunMode(func() []netip.Prefix { return []netip.Prefix{lan, free} }, nil,
+		func(_ context.Context, routes []netip.Prefix, _ tun.Dial) (app.TunDevice, error) {
+			if slices.Contains(routes, lan) {
+				return nil, &platform.RouteConflictError{Existing: []platform.Route{{Prefix: lan, Interface: "en0"}}, Remaining: []netip.Prefix{free}}
+			}
+			if prompts.Add(1) == 1 {
+				return nil, platform.ErrElevationCanceled
+			}
+			return noopTestTunDevice{}, nil
+		})
+	defer mode.Close(t.Context())
+	tt := ui.NewTester(View(svc, "", NetworkOptions{TUN: mode}), 840, 560)
+	defer tt.Close()
+	defer assertCleanUI(t, tt)
+	clickAuthControl(t, tt, "TUN 模式")
+	waitForAuthText(t, tt, "仅启用其余路由")
+	clickAuthControl(t, tt, "仅启用其余路由")
+	waitForAuthText(t, tt, "已取消 TUN 管理员授权")
+	if mode.Active() || !tt.HasText("10.10.254.0/24 已有路由") || !tt.HasText("仅启用其余路由") {
+		t.Fatalf("lost pending route exclusions: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "仅启用其余路由")
+	waitForAuthText(t, tt, "10.10.254.0/24 仍走原路由")
+	if !mode.Active() || prompts.Load() != 2 {
+		t.Fatal("retry failed after authorization was canceled")
 	}
 }
