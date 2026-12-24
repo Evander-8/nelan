@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -18,6 +20,7 @@ var (
 )
 
 type sessionHealth struct {
+	spa     bool
 	checkMu sync.Mutex // serialize refreshes without blocking snapshots or tunnel dials
 	mu      sync.Mutex
 	gateway string
@@ -54,6 +57,16 @@ func (h *sessionHealth) refresh(ctx context.Context, previous string, data auth.
 	check, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = context.WithValue(check, healthContextKey{}, check)
+	// The upstream session takes a raw dialer and cannot add the gateway's
+	// SPA extension. Reuse our login transport, including its cookie jar and
+	// CSRF state, instead of reinitializing it on every health check.
+	if h.spa && h.compat == nil {
+		h.compat = newATrustLoginSession(h.gateway, data, h.dialCheck, nil, nil)
+		h.compat.httpClient.CheckRedirect = sameGatewayRedirect
+		if previous != "" {
+			h.compat.httpClient.Jar.SetCookies(&url.URL{Scheme: "https", Host: h.gateway}, []*http.Cookie{{Name: "sid", Value: previous, Path: "/"}})
+		}
+	}
 	if h.compat == nil {
 		if h.control == nil {
 			h.control = auth.NewSessionContext(context.Background(), h.gateway, nil, h.dialCheck)

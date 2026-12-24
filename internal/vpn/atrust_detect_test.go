@@ -2,6 +2,7 @@ package vpn
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -348,5 +350,41 @@ func TestConnectRejectsInvalidSPACode(t *testing.T) {
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "安全码格式错误") {
 		t.Fatalf("Connect invalid SPA error = %v", err)
+	}
+}
+
+func TestSPAAuthConfigHandshake(t *testing.T) {
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		t.Run(tls.VersionName(version), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/passport/v1/public/authConfig" || r.URL.Query().Get("needTicket") != "1" {
+					t.Errorf("unexpected request %s", r.URL)
+				}
+				_, _ = io.WriteString(w, `{"code":0,"data":{"defaultDomain":"corp"}}`)
+			}))
+			server.TLS = &tls.Config{MinVersion: version, MaxVersion: version, GetConfigForClient: func(info *tls.ClientHelloInfo) (*tls.Config, error) {
+				if !slices.Contains(info.Extensions, uint16(spaTLSExtensionType)) {
+					t.Error("missing SPA extension")
+				}
+				return nil, nil
+			}}
+			server.StartTLS()
+			defer server.Close()
+			addr := server.Listener.Addr().String()
+			spa, err := newSPADialer("fc14116030915409", spaRandomDeviceID(), (&net.Dialer{}).DialContext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spa.controllerAddr = addr
+			sess := newATrustPwdSession(addr, spa.DialContext, nil)
+			defer sess.httpClient.CloseIdleConnections()
+			cfg, err := sess.fetchAuthConfig(t.Context(), configLogin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.DefaultDomain != "corp" {
+				t.Fatal("missing authConfig response")
+			}
+		})
 	}
 }

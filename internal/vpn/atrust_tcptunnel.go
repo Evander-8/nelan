@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -188,15 +187,9 @@ func (s *Session) connectTCPTunnel(ctx context.Context, nodeAddr, sid string, se
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)
 	}
-	tlsCfg := &tls.Config{
-		InsecureSkipVerify:     true,
-		SessionTicketsDisabled: true,
-	}
-	if host, _, splitErr := net.SplitHostPort(nodeAddr); splitErr == nil {
-		tlsCfg.ServerName = host
-	}
-	tlsConn := tls.Client(rawConn, tlsCfg)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	host, _, _ := net.SplitHostPort(nodeAddr)
+	tlsConn, err := handshakeATrust(ctx, rawConn, host)
+	if err != nil {
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)
 	}

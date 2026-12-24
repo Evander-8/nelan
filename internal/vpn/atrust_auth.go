@@ -188,6 +188,20 @@ func newATrustPwdSession(baseHost string, dial func(context.Context, string, str
 	}
 	if dial != nil {
 		tr.DialContext = dial
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			raw, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			host, _, _ := net.SplitHostPort(addr)
+			conn, err := handshakeATrust(ctx, raw, host)
+			if err != nil {
+				_ = raw.Close()
+			}
+			return conn, err
+		}
 	}
 	jar, _ := cookiejar.New(nil)
 	deviceID := atrustRandHex(32)

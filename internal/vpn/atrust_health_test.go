@@ -346,3 +346,39 @@ func TestSessionSnapshotAvailableDuringRefreshAndSave(t *testing.T) {
 		t.Fatalf("refresh result = %v", err)
 	}
 }
+
+func TestSPAHealthRefresh(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("needTicket") != "0" || r.URL.Path != "/passport/v1/public/authConfig" {
+			t.Errorf("unexpected refresh %s", r.URL)
+		}
+		sid, _ := r.Cookie("sid")
+		switch {
+		case sid != nil && sid.Value == "original":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "renewed", Path: "/"})
+			_, _ = io.WriteString(w, `{"code":"0","data":{"isLogin":"1","security":{"csrfToken":"next"}}}`)
+		case sid != nil && sid.Value == "renewed" && r.Header.Get("x-csrf-token") == "next":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "latest", Path: "/"})
+			_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	spa, err := newSPADialer("fc14116030915409", spaRandomDeviceID(), (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spa.controllerAddr = addr
+	h := sessionHealth{spa: true, gateway: addr, sid: "original", dial: spa.DialContext}
+	if err := h.check(t.Context()); !errors.Is(err, ErrSessionRotated) || h.currentSID() != "renewed" {
+		t.Fatalf("refresh: %v", err)
+	}
+	if err := h.check(t.Context()); !errors.Is(err, ErrSessionRotated) || h.currentSID() != "latest" {
+		t.Fatalf("refresh with updated SID and CSRF: %v", err)
+	}
+	if err := h.check(t.Context()); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expired: %v", err)
+	}
+}

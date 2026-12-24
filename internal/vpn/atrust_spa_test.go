@@ -8,7 +8,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
-	"crypto/tls"
+
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
@@ -337,56 +337,6 @@ func parseClientHelloExtensionsForTest(t *testing.T, record []byte) map[[2]byte]
 	return out
 }
 
-func captureGoClientHello(t *testing.T) []byte {
-	t.Helper()
-	client, server := net.Pipe()
-	defer client.Close()
-	defer server.Close()
-	tlsConn := tls.Client(client, &tls.Config{InsecureSkipVerify: true, ServerName: "vpn.example.com"})
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	go func() {
-		_ = tlsConn.HandshakeContext(ctx)
-	}()
-	_ = server.SetReadDeadline(time.Now().Add(time.Second))
-	header := make([]byte, 5)
-	if _, err := io.ReadFull(server, header); err != nil {
-		t.Fatalf("read record header: %v", err)
-	}
-	body := make([]byte, int(binary.BigEndian.Uint16(header[3:5])))
-	if _, err := io.ReadFull(server, body); err != nil {
-		t.Fatalf("read record body: %v", err)
-	}
-	return append(header, body...)
-}
-
-func TestInjectSPAClientHello(t *testing.T) {
-	record := captureGoClientHello(t)
-	extData, err := spaTLSClientHelloExtensionDataAt("j7vU-uv2V-GrJu", time.Unix(1700000000, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	modified, isClientHello, err := injectSPAClientHello(record, extData)
-	if err != nil || !isClientHello {
-		t.Fatalf("inject error=%v isClientHello=%v", err, isClientHello)
-	}
-	if int(binary.BigEndian.Uint16(modified[3:5])) != len(modified)-5 {
-		t.Fatalf("record length not updated")
-	}
-	hsLen := int(modified[6])<<16 | int(modified[7])<<8 | int(modified[8])
-	if hsLen != len(modified)-9 {
-		t.Fatalf("handshake length = %d, want %d", hsLen, len(modified)-9)
-	}
-	exts := parseClientHelloExtensionsForTest(t, modified)
-	got, ok := exts[[2]byte{0xff, 0x03}]
-	if !ok {
-		t.Fatalf("SPA extension not found; extensions=%v", len(exts))
-	}
-	if !bytes.Equal(got, extData) {
-		t.Fatalf("SPA extension data mismatch")
-	}
-}
-
 func spaExtractMsgForTest(t *testing.T, packet []byte) []byte {
 	t.Helper()
 	if len(packet) <= len(spaDTLSClientHelloPrefix) || packet[0] != 0x16 || packet[1] != 0xfe || packet[2] != 0xfd {
@@ -472,10 +422,9 @@ func TestSPADialerKnocksAndInjectsExtension(t *testing.T) {
 		t.Fatalf("unexpected UDP SPA packet version=%d tags=%d", version, len(tags))
 	}
 
-	tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, ServerName: "vpn.example.com"})
 	hsCtx, hsCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer hsCancel()
-	_ = tlsConn.HandshakeContext(hsCtx)
+	_, _ = handshakeATrust(hsCtx, conn, "vpn.example.com")
 	if err := <-serverErr; err != nil {
 		t.Fatalf("server check failed: %v", err)
 	}
