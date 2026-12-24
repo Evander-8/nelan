@@ -21,6 +21,13 @@ type selectConfig struct {
 	placeholder string
 	minWidth    float32
 	size        ControlSize
+	format      func(string) (label, detail string)
+}
+
+// WithSelectFormat displays a label and optional secondary text while keeping
+// the selected value independent of the display text.
+func WithSelectFormat(format func(string) (label, detail string)) SelectOption {
+	return selectOption{fn: func(c *selectConfig) { c.format = format }}
 }
 
 // WithSelectWidth sets the minimum width of the Select trigger.
@@ -130,13 +137,27 @@ func buildSelect(selected *ui.Signal[string], options func() []string, opts ...S
 	sizeAttr, fontSize := selectSizeMetrics(cfg.size)
 	open := ui.NewSignal(false)
 	sel := ui.SelectBaseOpen(selected, open)
-	trigger := sel.Trigger.BaseStyle(selectTriggerStyle, sizeAttr, style.MinWidth(cfg.minWidth)).Value(selected)
+	format := func(value string) (string, string) {
+		if cfg.format != nil {
+			return cfg.format(value)
+		}
+		return value, ""
+	}
+	accessible := func(value string) string {
+		label, detail := format(value)
+		if detail != "" {
+			return label + " · " + detail
+		}
+		return label
+	}
+	trigger := sel.Trigger.BaseStyle(selectTriggerStyle, sizeAttr, style.MinWidth(cfg.minWidth)).
+		Value(func() string { return accessible(selected.Get()) })
 	cfg.common.applyTo(trigger, true)
 
 	trigger.Children(func() {
 		ui.Text(func() string {
-			if v := selected.Get(); v != "" {
-				return v
+			if label, _ := format(selected.Get()); label != "" {
+				return label
 			}
 			return cfg.placeholder
 		}).Style(
@@ -144,8 +165,17 @@ func buildSelect(selected *ui.Signal[string], options func() []string, opts ...S
 			style.Grow(1),
 			style.MinWidth(0),
 			style.FontSize(fontSize),
-			style.When(func() bool { return selected.Get() == "" }, style.TextColor(Tokens.TextMuted)),
+			style.When(func() bool {
+				label, _ := format(selected.Get())
+				return label == ""
+			}, style.TextColor(Tokens.TextMuted)),
 		)
+		if cfg.format != nil {
+			ui.Text(func() string {
+				_, detail := format(selected.Get())
+				return detail
+			}).Style(TextCaption, style.SingleLine(true), style.MaxWidth(148))
+		}
 		Icon(IconChevronDown, 14, Tokens.TextMuted).Style(
 			chevronRotateTransition,
 			style.When(open, style.Rotate(180)),
@@ -159,16 +189,32 @@ func buildSelect(selected *ui.Signal[string], options func() []string, opts ...S
 		if options != nil {
 			list = ui.Untrack(options)
 		}
+		if cfg.format != nil {
+			panel.Style(style.Width(minW))
+		}
+		if len(list) > 6 {
+			panel.Style(style.MaxHeight(240), style.Overflow(style.Scroll)).ScrollbarAxes(false, true)
+		}
 		for _, opt := range list {
-			item := sel.Item(opt).Label(opt).BaseStyle(selectOptionStyle)
-			item.Style(style.When(item.Focused, style.Background(Tokens.AccentSoft), style.TextColor(Tokens.AccentFg)))
+			item := sel.Item(opt).Label(func() string { return accessible(opt) }).BaseStyle(selectOptionStyle)
+			item.Style(style.NoShrink(true), style.When(item.Focused, style.Background(Tokens.AccentSoft), style.TextColor(Tokens.AccentFg)))
 			item.Children(func() {
 				ui.Box().Style(style.Size(14, 14), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Show(func() bool { return selected.Get() == opt }, func() {
 						Icon(IconCheck, 14, Tokens.AccentFg)
 					})
 				})
-				ui.Text(opt).Style(style.SingleLine(true), style.FontSize(13.5))
+				label := ui.Text(func() string {
+					name, _ := format(opt)
+					return name
+				}).Style(style.SingleLine(true), style.FontSize(13.5))
+				if cfg.format != nil {
+					label.Style(style.Grow(1), style.MinWidth(0))
+					ui.Text(func() string {
+						_, detail := format(opt)
+						return detail
+					}).Style(TextCaption, style.SingleLine(true), style.MaxWidth(148))
+				}
 			})
 		}
 	})

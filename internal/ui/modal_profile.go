@@ -2,8 +2,6 @@ package workspace
 
 import (
 	"context"
-	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,13 +19,7 @@ func (w *workspace) renderProfileModal() {
 	kit.ModalFor(w.form, 500, func(draft *profileModalState, panel ui.Element) {
 		c := ui.Current()
 		modalAlive := true
-		var detectCancel context.CancelFunc
-		ui.OnCleanup(func() {
-			modalAlive = false
-			if detectCancel != nil {
-				detectCancel()
-			}
-		})
+		ui.OnCleanup(func() { modalAlive = false })
 
 		profile := draft.Profile
 		hasSavedPW := !draft.IsNew && w.service.HasSavedPassword(profile.ID)
@@ -36,13 +28,12 @@ func (w *workspace) renderProfileModal() {
 		name := ui.NewSignal(profile.Name)
 		protocolLabel := ui.NewSignal(protocolLabelFor(profile.NormalizedProtocol()))
 		gateway := ui.NewSignal(profile.Gateway)
-		methodLabel := ui.NewSignal(methodLabelFor(profile.Method))
+		auth := newProfileAuth(draft)
 		username := ui.NewSignal(profile.Username)
 		password := ui.NewSignal("")
 		spa := ui.NewSignal("")
 		clearSPA := ui.NewSignal(false)
 		phone := ui.NewSignal(profile.Phone)
-		domain := ui.NewSignal(profile.Domain)
 		hidMAC := ui.NewSignal(profile.HIDMAC)
 		hidHostname := ui.NewSignal(profile.HIDHostname)
 		hidRegister := ui.NewSignal(profile.HIDRegister)
@@ -74,94 +65,92 @@ func (w *workspace) renderProfileModal() {
 
 		saving := ui.NewSignal(false)
 		detecting := ui.NewSignal(false)
-		detectFeedback := ui.NewSignal("")
-		detectErr := ui.NewSignal("")
-		detectedOpts := ui.NewSignalFunc([]vpn.AuthOption(nil), nil)
+		var detectCancel context.CancelFunc
+		var detectID uint64
+		gatewayEdited := false
+		stopDetection := func() {
+			detectID++
+			if detectCancel != nil {
+				detectCancel()
+				detectCancel = nil
+			}
+		}
+		ui.OnCleanup(stopDetection)
+		resetDetection := func() {
+			stopDetection()
+			detecting.Set(false)
+			auth.reset()
+		}
 		errMsg := ui.NewSignal("")
 
 		pwPlaceholder := "输入密码（安全存储）"
 		if hasSavedPW {
 			pwPlaceholder = "留空保持不变"
 		}
-		spaPlaceholder := "服务隐身安全码（可选）"
-		if hasSavedSPA {
-			spaPlaceholder = "已保存（留空保持不变）"
+		// A saved security code belongs to the gateway that stored it. Editing
+		// the address can trigger automatic discovery before the profile is saved.
+		savedSPAApplies := func() bool {
+			return hasSavedSPA && strings.TrimSpace(gateway.Get()) == profile.Gateway
+		}
+		spaPlaceholder := func() string {
+			if savedSPAApplies() && !clearSPA.Get() {
+				return "已保存，留空保留"
+			}
+			return "服务隐身（可选）"
+		}
+		spaEdited := func() {
+			stopDetection()
+			detecting.Set(false)
+			gatewayEdited = true
+			auth.problem.Set("")
 		}
 
 		runDetect := func() {
-			if detecting.Peek() {
+			if detecting.Peek() || saving.Peek() || w.form.Peek() != draft || protocolIDFor(protocolLabel.Peek()) != store.ProtocolATrust {
 				return
 			}
+			gatewayEdited = false
 			gw := strings.TrimSpace(gateway.Peek())
 			if gw == "" {
-				detectErr.Set("请先输入网关地址再执行检测")
-				detectFeedback.Set("")
+				auth.problem.Set("请先输入网关地址再执行检测")
 				return
 			}
-			detectErr.Set("")
-			detectFeedback.Set("")
-			detectedOpts.Set(nil)
+			auth.problem.Set("")
 			detecting.Set(true)
-
-			if detectCancel != nil {
-				detectCancel()
-			}
-			var detectCtx context.Context
-			detectCtx, detectCancel = context.WithTimeout(w.ctx, 20*time.Second)
+			stopDetection()
+			id := detectID
+			selection := auth.selection()
+			detectCtx, cancel := context.WithTimeout(w.ctx, 20*time.Second)
+			detectCancel = cancel
 			spaCode := strings.TrimSpace(spa.Peek())
-			if spaCode == "" && hasSavedSPA && !clearSPA.Peek() {
-				spaCode = w.service.SavedSPA(profile.ID)
-			}
-
+			useSaved := spaCode == "" && savedSPAApplies() && !clearSPA.Peek()
 			go func() {
-				opts, err := w.service.DetectGatewayWithSPA(detectCtx, gw, spaCode)
+				defer cancel()
+				if useSaved {
+					spaCode = w.service.SavedSPA(profile.ID)
+				}
+				config, err := w.service.DetectGatewayWithSPA(detectCtx, gw, spaCode)
 				c.Post(func() {
-					if !modalAlive || w.ctx.Err() != nil {
+					if !modalAlive || id != detectID || w.ctx.Err() != nil || w.form.Peek() != draft {
 						return
 					}
+					detectCancel = nil
 					detecting.Set(false)
+					// A slow probe must not overwrite edits made while it ran.
+					if auth.selection() != selection {
+						return
+					}
 					if err != nil {
-						detectErr.Set(err.Error())
-						kit.ToastError(c, err.Error())
+						auth.offline(err)
 						return
 					}
-					detectedOpts.Set(slices.Clone(opts))
-					if len(opts) == 0 {
-						detectErr.Set("网关未返回可用的认证方式")
-						return
-					}
-					supportedCount := 0
-					unsupportedCount := 0
-					var firstSupported *vpn.AuthOption
-					for i := range opts {
-						if opts[i].Supported {
-							supportedCount++
-							if firstSupported == nil {
-								firstSupported = &opts[i]
-							}
-						} else {
-							unsupportedCount++
-						}
-					}
-					if firstSupported != nil {
-						methodLabel.Set(methodLabelFor(firstSupported.AuthType))
-						domain.Set(firstSupported.LoginDomain)
-						if unsupportedCount > 0 {
-							detectFeedback.Set(fmt.Sprintf("已检测到 %d 项受支持方式（另有 %d 项暂不支持）", supportedCount, unsupportedCount))
-						} else {
-							detectFeedback.Set(fmt.Sprintf("已检测到 %d 项受支持方式，已自动填入推荐配置", supportedCount))
-						}
-						kit.ToastSuccess(c, "网关认证方式检测完成")
-					} else {
-						detectErr.Set(fmt.Sprintf("网关返回了 %d 项认证方式，但当前均不受支持", len(opts)))
-						kit.ToastWarning(c, "网关未提供受支持的认证方式")
-					}
+					auth.apply(config)
 				})
 			}()
 		}
 
 		submitSave := func() {
-			if saving.Peek() {
+			if saving.Peek() || auth.unavailable() {
 				return
 			}
 			errMsg.Set("")
@@ -182,9 +171,9 @@ func (w *workspace) renderProfileModal() {
 				Name:         name.Peek(),
 				Protocol:     proto,
 				Gateway:      gateway.Peek(),
-				Method:       methodIDFor(methodLabel.Peek()),
+				Method:       methodIDFor(auth.methodLabel.Peek()),
 				Username:     username.Peek(),
-				Domain:       domain.Peek(),
+				Domain:       strings.TrimSpace(auth.domain.Peek()),
 				Phone:        phone.Peek(),
 				HIDMAC:       hidMAC.Peek(),
 				HIDHostname:  hidHostname.Peek(),
@@ -207,9 +196,12 @@ func (w *workspace) renderProfileModal() {
 			if next.Method == "auth/psw" && pw != "" {
 				next.Remember = true
 			}
+			stopDetection()
+			detecting.Set(false)
 			saving.Set(true)
+			spaCode, removeSPA := spa.Peek(), clearSPA.Peek()
 			go func() {
-				err := w.service.SaveProfileWithCredentials(next, pw, spa.Peek(), clearSPA.Peek())
+				err := w.service.SaveProfileWithCredentials(next, pw, spaCode, removeSPA)
 				c.Post(func() {
 					if !modalAlive || w.ctx.Err() != nil {
 						return
@@ -273,21 +265,47 @@ func (w *workspace) renderProfileModal() {
 								kit.WithAriaLabel("协议类型"),
 								kit.WithSelectWidth(148),
 								kit.WithFullWidth(),
-							)
+							).OnChange(resetDetection)
 						})
 					})
 
-					// Gateway + inline Detect button (Detect is aTrust-only)
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(8)).Children(func() {
+					// Detect once the user leaves the gateway row, or explicitly on Enter/click.
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.End), style.Gap(8)).OnFocusLeave(func() {
+						if gatewayEdited && strings.TrimSpace(gateway.Peek()) != "" {
+							runDetect()
+						}
+					}).Children(func() {
 						ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							var input ui.Element
 							kit.TextField(gateway,
 								kit.WithLabel("网关地址"),
 								kit.WithPlaceholder("vpn.example.com"),
 								kit.WithKey("field-profile-gateway"),
+								kit.WithInputRef(&input),
+								kit.WithOnSubmit(runDetect),
 								kit.WithFullWidth(),
 							)
+							input.OnChange(func() {
+								gatewayEdited = true
+								clearSPA.Set(false)
+								resetDetection()
+							})
 						})
 						ui.Show(func() bool { return !isEasyConnect() }, func() {
+							ui.Box().Style(style.Width(148), style.NoShrink(true)).Children(func() {
+								var input ui.Element
+								kit.TextField(spa,
+									kit.WithLabel("安全码（SPA）"),
+									kit.WithPlaceholder(spaPlaceholder),
+									kit.WithKey("field-profile-spa"),
+									kit.WithPassword(true),
+									kit.WithDisabled(clearSPA),
+									kit.WithInputRef(&input),
+									kit.WithOnSubmit(runDetect),
+									kit.WithFullWidth(),
+								)
+								input.OnChange(spaEdited)
+							})
 							kit.Button(func() string {
 								if detecting.Get() {
 									return "检测中"
@@ -422,77 +440,10 @@ func (w *workspace) renderProfileModal() {
 
 					ui.Show(func() bool { return !isEasyConnect() }, func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
-							// Detected options quick-fill pills
-							ui.Show(func() bool { return detectFeedback.Get() != "" }, func() {
-								ui.Text(detectFeedback).Style(
-									kit.TextCaption,
-									style.TextColor(kit.Tokens.Success),
-									style.NoShrink(true),
-									kit.CollapseTransition,
-									style.Enter(style.Collapse(true), style.Opacity(0)),
-									style.Exit(style.Collapse(true), style.Opacity(0)),
-								)
-							})
-							ui.Show(func() bool { return detectErr.Get() != "" }, func() {
-								ui.Text(detectErr).Style(
-									kit.TextCaption,
-									style.TextColor(kit.Tokens.Danger),
-									style.NoShrink(true),
-									kit.CollapseTransition,
-									style.Enter(style.Collapse(true), style.Opacity(0)),
-									style.Exit(style.Collapse(true), style.Opacity(0)),
-								)
-							})
-							ui.Show(func() bool { return len(detectedOpts.Get()) > 0 }, func() {
-								ui.Row().Style(
-									style.Width(style.Fill),
-									style.Wrap(true),
-									style.Gap(6),
-									style.NoShrink(true),
-									kit.CollapseTransition,
-									style.Enter(style.Collapse(true), style.Opacity(0)),
-									style.Exit(style.Collapse(true), style.Opacity(0)),
-								).Children(func() {
-									ui.For(detectedOpts.Get, func(opt vpn.AuthOption) string {
-										return opt.AuthType + "|" + opt.LoginDomain + "|" + opt.AuthName
-									}, func(opt vpn.AuthOption) {
-										pillLabel := formatDetectedOption(opt)
-										if opt.Supported {
-											kit.Button(pillLabel,
-												kit.WithSize(kit.SizeSM),
-												kit.WithVariant(kit.ButtonSoftAccent),
-												kit.WithOnClick(func() {
-													methodLabel.Set(methodLabelFor(opt.AuthType))
-													domain.Set(opt.LoginDomain)
-												}),
-											)
-										} else {
-											kit.Button("不支持："+pillLabel,
-												kit.WithSize(kit.SizeSM),
-												kit.WithVariant(kit.ButtonSecondary),
-												kit.WithDisabled(true),
-											)
-										}
-									})
-								})
-							})
-
-							// Auth Method select
-							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-								ui.Text("认证方式").Style(
-									style.FontSize(12.5),
-									style.FontWeight(style.Medium),
-									style.TextColor(kit.Tokens.TextSecondary),
-								)
-								kit.Select(methodLabel, loginMethodLabels,
-									kit.WithKey("field-profile-method"),
-									kit.WithAriaLabel("认证方式"),
-									kit.WithFullWidth(),
-								)
-							})
+							auth.render()
 
 							// Method-specific credentials
-							ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[0] }, func() {
+							ui.Show(func() bool { return auth.methodLabel.Get() == loginMethodLabels[0] }, func() {
 								ui.Row().Style(
 									style.Width(style.Fill),
 									style.Gap(10),
@@ -521,7 +472,7 @@ func (w *workspace) renderProfileModal() {
 								})
 							})
 
-							ui.Show(func() bool { return methodLabel.Get() == loginMethodLabels[1] }, func() {
+							ui.Show(func() bool { return auth.methodLabel.Get() == loginMethodLabels[1] }, func() {
 								kit.TextField(phone,
 									kit.WithLabel("手机号"),
 									kit.WithPlaceholder("输入接收短信的手机号"),
@@ -534,25 +485,6 @@ func (w *workspace) renderProfileModal() {
 									style.Exit(style.Collapse(true), style.Opacity(0)),
 								)
 							})
-
-							ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.NoShrink(true)).Children(func() {
-								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-									kit.TextField(domain,
-										kit.WithLabel("认证域"),
-										kit.WithPlaceholder("认证域（可选）"),
-										kit.WithKey("field-profile-domain"),
-										kit.WithFullWidth(),
-									)
-								})
-								ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-									kit.TextField(spa,
-										kit.WithLabel("安全码（SPA）"),
-										kit.WithPlaceholder(spaPlaceholder),
-										kit.WithKey("field-profile-spa"),
-										kit.WithFullWidth(),
-									)
-								})
-							})
 						})
 					})
 
@@ -560,8 +492,13 @@ func (w *workspace) renderProfileModal() {
 						kit.Checkbox(autoLogin, "应用启动时自动登录", "field-profile-autologin")
 						kit.Checkbox(remember, "记住登录信息", "field-profile-remember")
 						kit.Checkbox(socksEnabled, "启用独立 SOCKS5 端口", "field-profile-socks-enabled")
-						ui.Show(func() bool { return hasSavedSPA }, func() {
-							kit.Checkbox(clearSPA, "清除已保存的安全码", "field-profile-spa-clear")
+						ui.Show(func() bool { return !isEasyConnect() && savedSPAApplies() }, func() {
+							kit.Checkbox(clearSPA, "清除已保存的安全码", "field-profile-spa-clear").OnChange(func() {
+								if clearSPA.Peek() {
+									spa.Set("")
+								}
+								spaEdited()
+							})
 						})
 					})
 
@@ -665,26 +602,13 @@ func (w *workspace) renderProfileModal() {
 						kit.WithSize(kit.SizeMD),
 						kit.WithLoading(saving),
 						kit.WithKey("btn-save-profile"),
-						kit.WithDisabled(saving),
+						kit.WithDisabled(func() bool { return saving.Get() || auth.unavailable() }),
 						kit.WithOnClick(submitSave),
 					)
 				})
 			})
 		})
 	}, kit.WithModalTitle("接入点设置"), kit.WithModalStyle(style.Padding(20, 4, 20, 20), style.Gap(12)))
-}
-
-func formatDetectedOption(opt vpn.AuthOption) string {
-	base := opt.AuthType
-	if opt.Supported {
-		base = methodLabelFor(opt.AuthType)
-	} else if opt.AuthName != "" {
-		base = opt.AuthName + " (" + opt.AuthType + ")"
-	}
-	if opt.LoginDomain != "" {
-		return base + " · " + opt.LoginDomain
-	}
-	return base
 }
 
 func (w *workspace) renderDeleteProfileModal() {

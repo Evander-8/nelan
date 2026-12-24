@@ -23,6 +23,7 @@ func TestProfileModalDedicatedSOCKSDefaultsOffAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
+	service.SetDetector(testPasswordGateway)
 	if err := service.UpdateSettings(store.Settings{
 		ListenAddress:              "127.0.0.1",
 		SOCKSPort:                  reserveFreeLoopbackPort(t),

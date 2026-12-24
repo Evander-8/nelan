@@ -30,9 +30,6 @@ import (
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
-	"github.com/mythologyli/zju-connect/underlay"
-
-	"nelan/internal/tun"
 )
 
 const (
@@ -306,12 +303,35 @@ func atrustHMAC(key, msg []byte) string {
 	return strings.ToUpper(hex.EncodeToString(mac.Sum(nil)))
 }
 
-func (s *atrustPwdSession) authConfig(ctx context.Context) ([]auth.AuthInfo, error) {
-	_, infos, err := s.authConfigWith(ctx, false, true)
-	return infos, err
+type atrustAuthConfig struct {
+	FirstAuth          json.RawMessage `json:"firstAuth"`
+	DefaultDomain      string          `json:"defaultDomain"`
+	AuthServerInfoList []auth.AuthInfo `json:"authServerInfoList"`
+	IsLogin            int             `json:"isLogin"`
+	CSRF               string          `json:"csrfToken"`
+	Ticket             string          `json:"ticket"`
+	Security           struct {
+		CSRF string `json:"csrfToken"`
+	} `json:"security"`
+	PubKey         string `json:"pubKey"`
+	PubKeyExp      string `json:"pubKeyExp"`
+	AntiReplayRand string `json:"antiReplayRand"`
+	AntiMITM       struct {
+		Enable             int    `json:"enable"`
+		DevicePubKeyMod    string `json:"devicePubKeyMod"`
+		DevicePubKeyExp    string `json:"devicePubKeyExp"`
+		RSACert            string `json:"rsaCert"`
+		SM2EncCert         string `json:"sm2encCert"`
+		Challenge          string `json:"challenge"`
+		EncryptedChallenge string `json:"encryptedChallenge"`
+		Ticket             string `json:"ticket"`
+		AntiMITMRequest    bool   `json:"antiMITMRequest"`
+		MITMSignature      string `json:"mitmSig"`
+	} `json:"antiMITMAttackData"`
 }
 
-func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket bool) (int, []auth.AuthInfo, error) {
+// fetchAuthConfig reads the public configuration without starting any login steps.
+func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
 	params := auth.WithSharedParams(nil)
 	if mod {
 		params.Set("mod", "1")
@@ -322,64 +342,53 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket b
 	u := s.baseURL + "/passport/v1/public/authConfig?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	s.setHeaders(req, "")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	body, err := s.readBody(resp, "authConfig")
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			AuthServerInfoList []auth.AuthInfo `json:"authServerInfoList"`
-			IsLogin            int             `json:"isLogin"`
-			CSRF               string          `json:"csrfToken"`
-			Ticket             string          `json:"ticket"`
-			Security           struct {
-				CSRF string `json:"csrfToken"`
-			} `json:"security"`
-			PubKey         string `json:"pubKey"`
-			PubKeyExp      string `json:"pubKeyExp"`
-			AntiReplayRand string `json:"antiReplayRand"`
-			AntiMITM       struct {
-				Enable             int    `json:"enable"`
-				DevicePubKeyMod    string `json:"devicePubKeyMod"`
-				DevicePubKeyExp    string `json:"devicePubKeyExp"`
-				RSACert            string `json:"rsaCert"`
-				SM2EncCert         string `json:"sm2encCert"`
-				Challenge          string `json:"challenge"`
-				EncryptedChallenge string `json:"encryptedChallenge"`
-				Ticket             string `json:"ticket"`
-				AntiMITMRequest    bool   `json:"antiMITMRequest"`
-				MITMSignature      string `json:"mitmSig"`
-			} `json:"antiMITMAttackData"`
-		} `json:"data"`
+		Code    int              `json:"code"`
+		Message string           `json:"message"`
+		Data    atrustAuthConfig `json:"data"`
 	}
 	if err := json.Unmarshal(body, &re); err != nil {
-		return 0, nil, fmt.Errorf("解析 authConfig 响应失败：%w", err)
+		return nil, fmt.Errorf("解析 authConfig 响应失败：%w", err)
 	}
 	if re.Code != 0 {
-		return 0, nil, fmt.Errorf("authConfig failed with code %d: %s", re.Code, re.Message)
+		return nil, fmt.Errorf("authConfig failed with code %d: %s", re.Code, re.Message)
 	}
-	s.csrfToken = re.Data.CSRF
+	return &re.Data, nil
+}
+
+func (s *atrustPwdSession) authConfig(ctx context.Context) (*atrustAuthConfig, error) {
+	return s.authConfigWith(ctx, false, true)
+}
+
+func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket bool) (*atrustAuthConfig, error) {
+	config, err := s.fetchAuthConfig(ctx, mod, needTicket)
+	if err != nil {
+		return nil, err
+	}
+	s.csrfToken = config.CSRF
 	if s.csrfToken == "" {
-		s.csrfToken = re.Data.Security.CSRF
+		s.csrfToken = config.Security.CSRF
 	}
-	s.pubKey = re.Data.PubKey
-	s.pubKeyExp = re.Data.PubKeyExp
-	if re.Data.AntiReplayRand != "" {
-		s.antiReplayRand = re.Data.AntiReplayRand
+	s.pubKey = config.PubKey
+	s.pubKeyExp = config.PubKeyExp
+	if config.AntiReplayRand != "" {
+		s.antiReplayRand = config.AntiReplayRand
 	}
-	if re.Data.Ticket != "" {
-		s.ticket = re.Data.Ticket
+	if config.Ticket != "" {
+		s.ticket = config.Ticket
 	}
-	anti := re.Data.AntiMITM
+	anti := config.AntiMITM
 	first := sha256.Sum256([]byte(anti.DevicePubKeyMod + anti.DevicePubKeyExp + atrustSignatureSalt))
 	second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + anti.Challenge))
 	s.signKey = make([]byte, sha256.Size)
@@ -389,7 +398,7 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, mod, needTicket b
 	if anti.Enable == 1 && !anti.AntiMITMRequest && len(s.signKey) > 0 && anti.Ticket != "" {
 		_ = s.performAntiMITMRequest(ctx, anti.Ticket)
 	}
-	return re.Data.IsLogin, re.Data.AuthServerInfoList, nil
+	return config, nil
 }
 
 func (s *atrustPwdSession) fetchCheckCode(ctx context.Context) ([]byte, error) {
@@ -678,14 +687,16 @@ func (s *atrustPwdSession) submitSecurityModifyPwd(ctx context.Context, oldPassw
 	return nil
 }
 
-func atrustResolveLoginDomain(list []auth.AuthInfo, configured string) string {
-	if strings.TrimSpace(configured) != "" {
-		return strings.TrimSpace(configured)
+func (config *atrustAuthConfig) passwordDomain(configured string) string {
+	if domain := strings.TrimSpace(configured); domain != "" {
+		return domain
 	}
-	for _, info := range list {
-		if info.AuthType == "auth/psw" && strings.TrimSpace(info.LoginDomain) != "" {
-			return strings.TrimSpace(info.LoginDomain)
-		}
+	if opt, ok := config.gatewayAuth().Choose("auth/psw", ""); ok {
+		return opt.LoginDomain
+	}
+	// Some password-change endpoints omit the authentication source list.
+	if domain := strings.TrimSpace(config.DefaultDomain); domain != "" {
+		return domain
 	}
 	return "local"
 }
@@ -707,11 +718,11 @@ func completeATrustForcedPasswordChange(
 	}
 	defer sess.httpClient.CloseIdleConnections()
 
-	infos, err := sess.authConfig(ctx)
+	config, err := sess.authConfig(ctx)
 	if err != nil {
 		return false, "", false, localizeATrustError(err)
 	}
-	domain := atrustResolveLoginDomain(infos, settings.Domain)
+	domain := config.passwordDomain(settings.Domain)
 	pwdData, err := sess.loginPassword(ctx, settings.Username, settings.Password, domain)
 	if err != nil {
 		return false, "", false, localizeATrustError(err)
@@ -837,15 +848,11 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 		if err := ValidateSPACode(spaSeed); err != nil {
 			return err
 		}
-		autoDetect := tun.Supported() && !isLoopbackHost(gateway.Hostname())
-		transport, transportErr := underlay.New(underlay.Options{AutoDetect: autoDetect})
+		transport, transportErr := newGatewayTransport(gateway.Hostname())
 		if transportErr != nil {
-			return errors.New("无法初始化网关网络连接")
+			return transportErr
 		}
 		defer transport.Close()
-		if tun.Supported() {
-			transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
-		}
 		spa, spaErr := newSPADialer(spaSeed, deviceID, transport.DialContext)
 		if spaErr != nil {
 			return spaErr
@@ -862,11 +869,11 @@ func changePasswordATrust(ctx context.Context, settings Settings, req PasswordCh
 	}
 	defer sess.httpClient.CloseIdleConnections()
 
-	infos, err := sess.authConfig(changeCtx)
+	config, err := sess.authConfig(changeCtx)
 	if err != nil {
 		return localizeATrustError(err)
 	}
-	domain := atrustResolveLoginDomain(infos, settings.Domain)
+	domain := config.passwordDomain(settings.Domain)
 	pwdData, err := sess.loginPassword(changeCtx, settings.Username, req.OldPassword, domain)
 	if err != nil {
 		return localizeATrustError(err)

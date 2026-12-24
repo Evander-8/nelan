@@ -1,0 +1,248 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"nelan/internal/app"
+	"nelan/internal/store"
+	"nelan/internal/vpn"
+)
+
+func openAuthForm(t *testing.T, detect app.GatewayDetector) (*app.Service, *ui.Tester) {
+	t.Helper()
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetDetector(detect)
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	t.Cleanup(func() {
+		assertCleanUI(t, tt)
+		tt.Close()
+		svc.Close()
+	})
+	clickAuthControl(t, tt, "添加接入点")
+	clickAuthControl(t, tt, "名称")
+	tt.Type("办公网")
+	clickAuthControl(t, tt, "网关地址")
+	tt.Type("vpn.example.test")
+	return svc, tt
+}
+
+func clickAuthControl(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(250 * time.Millisecond)
+}
+
+func waitForAuthText(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !tt.HasText(label) {
+		tt.Advance(20 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for %q, got %v", label, tt.Texts())
+		}
+	}
+	tt.Advance(250 * time.Millisecond)
+}
+
+func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
+	svc, tt := openAuthForm(t, func(_ context.Context, _ string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "local", Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", LoginDomain: "corp", AuthName: "企业账号", Supported: true},
+			{AuthType: "auth/psw", LoginDomain: "local", AuthName: "本地密码认证", Supported: true},
+			{AuthType: "auth/psw", LoginDomain: "branch", AuthName: "企业账号", Supported: true},
+			{AuthType: "auth/cas", LoginDomain: "sso", AuthName: "统一身份认证", Supported: true},
+			{AuthType: "auth/qrcode", LoginDomain: "qr", AuthName: "扫码登录"},
+		}}, nil
+	})
+	if !tt.HasText(automaticDomain) {
+		t.Fatalf("missing automatic domain: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "账号")
+	waitForAuthText(t, tt, "本地密码认证")
+	clickAuthControl(t, tt, "认证方式")
+	if !tt.HasText("浏览器登录（CAS）") || tt.HasText("短信验证码") || tt.HasText("扫码登录") || tt.HasText("浏览器登录（OAuth2）") {
+		t.Fatalf("unexpected primary methods: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "浏览器登录（CAS）")
+	if !tt.HasText("统一身份认证") || tt.HasText("密码") {
+		t.Fatalf("CAS source did not replace password controls: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "认证域")
+	if tt.HasText("本地密码认证") || tt.HasText("企业账号") || !tt.HasText("sso") {
+		t.Fatalf("CAS domain list includes unrelated sources: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "统一身份认证")
+	clickAuthControl(t, tt, "认证方式")
+	clickAuthControl(t, tt, "账号密码")
+	if !tt.HasText("本地密码认证") || !tt.HasText("local") {
+		t.Fatalf("password method did not restore its default: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "认证域")
+	if tt.HasText("统一身份认证") || !tt.HasText("corp") || !tt.HasText("branch") {
+		t.Fatalf("unexpected password sources: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "企业账号 · branch")
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "办公网")
+	profiles := svc.State().Profiles
+	if len(profiles) != 1 || profiles[0].Domain != "branch" || profiles[0].Method != "auth/psw" {
+		t.Fatalf("wrong source saved: %+v", profiles)
+	}
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "检测")
+	waitForAuthText(t, tt, "企业账号")
+	if !tt.HasText("branch") || tt.HasText("local") {
+		t.Fatalf("saved source replaced on re-detection: %v", tt.Texts())
+	}
+}
+
+func TestProfileAuthSavedSPAIsScopedToOriginalGateway(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), testSecrets{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	const code = "fc14116030915409"
+	p := store.Profile{ID: "spa", Name: "办公网", Gateway: "vpn.example.test", Method: "auth/psw"}
+	if err := svc.SaveProfileWithCredentials(p, "", code, false); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetDetector(func(_ context.Context, _ string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{DefaultDomain: "corp", Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", LoginDomain: "local", AuthName: "本地密码认证", Supported: true},
+			{AuthType: "auth/psw", LoginDomain: "corp", AuthName: "企业账号", Supported: true},
+		}}, nil
+	})
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{}), 1080, 700)
+	defer tt.Close()
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "检测")
+	waitForAuthText(t, tt, "企业账号")
+	if logs := svc.Logs().FormatAll(); !strings.Contains(logs, "已启用 SPA 安全码") || strings.Contains(logs, code) {
+		t.Fatal("original gateway should use its saved security code without logging it")
+	}
+	svc.Logs().Clear()
+	clickAuthControl(t, tt, "网关地址")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("other.example.test")
+	clickAuthControl(t, tt, "账号")
+	waitForAuthText(t, tt, "企业账号")
+	if logs := svc.Logs().FormatAll(); !strings.Contains(logs, "other.example.test") || strings.Contains(logs, "已启用 SPA 安全码") {
+		t.Fatal("automatic detection should not carry a saved security code to a new host")
+	}
+	if !tt.HasText("安全码（SPA）") || tt.HasText("清除已保存的安全码") {
+		t.Fatalf("unexpected security code fields after changing gateways: %v", tt.Texts())
+	}
+	assertCleanUI(t, tt)
+}
+
+func TestProfileAuthOfflineManualAndAutomaticDomain(t *testing.T) {
+	svc, tt := openAuthForm(t, func(context.Context, string) (vpn.GatewayAuth, error) {
+		return vpn.GatewayAuth{}, errors.New("测试网关离线")
+	})
+	tt.Key(0, ui.KeyEnter)
+	waitForAuthText(t, tt, "测试网关离线")
+	clickAuthControl(t, tt, "认证域")
+	clickAuthControl(t, tt, manualDomain)
+	clickAuthControl(t, tt, "手动认证域")
+	tt.Type("staff")
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "办公网")
+	if got := svc.State().Profiles[0].Domain; got != "staff" {
+		t.Fatalf("manual domain = %q", got)
+	}
+	clickAuthControl(t, tt, "编辑 办公网")
+	clickAuthControl(t, tt, "认证域")
+	clickAuthControl(t, tt, automaticDomain)
+	clickAuthControl(t, tt, "保存接入点")
+	waitForAuthText(t, tt, "编辑 办公网")
+	if got := svc.State().Profiles[0].Domain; got != "" {
+		t.Fatalf("automatic selection retained stale domain %q", got)
+	}
+}
+
+func TestProfileAuthSlowDetectionKeepsNewUserSelection(t *testing.T) {
+	release := make(chan struct{}, 1)
+	defer close(release)
+	_, tt := openAuthForm(t, func(context.Context, string) (vpn.GatewayAuth, error) {
+		<-release
+		return vpn.GatewayAuth{Options: []vpn.AuthOption{
+			{AuthType: "auth/psw", LoginDomain: "local", AuthName: "本地密码认证", Supported: true},
+		}}, nil
+	})
+	clickAuthControl(t, tt, "检测")
+	clickAuthControl(t, tt, "认证域")
+	clickAuthControl(t, tt, manualDomain)
+	clickAuthControl(t, tt, "手动认证域")
+	tt.Type("staff")
+	release <- struct{}{}
+	waitForAuthText(t, tt, "检测")
+	if !tt.HasText("手动认证域") || tt.HasText("本地密码认证") {
+		t.Fatalf("late result replaced a manual edit: %v", tt.Texts())
+	}
+}
+
+func TestProfileAuthDiscardsLateResultsAndBlocksUnsupportedLogin(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{}, 1)
+	returned := make(chan struct{})
+	svc, tt := openAuthForm(t, func(ctx context.Context, gateway string) (vpn.GatewayAuth, error) {
+		if gateway != "vpn.example.test" {
+			return vpn.GatewayAuth{Options: []vpn.AuthOption{{AuthType: "auth/qrcode"}}}, nil
+		}
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		defer close(returned)
+		return vpn.GatewayAuth{Options: []vpn.AuthOption{{AuthType: "auth/psw", AuthName: "过期结果", Supported: true}}}, nil
+	})
+	defer close(release)
+	clickAuthControl(t, tt, "检测")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("discovery did not start")
+	}
+	clickAuthControl(t, tt, "网关地址")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("new.example.test")
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("editing the gateway did not cancel discovery")
+	}
+	clickAuthControl(t, tt, "检测")
+	waitForAuthText(t, tt, "网关未提供当前版本支持的主认证方式")
+	release <- struct{}{}
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("old gateway did not return")
+	}
+	tt.Advance(250 * time.Millisecond)
+	if tt.HasText("账号密码") || tt.HasText("过期结果") || !tt.HasText("暂无可用方式") {
+		t.Fatalf("unsupported gateway showed static methods: %v", tt.Texts())
+	}
+	if save, ok := tt.AccessByRole(ui.RoleButton, "保存接入点"); !ok || !save.Disabled {
+		t.Fatalf("saving an unusable profile must be disabled: %+v", save)
+	}
+	clickAuthControl(t, tt, "aTrust")
+	clickAuthControl(t, tt, "EasyConnect")
+	if tt.HasText("认证域") || tt.HasText("检测") || len(svc.State().Profiles) > 0 {
+		t.Fatalf("stale aTrust controls after switching protocols: %v", tt.Texts())
+	}
+}

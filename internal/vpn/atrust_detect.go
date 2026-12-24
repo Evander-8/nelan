@@ -2,23 +2,52 @@ package vpn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/mythologyli/zju-connect/client/atrust/auth"
-	"github.com/mythologyli/zju-connect/underlay"
-
-	"nelan/internal/tun"
 )
+
+// GatewayAuth contains the gateway's primary authentication sources.
+type GatewayAuth struct {
+	DefaultDomain string
+	Options       []AuthOption
+}
 
 type AuthOption struct {
 	AuthType    string // e.g. "auth/psw", "auth/smsCheckCode", "auth/cas", "auth/httpsOauth2"
 	AuthName    string // gateway display name
 	LoginDomain string // auth domain
 	Supported   bool   // whether nelan supports this AuthType
+	loginURL    string // browser login endpoint for this specific source
+}
+
+// Choose keeps an explicit source exact. An empty domain requests the
+// gateway default, then the first non-empty domain for the selected method.
+// An empty method allows discovery to recommend any supported primary method.
+func (g GatewayAuth) Choose(method, domain string) (AuthOption, bool) {
+	method, domain = strings.TrimSpace(method), strings.TrimSpace(domain)
+	var fallback AuthOption
+	for _, opt := range g.Options {
+		if !opt.Supported || method != "" && opt.AuthType != method {
+			continue
+		}
+		if domain != "" {
+			if opt.LoginDomain == domain {
+				return opt, true
+			}
+			continue
+		}
+		if g.DefaultDomain != "" && opt.LoginDomain == g.DefaultDomain {
+			return opt, true
+		}
+		if fallback.AuthType == "" || fallback.LoginDomain == "" && opt.LoginDomain != "" {
+			fallback = opt
+		}
+	}
+	return fallback, fallback.AuthType != ""
 }
 
 func isSupportedMethod(method string) bool {
@@ -48,46 +77,34 @@ func normalizeGatewayURL(raw string) (*url.URL, error) {
 	return gateway, nil
 }
 
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // DetectGateway queries the gateway's advertised authentication options.
-func DetectGateway(ctx context.Context, gateway string) ([]AuthOption, error) {
+func DetectGateway(ctx context.Context, gateway string) (GatewayAuth, error) {
 	return DetectGatewayWithSPA(ctx, gateway, "")
 }
 
 // DetectGatewayWithSPA queries the gateway's advertised authentication options,
 // using an optional SPA security code when service hiding is enabled.
-func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) ([]AuthOption, error) {
+func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) (GatewayAuth, error) {
 	u, err := normalizeGatewayURL(gateway)
 	if err != nil {
-		return nil, err
+		return GatewayAuth{}, err
 	}
 	spaCode = normalizeSPACode(spaCode)
 	if spaCode != "" {
 		if err := ValidateSPACode(spaCode); err != nil {
-			return nil, err
+			return GatewayAuth{}, err
 		}
 	}
-	autoDetect := tun.Supported() && !isLoopbackHost(u.Hostname())
-	transport, err := underlay.New(underlay.Options{AutoDetect: autoDetect})
+	transport, err := newGatewayTransport(u.Hostname())
 	if err != nil {
-		return nil, errors.New("无法初始化网关网络连接")
+		return GatewayAuth{}, err
 	}
 	defer transport.Close()
-	if autoDetect {
-		transport.ExcludeIP(tun.InterfaceAddress().AsSlice())
-	}
 	dial := transport.DialContext
 	if spaCode != "" {
 		spa, spaErr := newSPADialer(spaCode, spaRandomDeviceID(), transport.DialContext)
 		if spaErr != nil {
-			return nil, spaErr
+			return GatewayAuth{}, spaErr
 		}
 		port := u.Port()
 		if port == "" {
@@ -98,23 +115,39 @@ func DetectGatewayWithSPA(ctx context.Context, gateway, spaCode string) ([]AuthO
 	}
 	detectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	sess := auth.NewSessionContext(detectCtx, u.Host, nil, dial)
-	list, err := sess.GetAuthInfoList()
+	sess := newATrustPwdSession(u.Host, dial, nil)
+	defer sess.httpClient.CloseIdleConnections()
+	config, err := sess.fetchAuthConfig(detectCtx, false, false)
 	if err != nil {
 		if detectCtx.Err() != nil {
-			return nil, localizeContextError(detectCtx.Err(), "探测网关认证方式超时，请检查网关地址和网络连接", "已取消探测网关认证方式")
+			return GatewayAuth{}, localizeContextError(detectCtx.Err(), "探测网关认证方式超时，请检查网关地址和网络连接", "已取消探测网关认证方式")
 		}
-		return nil, errors.New("无法获取网关认证方式，请检查网关地址和网络连接")
+		return GatewayAuth{}, errors.New("无法获取网关认证方式，请检查网关地址和网络连接")
 	}
-	return buildAuthOptions(list), nil
+	return config.gatewayAuth(), nil
 }
 
-func buildAuthOptions(list []auth.AuthInfo) []AuthOption {
+func (config *atrustAuthConfig) gatewayAuth() GatewayAuth {
+	// Older gateways omit firstAuth. Keep accepting their source list, and
+	// tolerate a single method instead of an array.
+	var first []string
+	if len(config.FirstAuth) > 0 && json.Unmarshal(config.FirstAuth, &first) != nil {
+		var method string
+		_ = json.Unmarshal(config.FirstAuth, &method)
+		first = []string{method}
+	}
+	primary := make(map[string]bool, len(first))
+	for _, method := range first {
+		if method = strings.TrimSpace(method); method != "" {
+			primary[method] = true
+		}
+	}
+	list := config.AuthServerInfoList
 	options := make([]AuthOption, 0, len(list))
 	seen := make(map[[2]string]int, len(list))
 	for _, item := range list {
 		authType := strings.TrimSpace(item.AuthType)
-		if authType == "" {
+		if authType == "" || len(primary) > 0 && !primary[authType] {
 			continue
 		}
 		loginDomain := strings.TrimSpace(item.LoginDomain)
@@ -124,6 +157,9 @@ func buildAuthOptions(list []auth.AuthInfo) []AuthOption {
 			if options[idx].AuthName == "" && authName != "" {
 				options[idx].AuthName = authName
 			}
+			if options[idx].loginURL == "" {
+				options[idx].loginURL = item.LoginURL
+			}
 			continue
 		}
 		seen[key] = len(options)
@@ -132,7 +168,8 @@ func buildAuthOptions(list []auth.AuthInfo) []AuthOption {
 			AuthName:    authName,
 			LoginDomain: loginDomain,
 			Supported:   isSupportedMethod(authType),
+			loginURL:    item.LoginURL,
 		})
 	}
-	return options
+	return GatewayAuth{DefaultDomain: strings.TrimSpace(config.DefaultDomain), Options: options}
 }

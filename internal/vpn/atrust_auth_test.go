@@ -45,7 +45,7 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
-			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
+			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","firstAuth":["auth/psw"],"defaultDomain":"local","authServerInfoList":[{"authType":"auth/psw","loginDomain":"other"},{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
 		case "/passport/v1/auth/psw":
 			var body struct {
 				Username string `json:"username"`
@@ -53,6 +53,9 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode auth/psw: %v", err)
+			}
+			if body.Username != "alice@local" {
+				t.Errorf("forced password change used %q, want alice@local", body.Username)
 			}
 			if got := decryptATrustPwd(t, key, body.Password); got != "oldpass_rand-1" {
 				t.Errorf("unexpected auth/psw plaintext: %q", got)
@@ -172,8 +175,12 @@ func TestATrustManualSecurityModifyPwdFlow(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
-			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
+			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","defaultDomain":"corp","authServerInfoList":[{"authType":"auth/psw","loginDomain":"corp"},{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
 		case "/passport/v1/auth/psw":
+			var login struct{ Username string }
+			if err := json.NewDecoder(r.Body).Decode(&login); err != nil || login.Username != "alice@local" {
+				t.Errorf("manual password change used %q, want explicit alice@local, err = %v", login.Username, err)
+			}
 			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
 		case "/controller/v1/public/reportEnv":
 			fmt.Fprint(w, `{"code":0}`)
@@ -204,6 +211,7 @@ func TestATrustManualSecurityModifyPwdFlow(t *testing.T) {
 		context.Background(),
 		Settings{
 			Gateway:  srv.URL,
+			Domain:   "local",
 			Username: "alice",
 			OnPasswordChanged: func(next string) {
 				notified = next
