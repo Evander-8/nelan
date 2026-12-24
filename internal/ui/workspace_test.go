@@ -785,6 +785,12 @@ func TestOverrideScopeFollowsProfileIDAcrossDuplicateNamesAndRename(t *testing.T
 		}
 	}
 	checkSecond()
+	clickAuthControl(t, tt, "整个域名后缀")
+	if !tt.HasText("DOMAIN-SUFFIX,internal.test") || !tt.HasText("同域公网网站也会转入") || !tt.HasText("port: 1082") {
+		t.Fatalf("opt-in suffix export lost scope, warning or proxy port: %v", tt.Texts())
+	}
+	clickAuthControl(t, tt, "整个域名后缀")
+	checkSecond()
 	if err := svc.Disconnect("second", false); err != nil {
 		t.Fatal(err)
 	}

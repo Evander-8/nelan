@@ -27,6 +27,16 @@ func TestGenerateOverride_WholeZones(t *testing.T) {
 	}
 }
 
+func TestWholeZonesKeepsProtocolAndPortFilters(t *testing.T) {
+	profiles := []OverrideProfile{{Resources: []Resource{
+		{Domain: "udp.example.com", Protocol: "udp"},
+		{Domain: "invalid.example.org", Protocol: "tcp", FirstPort: 500, LastPort: 1},
+	}}}
+	if got := GenerateOverride(profiles, OverrideOptions{WholeZones: true}); got.TotalRules != 0 {
+		t.Fatalf("expanded an excluded resource: %s", got.Content)
+	}
+}
+
 func TestGenerateOverride_WholeZonesDoesNotExpandUnsafeDomains(t *testing.T) {
 	profiles := []OverrideProfile{{ID: "p1", Name: "办公网", Online: true, Resources: []Resource{
 		{AppID: "public", AppName: "PublicSuffix", Domain: "com.cn", Protocol: "tcp"},

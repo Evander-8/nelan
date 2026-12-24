@@ -183,48 +183,9 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 		appKey     string
 	}
 
-	// Expanding exact hosts to a whole zone must not let the first profile's
-	// dedicated SOCKS port steal another profile's exact resource. When a zone
-	// is published by profiles with different effective ports, keep the
-	// original per-resource rules for that zone instead of expanding it.
-	conflictZones := map[string]bool{}
-	if opts.WholeZones {
-		zonePorts := map[string]map[int]bool{}
-		for _, p := range profiles {
-			if opts.ProfileID != "" && p.ID != opts.ProfileID {
-				continue
-			}
-			if opts.OnlyOnline && !p.Online {
-				continue
-			}
-			port := opts.ListenPort
-			if p.SOCKSEnabled && p.SOCKSPort >= 1 && p.SOCKSPort <= 65535 && p.SOCKSPort != opts.ListenPort {
-				port = p.SOCKSPort
-			}
-			for _, r := range p.Resources {
-				if opts.OnlyEnabled && p.Disabled[r.AppID] {
-					continue
-				}
-				if len(extractResourceRules(r)) == 0 {
-					continue
-				}
-				zone := InternalZone(r.Domain)
-				if zone == "" {
-					continue
-				}
-				ports := zonePorts[zone]
-				if ports == nil {
-					ports = make(map[int]bool)
-					zonePorts[zone] = ports
-				}
-				ports[port] = true
-				if len(ports) > 1 {
-					conflictZones[zone] = true
-				}
-			}
-		}
-	}
-
+	// Zero marks a zone shared by multiple SOCKS listeners. Retain the
+	// original rules in that case so no profile steals another's hosts.
+	zonePort := make(map[string]int)
 	groupOrder := make([]groupKey, 0)
 	groupMap := make(map[groupKey]*overrideGroup)
 
@@ -242,13 +203,17 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 				continue
 			}
 			extracted := extractResourceRules(r)
-			if opts.WholeZones {
-				if zone := InternalZone(r.Domain); zone != "" && !conflictZones[zone] {
-					extracted = []overrideRule{{kind: ruleDomainSuffix, value: zone}}
-				}
-			}
 			if len(extracted) == 0 {
 				continue
+			}
+			if opts.WholeZones && r.Domain != "" {
+				if zone := InternalZone(r.Domain); zone != "" {
+					port := overridePort(p, opts)
+					if prev, known := zonePort[zone]; known && prev != port {
+						port = 0
+					}
+					zonePort[zone] = port
+				}
 			}
 
 			appLabel := firstNonEmpty(sanitizeSingleLine(r.AppName), sanitizeSingleLine(r.AppID), "未命名应用")
@@ -272,6 +237,15 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 
 	for _, gk := range groupOrder {
 		grp := groupMap[gk]
+		if opts.WholeZones {
+			for i, rule := range grp.rules {
+				if rule.kind == ruleDomain || rule.kind == ruleDomainSuffix {
+					if zone := InternalZone(rule.value); zonePort[zone] != 0 {
+						grp.rules[i] = overrideRule{kind: ruleDomainSuffix, value: zone}
+					}
+				}
+			}
+		}
 		sortAndDedupeGroupRules(grp)
 
 		filtered := grp.rules[:0]
@@ -294,6 +268,13 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 	return result
 }
 
+func overridePort(profile OverrideProfile, opts OverrideOptions) int {
+	if profile.SOCKSEnabled && profile.SOCKSPort >= 1 && profile.SOCKSPort <= 65535 {
+		return profile.SOCKSPort
+	}
+	return opts.ListenPort
+}
+
 // assignOverrideTargets picks a proxy target for every rule group. Profiles with
 // a valid dedicated SOCKS5 listener get their own proxy node; the rest share the
 // unified node. The unified node is omitted when every included rule group uses
@@ -310,7 +291,7 @@ func assignOverrideTargets(groups []overrideGroup, profiles []OverrideProfile, o
 		if g.profileIdx >= 0 && g.profileIdx < len(profiles) {
 			profile = profiles[g.profileIdx]
 		}
-		if profile.SOCKSEnabled && profile.SOCKSPort >= 1 && profile.SOCKSPort <= 65535 && profile.SOCKSPort != opts.ListenPort {
+		if overridePort(profile, opts) != opts.ListenPort {
 			proxy, ok := dedicated[g.profileIdx]
 			if !ok {
 				proxy = overrideProxy{

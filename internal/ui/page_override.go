@@ -153,6 +153,7 @@ func (w *workspace) renderOverridePage() {
 			profiles = append(profiles, routing.OverrideProfile{
 				ID:           p.ID,
 				Name:         p.Name,
+				Gateway:      p.Gateway,
 				Online:       p.Status == app.Online,
 				Resources:    p.Resources,
 				Disabled:     p.Disabled,
@@ -182,6 +183,7 @@ func (w *workspace) renderOverridePage() {
 			ProfileID:       w.overrideScopeID.Get(),
 			OnlyEnabled:     w.overrideOnlyEnabled.Get(),
 			OnlyOnline:      w.overrideOnlyOnline.Get(),
+			WholeZones:      w.overrideWholeZones.Get(),
 			NoResolve:       w.overrideNoResolve.Get(),
 			IncludeComments: w.overrideComments.Get(),
 		})
@@ -357,6 +359,7 @@ func (w *workspace) renderOverridePage() {
 						ui.Text("规则筛选").Style(overrideOptionGroupLabelStyle)
 						renderOverrideCheckbox(w.overrideOnlyEnabled, "仅已启用", "toggle-override-enabled")
 						renderOverrideCheckbox(w.overrideOnlyOnline, "仅在线", "toggle-override-online")
+						renderOverrideCheckbox(w.overrideWholeZones, "整个域名后缀", "toggle-override-whole-zones")
 					})
 
 					ui.Box().Style(
@@ -403,6 +406,9 @@ func (w *workspace) renderOverridePage() {
 					style.NoShrink(true),
 				).Children(func() {
 					ui.Text(func() string {
+						if w.overrideWholeZones.Get() {
+							return "同域公网网站也会转入 nelan，未匹配的请求将被拒绝"
+						}
 						return overrideFormatSubtitle(w.overrideFormat.Get())
 					}).Style(kit.TextCaption, style.SingleLine(true))
 					ui.Text(func() string {

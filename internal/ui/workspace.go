@@ -308,6 +308,7 @@ type workspace struct {
 	overrideComments    *ui.Signal[bool]
 	overrideOnlyEnabled *ui.Signal[bool]
 	overrideOnlyOnline  *ui.Signal[bool]
+	overrideWholeZones  *ui.Signal[bool]
 	overrideTestInput   *ui.Signal[string]
 	overrideTestResult  *ui.Signal[*app.RouteTestResult]
 	overrideSearchEl    ui.Element
@@ -415,6 +416,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			overrideComments:    ui.NewSignal(true),
 			overrideOnlyEnabled: ui.NewSignal(true),
 			overrideOnlyOnline:  ui.NewSignal(true),
+			overrideWholeZones:  ui.NewSignal(false),
 			overrideTestInput:   ui.NewSignal(""),
 			overrideTestResult:  ui.NewSignalFunc[*app.RouteTestResult](nil, nil),
 		}
