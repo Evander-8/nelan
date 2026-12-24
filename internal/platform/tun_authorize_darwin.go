@@ -38,11 +38,11 @@ const authorizeUTUNScript = `on run argv
 	end try
 end run`
 
-// The application may be user-writable. Stage a private copy and compare it
-// to the digest from before the authorization prompt, as in RipperTs/nelan
-// 9085dcd. The launcher waits for exec before this copy can be unlinked.
+// Adapted from RipperTs/nelan 9085dcd. Compare the private copy to the
+// image captured at app startup. The launcher waits for exec before unlink.
 const stageUTUN = `set -eu
 umask 077
+[ -f "$1" ] && [ ! -L "$1" ] || exit 1
 dir=$(/usr/bin/mktemp -d /var/root/nelan.XXXXXXXX)
 trap '/bin/rm -f "$dir/nelan"; /bin/rmdir "$dir"' EXIT
 /bin/cat "$1" > "$dir/nelan"
@@ -52,31 +52,55 @@ actual=$(/usr/bin/shasum -a 256 "$dir/nelan")
 shift 2
 "$dir/nelan" "$@"`
 
-func executableDigest(exe string) (string, error) {
+type tunImage struct {
+	path, digest string
+	info         os.FileInfo
+}
+
+func captureTUNImage(exe string) (tunImage, error) {
 	file, err := os.Open(exe)
 	if err != nil {
-		return "", err
+		return tunImage{}, err
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return tunImage{}, errors.New("TUN 授权程序文件无效")
+	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
+		return tunImage{}, err
 	}
-	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+	return tunImage{path: exe, digest: fmt.Sprintf("%x", hash.Sum(nil)), info: info}, nil
+}
+
+// Never take a new digest from a replaceable path in response to a request
+// for elevated privileges. An update must restart the app before using it.
+var startupTUNImage = sync.OnceValues(func() (tunImage, error) {
+	exe, err := os.Executable()
+	if err != nil || !filepath.IsAbs(exe) {
+		return tunImage{}, errors.New("无法确定 TUN 授权进程路径")
+	}
+	return captureTUNImage(exe)
+})
+
+func (image tunImage) unchanged() bool {
+	info, err := os.Lstat(image.path)
+	return err == nil && info.Mode().IsRegular() && os.SameFile(image.info, info) &&
+		info.Size() == image.info.Size() && info.ModTime().Equal(image.info.ModTime())
 }
 
 func runAuthorized(ctx context.Context, prompt string, args ...string) (string, error) {
-	exe, err := os.Executable()
-	if err != nil || !filepath.IsAbs(exe) {
-		return "", errors.New("无法确定 TUN 授权进程路径")
-	}
-	digest, err := executableDigest(exe)
+	image, err := startupTUNImage()
 	if err != nil {
 		return "", fmt.Errorf("校验 TUN 授权程序失败：%w", err)
 	}
+	if !image.unchanged() {
+		return "", errors.New("nelan 程序文件已变化，请确认应用来源并重新打开后再授权")
+	}
 	authCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	argv := []string{"-e", authorizeUTUNScript, stageUTUN, prompt, exe, digest, tunHelperFlag}
+	argv := []string{"-e", authorizeUTUNScript, stageUTUN, prompt, image.path, image.digest, tunHelperFlag}
 	cmd := exec.CommandContext(authCtx, "/usr/bin/osascript", append(argv, args...)...)
 	cmd.WaitDelay = 2 * time.Second
 	output, err := cmd.Output()
@@ -109,6 +133,10 @@ func launchUTUN(exe string, args []string) error {
 // run before the application lock, user settings, keychain or GUI are opened.
 func RunTUNHelper(args []string) (bool, error) {
 	if len(args) == 0 || args[0] != tunHelperFlag {
+		if !IsElevated() {
+			// A read failure only affects TUN authorization, not normal startup.
+			_, _ = startupTUNImage()
+		}
 		return false, nil
 	}
 	if !IsElevated() || len(args) < 4 {
@@ -211,7 +239,7 @@ func checkAdminPeer(conn *net.UnixConn, uid uint32, pid int) error {
 }
 
 func (r *Routes) requestUTUN(ctx context.Context, prefixes []netip.Prefix) (*net.UnixConn, error) {
-	prompt := "nelan 需要为本次 TUN 连接创建虚拟网卡并设置路由。"
+	prompt := fmt.Sprintf("为本次 TUN 连接创建虚拟网卡并设置 %d 条路由。如需复用授权，可在「设置 → 网络与代理」安装助手。", len(prefixes))
 	if r.TUNAccessInstalled() {
 		if conn, err := tunJobFor(uint32(os.Geteuid())).connect(ctx, prefixes); err == nil {
 			return conn, nil

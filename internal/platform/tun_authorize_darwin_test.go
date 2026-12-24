@@ -124,12 +124,12 @@ func TestUTUNUnprivilegedLaunch(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	digest, err := executableDigest(exe)
+	image, err := captureTUNImage(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stage := strings.ReplaceAll(stageUTUN, "/var/root/", "/tmp/")
-	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, stage, "test", exe, digest,
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, stage, "test", exe, image.digest,
 		"-test.run=^TestUTUNUnprivilegedLaunch$", "--", launch, marker, address.Name, strconv.Itoa(os.Getpid()))
 	out, err := cmd.Output()
 	if err != nil {
@@ -169,6 +169,30 @@ func TestStagingRejectsChangedExecutable(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", stage, "nelan", "/bin/echo", strings.Repeat("0", 64), "ran")
 	if out, err := cmd.Output(); err == nil || len(out) > 0 {
 		t.Fatalf("executable replaced during authorization ran: %q, %v", out, err)
+	}
+}
+
+func TestTUNImageRejectsReplacementBeforePrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nelan")
+	if err := os.WriteFile(path, []byte("original"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	image, err := captureTUNImage(path)
+	if err != nil || !image.unchanged() {
+		t.Fatalf("original image: %v", err)
+	}
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, []byte("modified"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, image.info.ModTime(), image.info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if image.unchanged() {
+		t.Fatal("accepted another executable with the same size and timestamp")
 	}
 }
 
