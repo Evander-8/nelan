@@ -517,6 +517,43 @@ func TestATrustPrimarySMSNormalizesMainlandMobileOnce(t *testing.T) {
 	}
 }
 
+func TestATrustResourceAdmissionBeforeSessionExport(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"legacy", `{"data":{"appList":{"data":{}}}}`, ""},
+		{"optional module unavailable", `{"code":0,"data":{"uemSpace":{"code":404}}}`, ""},
+		{"policy accepted", `{"code":0,"data":{"uemSpace":{"code":"0"},"sdpPolicy":{"code":0}}}`, ""},
+		{"resource denied", `{"code":73700002,"data":{"reason":"EndpointVarsNotFound","policyCode":"L000001"}}`, "L000001"},
+		{"component required", `{"code":0,"data":{"uemSpace":{"code":"75500000","message":"Virtual network domain component required"}}}`, "虚拟网络域组件"},
+		{"policy denied", `{"code":0,"data":{"sdpPolicy":{"code":73700002,"data":{"reason":"EndpointVarsIncompleted","policyId":"private"}}}}`, "EndpointVarsIncompleted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.SetCookie(w, &http.Cookie{Name: "sid", Value: "private", Path: "/"})
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			s := newATrustPwdSession(strings.TrimPrefix(server.URL, "https://"), nil, nil)
+			defer s.httpClient.CloseIdleConnections()
+			result, err := s.finishLogin(t.Context(), "alice")
+			if requests.Load() != 1 {
+				t.Fatal("resource request replayed")
+			}
+			if tc.want == "" {
+				if err != nil || result == nil || string(result.ResourceData) != tc.body {
+					t.Fatalf("resource response not preserved: %v", err)
+				}
+				return
+			}
+			err = localizeATrustError(err)
+			if result != nil || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+				t.Fatalf("admission error = %v", err)
+			}
+		})
+	}
+}
+
 func TestATrustClientResourceUsesBoundedEndpointLimit(t *testing.T) {
 	var bodySize atomic.Int64
 	const prefix = `{"code":0,"data":"`

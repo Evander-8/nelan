@@ -286,11 +286,63 @@ func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*a
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkResourceAdmission(resourceData); err != nil {
+		return nil, err
+	}
 	data, sid := s.clientAuthData(true)
 	if sid == "" {
 		return nil, errors.New("aTrust 认证成功但未返回有效会话")
 	}
 	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid}, nil
+}
+
+// Resource requests can succeed at the HTTP layer while admission fails.
+// Inspect the original response before exporting a session, including on
+// SID resume. Never fetch a second copy, which could rotate the SID.
+func (s *atrustPwdSession) checkResourceAdmission(body []byte) error {
+	type status struct {
+		Code    json.Number     `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	var response status
+	if json.Unmarshal(body, &response) != nil {
+		return errors.New("网关返回的应用资源响应格式无效")
+	}
+	check := func(step string, result status) error {
+		// Some older resource envelopes omit code.
+		if result.Code == "" {
+			return nil
+		}
+		code, err := strconv.Atoi(result.Code.String())
+		if err != nil {
+			return errors.New("网关返回的资源状态码无效")
+		}
+		if code == 0 {
+			return nil
+		}
+		// Optional modules may be unavailable on older gateways. Only
+		// explicit admission failures there invalidate the whole session.
+		componentRequired := code == 75500000 && strings.Contains(strings.ToLower(result.Message), "virtual network domain component")
+		if step != "clientResource" && code != 73700002 && !componentRequired {
+			return nil
+		}
+		return s.envCheckError(step, code, result.Message, result.Data)
+	}
+	if err := check("clientResource", response); err != nil {
+		return err
+	}
+	var resources struct {
+		SDP status `json:"sdpPolicy"`
+		UEM status `json:"uemSpace"`
+	}
+	if len(response.Data) > 0 && json.Unmarshal(response.Data, &resources) != nil {
+		return errors.New("网关返回的应用资源数据格式无效")
+	}
+	if err := check("sdpPolicy", resources.SDP); err != nil {
+		return err
+	}
+	return check("uemSpace", resources.UEM)
 }
 
 func (s *atrustPwdSession) clientAuthData(includeSID bool) (auth.ClientAuthData, string) {

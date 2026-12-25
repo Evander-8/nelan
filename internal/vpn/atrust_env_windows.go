@@ -53,14 +53,15 @@ func atrustPlatformEnv(want map[string]bool, env map[string]any) {
 			}
 		}
 	}
-	if want["endpoint.security.is_firewall_enabled"] || want["endpoint.security.is_antivirus_enabled"] || want["endpoint.antivirus.is_latest"] {
-		atrustSecurityCenterEnv(want, env)
+	signatures := want["endpoint.antivirus.is_latest"] || want["endpoint.antivirus.out_of_date"]
+	if want["endpoint.security.is_firewall_enabled"] || want["endpoint.security.is_antivirus_enabled"] || signatures {
+		atrustSecurityCenterEnv(want, env, signatures)
 	}
 }
 
 // Query only the requested booleans. Product names and paths never leave
 // Windows Security Center. Unsupported versions and failed reads stay unknown.
-func atrustSecurityCenterEnv(want map[string]bool, env map[string]any) {
+func atrustSecurityCenterEnv(want map[string]bool, env map[string]any, signatures bool) {
 	const (
 		firewall  = 0x1 // WSC_SECURITY_PROVIDER_FIREWALL
 		antivirus = 0x4 // WSC_SECURITY_PROVIDER_ANTIVIRUS
@@ -77,13 +78,16 @@ func atrustSecurityCenterEnv(want map[string]bool, env map[string]any) {
 			env["endpoint.security.is_firewall_enabled"] = enabled
 		}
 	}
-	if want["endpoint.security.is_antivirus_enabled"] || want["endpoint.antivirus.is_latest"] {
-		enabled, current, ok := atrustWSCStatus(antivirus, want["endpoint.antivirus.is_latest"])
+	if want["endpoint.security.is_antivirus_enabled"] || signatures {
+		enabled, current, ok := atrustWSCStatus(antivirus, signatures)
 		if ok && want["endpoint.security.is_antivirus_enabled"] {
 			env["endpoint.security.is_antivirus_enabled"] = enabled
 		}
-		if current != nil {
+		if current != nil && want["endpoint.antivirus.is_latest"] {
 			env["endpoint.antivirus.is_latest"] = *current
+		}
+		if current != nil && want["endpoint.antivirus.out_of_date"] {
+			env["endpoint.antivirus.out_of_date"] = !*current
 		}
 	}
 }

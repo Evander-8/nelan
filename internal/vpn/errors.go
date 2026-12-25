@@ -327,6 +327,12 @@ func translateATrustStep(step string) string {
 		return "获取终端策略"
 	case "reportenv":
 		return "上报环境信息"
+	case "clientresource":
+		return "获取应用资源"
+	case "uemspace":
+		return "终端空间策略"
+	case "sdppolicy":
+		return "访问策略"
 	case "onlineinfo":
 		return "获取用户信息"
 	case "phonenumber":

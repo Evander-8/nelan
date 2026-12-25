@@ -13,8 +13,14 @@ func TestATrustWindowsEnvironment(t *testing.T) {
 		{Name: "endpoint.security.is_antivirus_enabled"},
 		{Name: "endpoint.security.is_firewall_enabled"},
 		{Name: "endpoint.antivirus.is_latest"},
+		{Name: "endpoint.antivirus.out_of_date"},
 	}
 	env, failed := atrustCollectEnv("device", nil, items)
+	latest, known := env["endpoint.antivirus.is_latest"].(bool)
+	outdated, reported := env["endpoint.antivirus.out_of_date"].(bool)
+	if known != reported || (known && latest == outdated) {
+		t.Error("inconsistent antivirus update status")
+	}
 	if v, ok := env["endpoint.os.version"].(string); !ok || !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(v) {
 		t.Error("expected a Windows build number")
 	}
