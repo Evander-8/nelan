@@ -470,7 +470,9 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, purpose authConfi
 		s.signKey[i] = first[i] ^ second[i]
 	}
 	if anti.Enable == 1 && !bool(anti.AntiMITMRequest) && len(s.signKey) > 0 && anti.Ticket != "" {
-		_ = s.performAntiMITMRequest(ctx, anti.Ticket)
+		if err := s.performAntiMITMRequest(ctx, anti.Ticket); err != nil {
+			return nil, err
+		}
 	}
 	return config, nil
 }
