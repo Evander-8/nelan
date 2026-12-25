@@ -1162,14 +1162,17 @@ func (s *atrustPwdSession) externalAuthRedirect(ctx context.Context, callback, e
 }
 
 func parseATrustPortalTicket(location, baseHost string) (string, error) {
+	location = strings.TrimSpace(location)
 	redirect, err := url.Parse(location)
 	if err != nil {
 		return "", err
 	}
-	if redirect.Scheme != "https" {
+	base := &url.URL{Scheme: "https", Host: strings.TrimSpace(baseHost)}
+	redirect = resolveGatewayRelative(location, redirect, base)
+	if !isHTTPS(redirect) {
 		return "", errors.New("invalid redirect url: scheme not https")
 	}
-	if redirect.Host != baseHost {
+	if !isHTTPS(base) || !sameGateway(redirect, base) {
 		return "", errors.New("invalid redirect url: host not match")
 	}
 	if redirect.Path != "/portal/shortcut.html" {

@@ -240,7 +240,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 }
 
 func isHTTPS(address *url.URL) bool {
-	return address != nil && address.Scheme == "https" && address.Host != "" && address.User == nil && address.Opaque == ""
+	return address != nil && address.Scheme == "https" && address.Host != "" && address.Hostname() != "" && address.User == nil && address.Opaque == ""
 }
 
 var gatewayDNSName = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
@@ -371,9 +371,9 @@ func challengeHandler(ctx context.Context, gateway *url.URL, ask func(context.Co
 			return authchallenge.ClickCaptchaResponse{Points: points, Width: answer.Width, Height: answer.Height}, err
 		},
 		ExternalLogin: func(c authchallenge.ExternalLoginChallenge) (authchallenge.ExternalLoginResponse, error) {
-			login, err := url.Parse(c.LoginURL)
-			if err != nil || !isHTTPS(login) {
-				return authchallenge.ExternalLoginResponse{}, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+			login, err := resolveExternalLoginURL(c.LoginURL, gateway)
+			if err != nil {
+				return authchallenge.ExternalLoginResponse{}, err
 			}
 			for {
 				answer, err := prompt(Challenge{Kind: "external", Message: "在浏览器完成认证后，粘贴网关的回调地址。", URL: login.String()})
@@ -400,14 +400,47 @@ func challengeHandler(ctx context.Context, gateway *url.URL, ask func(context.Co
 	}
 }
 
+func resolveGatewayRelative(raw string, target, base *url.URL) *url.URL {
+	if target != nil && target.Scheme == "" && target.Host == "" && target.User == nil && target.Opaque == "" &&
+		strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, `/\`) &&
+		isHTTPS(base) {
+		origin := &url.URL{Scheme: base.Scheme, Host: base.Host}
+		return origin.ResolveReference(target)
+	}
+	return target
+}
+
+func resolveExternalLoginURL(raw string, gateway *url.URL) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+	}
+	login, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+	}
+	login = resolveGatewayRelative(raw, login, gateway)
+	if !isHTTPS(login) {
+		return nil, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+	}
+	return login, nil
+}
+
 func sameGateway(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	hostA, hostB := a.Hostname(), b.Hostname()
+	if hostA == "" || hostB == "" {
+		return false
+	}
 	port := func(u *url.URL) string {
 		if p := u.Port(); p != "" {
 			return p
 		}
 		return "443"
 	}
-	return strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+	return strings.EqualFold(hostA, hostB) && port(a) == port(b)
 }
 
 func readResources(c *atrust.Client) []resource {
