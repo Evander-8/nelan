@@ -41,10 +41,11 @@ func (w *workspace) renderProfileModal() {
 		spa := ui.NewSignal("")
 		clearSPA := ui.NewSignal(false)
 		phone := ui.NewSignal(profile.Phone)
+		hid := ui.NewSignal(profile.HID)
 		hidMAC := ui.NewSignal(profile.HIDMAC)
 		hidHostname := ui.NewSignal(profile.HIDHostname)
 		hidRegister := ui.NewSignal(profile.HIDRegister)
-		hidExpanded := ui.NewSignal(profile.HIDMAC != "" || profile.HIDHostname != "" || profile.HIDRegister)
+		hidExpanded := ui.NewSignal(profile.HID != "" || profile.HIDMAC != "" || profile.HIDHostname != "" || profile.HIDRegister)
 		defaultHIDMAC, defaultHIDHost := vpn.DetectLocalHIDDefaults()
 		hidMACPlaceholder := "AA-BB-CC-DD-EE-FF"
 		if defaultHIDMAC != "" {
@@ -192,6 +193,7 @@ func (w *workspace) renderProfileModal() {
 				Username:     username.Peek(),
 				Domain:       strings.TrimSpace(auth.domain.Peek()),
 				Phone:        phone.Peek(),
+				HID:          hid.Peek(),
 				HIDMAC:       hidMAC.Peek(),
 				HIDHostname:  hidHostname.Peek(),
 				HIDRegister:  hidRegister.Peek(),
@@ -212,6 +214,7 @@ func (w *workspace) renderProfileModal() {
 				next.Domain = ""
 				next.Phone = ""
 			} else {
+				next.HID = ""
 				next.HIDMAC = ""
 				next.HIDHostname = ""
 				next.HIDRegister = false
@@ -408,7 +411,7 @@ func (w *workspace) renderProfileModal() {
 												style.TextColor(kit.Tokens.TextSecondary),
 											)
 											ui.Text(func() string {
-												custom := strings.TrimSpace(hidMAC.Get()) != "" || strings.TrimSpace(hidHostname.Get()) != ""
+												custom := strings.TrimSpace(hid.Get()) != "" || strings.TrimSpace(hidMAC.Get()) != "" || strings.TrimSpace(hidHostname.Get()) != ""
 												autoReg := hidRegister.Get()
 												switch {
 												case custom && autoReg:
@@ -456,8 +459,14 @@ func (w *workspace) renderProfileModal() {
 												)
 											})
 										})
+										kit.TextField(hid,
+											kit.WithLabel("硬件特征码（可选）"),
+											kit.WithPlaceholder("留空则根据 MAC 自动计算"),
+											kit.WithKey("field-profile-hid"),
+											kit.WithFullWidth(),
+										)
 										kit.Checkbox(hidRegister, "未绑定时自动提交绑定申请（需管理员审批）", "field-profile-hid-register")
-										ui.Text("留空时自动读取本机网卡 MAC 与主机名；仅在网关要求 auth/hid 时使用。").Style(kit.TextCaption)
+										ui.Text("留空时自动读取本机网卡 MAC 与主机名并计算特征码；已有绑定设备可直接填入官方客户端显示的硬件特征码。").Style(kit.TextCaption)
 									})
 								})
 							})

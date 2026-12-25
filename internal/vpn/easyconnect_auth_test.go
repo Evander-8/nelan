@@ -47,11 +47,39 @@ func TestHIDFormFromMAC(t *testing.T) {
 		t.Fatal("expected base64 local hostname")
 	}
 
+	explicit, _, _, err := (easyConnectHIDOptions{
+		HID:        " 0123456789abcdef0123456789abcdef ",
+		MACAddress: "02:ab:00:00:00:01",
+		Hostname:   "TEST-PC",
+	}).form(nil)
+	if err != nil {
+		t.Fatalf("explicit HID form error: %v", err)
+	}
+	if explicit.Get("hid") != "0123456789ABCDEF0123456789ABCDEF" {
+		t.Fatalf("explicit hid = %q, want 0123456789ABCDEF0123456789ABCDEF", explicit.Get("hid"))
+	}
+	if explicit.Get("macaddress") != "02-ab-00-00-00-01" {
+		t.Fatalf("explicit macaddress = %q, want 02-ab-00-00-00-01", explicit.Get("macaddress"))
+	}
+	wideHID := strings.Repeat("码", 128)
+	wideForm, _, _, err := (easyConnectHIDOptions{
+		HID:        wideHID,
+		MACAddress: "02:ab:00:00:00:01",
+		Hostname:   "TEST-PC",
+	}).form(nil)
+	if err != nil || wideForm.Get("hid") != wideHID {
+		t.Fatalf("128-rune explicit HID form = %q, %v", wideForm.Get("hid"), err)
+	}
+
 	for _, bad := range []easyConnectHIDOptions{
 		{MACAddress: "not-a-mac"},
 		{MACAddress: "02:ab:00:00:00:01:02:03"},
 		{MACAddress: "02:ab:00:00:00:01", Hostname: "bad\nhost"},
 		{MACAddress: "02:ab:00:00:00:01", Hostname: strings.Repeat("a", 256)},
+		{MACAddress: "02:ab:00:00:00:01", HID: "bad hid"},
+		{MACAddress: "02:ab:00:00:00:01", HID: "bad\nhid"},
+		{MACAddress: "02:ab:00:00:00:01", HID: strings.Repeat("a", 129)},
+		{MACAddress: "02:ab:00:00:00:01", HID: strings.Repeat("码", 129)},
 	} {
 		if _, _, _, err := bad.form(nil); err == nil {
 			t.Fatalf("expected error for %+v", bad)
@@ -329,7 +357,7 @@ func TestEasyConnectAuthHIDDirectRegistration(t *testing.T) {
 		case "/por/login_psw.csp":
 			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextService>auth/hid</NextService><TwfID>s2</TwfID></Auth>`)
 		case "/por/hardid.csp":
-			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result></Auth>`)
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><JS_AUTOSETUP>0</JS_AUTOSETUP><JS_IGNHID>0</JS_IGNHID><ISBEFORELOGIN>1</ISBEFORELOGIN><ENABLE_SMS_HID>0</ENABLE_SMS_HID><TwfID>s-hid-secret</TwfID></Auth>`)
 		case "/por/submithid.csp":
 			submitHits.Add(1)
 			fmt.Fprint(w, `<Auth><ErrorCode>20200</ErrorCode><Result>0</Result><Note>awaiting approval</Note></Auth>`)
@@ -353,6 +381,38 @@ func TestEasyConnectAuthHIDDirectRegistration(t *testing.T) {
 		t.Fatal("must not call submithid when Register=false")
 	}
 
+	var loginHIDHits atomic.Int32
+	srvVerify, verifyHost := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/por/login_auth.csp":
+			fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>s1</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP></Auth>`, key.N.Text(16), key.E)
+		case "/por/login_psw.csp":
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextService>auth/hid</NextService><TwfID>s2</TwfID></Auth>`)
+		case "/por/hardid.csp":
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result></Auth>`)
+		case "/por/login_hid.csp":
+			loginHIDHits.Add(1)
+			_ = r.ParseForm()
+			if r.FormValue("hid") != "0123456789ABCDEF0123456789ABCDEF" {
+				t.Errorf("hid = %q", r.FormValue("hid"))
+			}
+			fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><TwfID>ok-sid</TwfID></Auth>`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	aVerify := &easyConnectAuthenticator{
+		server:     verifyHost,
+		username:   "alice",
+		password:   "secret",
+		hid:        easyConnectHIDOptions{HID: "0123456789ABCDEF0123456789ABCDEF", MACAddress: "02:ab:00:00:00:01", Hostname: "TEST-PC"},
+		httpClient: srvVerify.Client(),
+	}
+	if sid, err := aVerify.authenticate(context.Background()); err != nil || sid != "ok-sid" || loginHIDHits.Load() != 1 {
+		t.Fatalf("explicit HID on Result=2: sid=%q hits=%d err=%v", sid, loginHIDHits.Load(), err)
+	}
+
 	aReg := &easyConnectAuthenticator{
 		server:     serverHost,
 		username:   "alice",
@@ -365,6 +425,97 @@ func TestEasyConnectAuthHIDDirectRegistration(t *testing.T) {
 	}
 	if submitHits.Load() != 1 {
 		t.Fatalf("expected 1 submithid hit, got %d", submitHits.Load())
+	}
+}
+
+func TestEasyConnectSubmitHIDAcceptsSuccessWithoutResultOne(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		submitReply  string
+		postSMSReply string
+		wantSMS      bool
+	}{
+		{
+			name:        "next sms with result 0",
+			submitReply: `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><NextService>auth/sms</NextService><Message>submit hardid success, next allow login!</Message></Auth>`,
+			wantSMS:     true,
+		},
+		{
+			name:         "next sms with plain text post_sms success",
+			submitReply:  `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><NextService>auth/sms</NextService><Message>submit hardid success, next allow login!</Message></Auth>`,
+			postSMSReply: "验证码已发送到您的手机",
+			wantSMS:      true,
+		},
+		{
+			name:        "complete with empty result",
+			submitReply: `<Auth><ErrorCode>1</ErrorCode><Message>submit hardid success, next allow login!</Message><TwfID>done-sid</TwfID></Auth>`,
+			wantSMS:     false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var smsDone atomic.Bool
+			var postSMSHits atomic.Int32
+			srv, host := newTestECAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/por/login_auth.csp":
+					fmt.Fprintf(w, `<Auth><ErrorCode>1</ErrorCode><TwfID>s1</TwfID><RSA_ENCRYPT_KEY>%s</RSA_ENCRYPT_KEY><RSA_ENCRYPT_EXP>%d</RSA_ENCRYPT_EXP></Auth>`, key.N.Text(16), key.E)
+				case "/por/login_psw.csp":
+					fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>2</Result><NextService>auth/hid</NextService><TwfID>s2</TwfID></Auth>`)
+				case "/por/hardid.csp":
+					fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result></Auth>`)
+				case "/por/submithid.csp":
+					fmt.Fprint(w, tc.submitReply)
+				case "/por/login_sms.csp":
+					fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><USER_PHONE>138****0000</USER_PHONE><IS_IN_PERIOD>0</IS_IN_PERIOD></Auth>`)
+				case "/por/post_sms.csp":
+					postSMSHits.Add(1)
+					if err := r.ParseForm(); err != nil {
+						t.Errorf("parse post_sms form: %v", err)
+					}
+					if r.FormValue("phone_index") != "0" {
+						t.Errorf("post_sms phone_index = %q, want 0", r.FormValue("phone_index"))
+					}
+					if tc.postSMSReply != "" {
+						fmt.Fprint(w, tc.postSMSReply)
+					} else {
+						fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode></Auth>`)
+					}
+				case "/por/login_sms1.csp":
+					smsDone.Store(true)
+					fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><TwfID>sms-sid</TwfID></Auth>`)
+				default:
+					t.Errorf("unexpected path: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			a := &easyConnectAuthenticator{
+				server:     host,
+				username:   "alice",
+				password:   "secret",
+				hid:        easyConnectHIDOptions{HID: "0123456789ABCDEF0123456789ABCDEF", MACAddress: "02:ab:00:00:00:01", Hostname: "TEST-PC", Register: true},
+				httpClient: srv.Client(),
+				ask: func(context.Context, Challenge) (Answer, error) {
+					return Answer{Text: "123456"}, nil
+				},
+			}
+			sid, err := a.authenticate(context.Background())
+			if err != nil {
+				t.Fatalf("authenticate failed: %v", err)
+			}
+			wantSID := "done-sid"
+			wantPostSMS := int32(0)
+			if tc.wantSMS {
+				wantSID = "sms-sid"
+				wantPostSMS = 1
+			}
+			if sid != wantSID || smsDone.Load() != tc.wantSMS || postSMSHits.Load() != wantPostSMS {
+				t.Fatalf("sid=%q smsDone=%t postSMS=%d, want sid=%q smsDone=%t postSMS=%d", sid, smsDone.Load(), postSMSHits.Load(), wantSID, tc.wantSMS, wantPostSMS)
+			}
+		})
 	}
 }
 

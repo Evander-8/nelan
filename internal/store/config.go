@@ -113,6 +113,7 @@ type Profile struct {
 	Username    string          `json:"username,omitempty"`
 	Domain      string          `json:"domain,omitempty"`
 	Phone       string          `json:"phone,omitempty"`
+	HID         string          `json:"hid,omitempty"`
 	HIDMAC      string          `json:"hid_mac,omitempty"`
 	HIDHostname string          `json:"hid_hostname,omitempty"`
 	HIDRegister bool            `json:"hid_register,omitempty"`

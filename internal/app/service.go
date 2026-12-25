@@ -479,6 +479,14 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		profile.Method = "auth/psw"
 		profile.Phone = ""
 		profile.Domain = ""
+		profile.HID = strings.TrimSpace(profile.HID)
+		if profile.HID != "" {
+			normalized, hidErr := vpn.NormalizeHID(profile.HID)
+			if hidErr != nil {
+				return hidErr
+			}
+			profile.HID = normalized
+		}
 		profile.HIDMAC = strings.TrimSpace(profile.HIDMAC)
 		profile.HIDHostname = strings.TrimSpace(profile.HIDHostname)
 		if profile.HIDMAC != "" {
@@ -492,6 +500,7 @@ func (s *Service) SaveProfileWithCredentials(profile store.Profile, password, sp
 		if profile.Method == "" {
 			profile.Method = "auth/psw"
 		}
+		profile.HID = ""
 		profile.HIDMAC = ""
 		profile.HIDHostname = ""
 		profile.HIDRegister = false
