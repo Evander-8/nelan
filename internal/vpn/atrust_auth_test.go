@@ -156,16 +156,16 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Errorf("decode reportEnv: %v", err)
 			}
-			if payload.Env["endpoint.uem_client.version"] != atrustUEMClientVersion {
-				t.Errorf("missing virtual network domain component version: %v", payload.Env["endpoint.uem_client.version"])
+			endpoint, _ := payload.Env["endpoint"].(map[string]any)
+			device, _ := endpoint["device"].(map[string]any)
+			if _, ok := endpoint["uem_client"]; ok {
+				t.Error("legacy gateway received an unverified UEM version")
 			}
-			if payload.Env["endpoint.device.type"] != "client" {
-				t.Errorf("endpoint.device.type = %v, want client", payload.Env["endpoint.device.type"])
+			if device["type"] != "client" {
+				t.Errorf("endpoint.device.type = %v, want client", device["type"])
 			}
-			for _, field := range payload.Failure {
-				if field == "endpoint.uem_client.version" {
-					t.Errorf("endpoint.uem_client.version must not be reported as failed: %v", payload.Failure)
-				}
+			if payload.Failure == nil || len(payload.Failure) != 0 {
+				t.Errorf("legacy gateway must receive an empty failure list, got %#v", payload.Failure)
 			}
 			if payload.Timing != "pre-login" || payload.Ticket != "tk-1" || payload.DeviceID == "" {
 				t.Errorf("unexpected reportEnv envelope: %+v", payload)
@@ -342,5 +342,56 @@ func TestATrustManualSecurityModifyPwdFlow(t *testing.T) {
 	}
 	if !securityCalled.Load() || notified != "NewStrong#1" {
 		t.Fatalf("expected security/modifyPwd and callback, called=%v notified=%q", securityCalled.Load(), notified)
+	}
+}
+
+func TestATrustPasswordChangeStopsAtEndpointRejection(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/v1/public/authConfig":
+			fmt.Fprintf(w, `{"code":0,"data":{"pubKey":%q,"pubKeyExp":"%d"}}`, key.N.Text(16), key.E)
+		case "/passport/v1/auth/psw":
+			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk","nextService":"auth/authCheck"}}`)
+		case "/controller/v1/public/endpointStrategy":
+			fmt.Fprint(w, `{"code":0,"data":{"env":[{"type":"var","name":"endpoint.mac_addresses"}]}}`)
+		case "/controller/v1/public/reportEnv":
+			var body struct {
+				DeviceID string `json:"deviceId"`
+				Env      struct {
+					Endpoint struct {
+						MAC []string `json:"mac_addresses"`
+					} `json:"endpoint"`
+				} `json:"env"`
+				Failure []string `json:"failure"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body.DeviceID != "dev-keep" || len(body.Env.Endpoint.MAC) != 1 || body.Env.Endpoint.MAC[0] != "02:11:22:33:44:55" || len(body.Failure) > 0 {
+				t.Error("password change lost saved identity")
+			}
+			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/auth/authCheck":
+			fmt.Fprint(w, `{"code":73700002,"message":"acl check not passed('L000001'): EndpointVarsIncompleted"}`)
+		default:
+			t.Errorf("unexpected call after failed authentication: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	resume, err := json.Marshal(testClientAuthData(strings.TrimPrefix(srv.URL, "https://"), "dev-keep", "02:11:22:33:44:55"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := Settings{Gateway: srv.URL, Username: "alice", Resume: resume, OnPasswordChanged: func(string) {
+		t.Error("password change callback after gateway rejection")
+	}}
+	err = changePasswordATrust(t.Context(), settings, PasswordChangeRequest{OldPassword: "oldpass", NewPassword: "unused"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "73700002") || !strings.Contains(err.Error(), "L000001") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -174,6 +175,7 @@ type atrustPwdSession struct {
 	antiReplayRand      string
 	signKey             []byte
 	ticket              string
+	envSummary          string
 	serverVersionInfo   json.RawMessage
 	httpClient          *http.Client
 	ask                 func(context.Context, Challenge) (Answer, error)
@@ -220,6 +222,19 @@ func atrustEnvHeader(deviceID string) string {
 	return base64.StdEncoding.EncodeToString([]byte(`{"deviceId":"` + deviceID + `"}`))
 }
 
+// zju-connect defaults to Linux even on Windows and macOS. Apply the
+// platform before encoding and signing any request in the login chain.
+func atrustParams(extra url.Values) url.Values {
+	params := auth.WithSharedParams(extra)
+	switch runtime.GOOS {
+	case "windows":
+		params.Set("platform", "Windows")
+	case "darwin":
+		params.Set("platform", "Mac")
+	}
+	return params
+}
+
 func newATrustLoginSession(
 	baseHost string,
 	data auth.ClientAuthData,
@@ -258,8 +273,10 @@ func atrustRandHex(n int) string {
 	return string(buf)
 }
 
+var atrustUserAgent = "nelan (" + atrustOSFamily() + "; " + runtime.GOARCH + ")"
+
 func (s *atrustPwdSession) setHeaders(req *http.Request, contentType string) {
-	req.Header.Set("User-Agent", auth.UserAgent)
+	req.Header.Set("User-Agent", atrustUserAgent)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -394,7 +411,7 @@ const (
 // fetchAuthConfig reads the public configuration without starting any login steps.
 // A refresh explicitly sends needTicket=0. Browser callbacks omit this field.
 func (s *atrustPwdSession) fetchAuthConfig(ctx context.Context, purpose authConfigPurpose) (*atrustAuthConfig, error) {
-	params := auth.WithSharedParams(nil)
+	params := atrustParams(nil)
 	if purpose == configSecondary || purpose == configCallback {
 		params.Set("mod", "1")
 	}
@@ -474,12 +491,12 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, purpose authConfi
 }
 
 func (s *atrustPwdSession) fetchCheckCode(ctx context.Context) ([]byte, error) {
-	params := auth.WithSharedParams(url.Values{"rnd": {strconv.FormatInt(time.Now().UnixMilli(), 10)}})
+	params := atrustParams(url.Values{"rnd": {strconv.FormatInt(time.Now().UnixMilli(), 10)}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/passport/v1/public/checkCode?"+params.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", auth.UserAgent)
+	req.Header.Set("User-Agent", atrustUserAgent)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -510,7 +527,7 @@ func (s *atrustPwdSession) loginPassword(ctx context.Context, username, password
 		if err != nil {
 			return atrustModifyPwdData{}, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+"/passport/v1/auth/psw?"+auth.WithSharedParams(nil).Encode(), bytes.NewReader(rawReq))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+"/passport/v1/auth/psw?"+atrustParams(nil).Encode(), bytes.NewReader(rawReq))
 		if err != nil {
 			return atrustModifyPwdData{}, err
 		}
@@ -604,17 +621,27 @@ func encodeATrustClickCaptcha(ans Answer, img []byte) (string, error) {
 	return string(raw), nil
 }
 
+func (s *atrustPwdSession) doEnvRequest(req *http.Request) (*http.Response, error) {
+	client := *s.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req)
+}
+
 func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
-	if s.ticket != "" {
-		_ = s.endpointStrategy(ctx)
+	if s.ticket == "" {
+		return errors.New("上报终端环境缺少登录凭证")
 	}
-	path := "/controller/v1/public/reportEnv?" + auth.WithSharedParams(nil).Encode()
-	env, failure := atrustReportEnv(s.deviceID, s.macAddresses)
+	items, err := s.endpointStrategy(ctx)
+	if err != nil {
+		return err
+	}
+	path := "/controller/v1/public/reportEnv?" + atrustParams(nil).Encode()
+	env, failure := atrustCollectEnv(s.deviceID, s.macAddresses, items)
+	s.envSummary = atrustEnvSummary(items, failure)
 	payload := map[string]any{
 		"ticket":   s.ticket,
 		"deviceId": s.deviceID,
-		"accessIp": "",
-		"env":      env,
+		"env":      atrustNestedEnv(env),
 		"failure":  failure,
 		"timing":   "pre-login",
 	}
@@ -632,7 +659,7 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 		req.Header.Set("X-Request-Sig", sig)
 		req.Header.Set("x-sdp-signature", sig)
 	}
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.doEnvRequest(req)
 	if err != nil {
 		return err
 	}
@@ -640,21 +667,26 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &re); err != nil {
+	data, err := s.checkResponseData("reportEnv", body)
+	if err != nil {
 		return err
 	}
-	if re.Code != 0 {
-		return fmt.Errorf("reportEnv failed with code %d: %s", re.Code, re.Message)
+	// A successful POST only acknowledges receipt. Preserve a known reason
+	// for diagnostics, leaving the admission decision to authCheck.
+	var ack struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(data, &ack) == nil {
+		switch ack.Reason {
+		case "EndpointVarsNotFound", "EndpointVarsIncompleted":
+			s.envSummary += "，上报响应提示 " + ack.Reason
+		}
 	}
 	return nil
 }
 
 func (s *atrustPwdSession) authCheck(ctx context.Context) (atrustModifyPwdData, error) {
-	u := s.baseURL + "/passport/v1/auth/authCheck?" + auth.WithSharedParams(nil).Encode()
+	u := s.baseURL + "/passport/v1/auth/authCheck?" + atrustParams(nil).Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return atrustModifyPwdData{}, err
@@ -668,22 +700,48 @@ func (s *atrustPwdSession) authCheck(ctx context.Context) (atrustModifyPwdData, 
 	if err != nil {
 		return atrustModifyPwdData{}, err
 	}
+	return s.decodeCheckResponse("authCheck", body)
+}
+
+// Decode the status before the payload. ACL rejections and successful
+// authentication steps use different shapes for data.
+func (s *atrustPwdSession) checkResponseData(step string, body []byte) (json.RawMessage, error) {
 	var re struct {
-		Code    int                 `json:"code"`
-		Message string              `json:"message"`
-		Data    atrustModifyPwdData `json:"data"`
+		Code    json.Number     `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &re); err != nil {
-		return atrustModifyPwdData{}, err
+		return nil, fmt.Errorf("网关返回的%s响应格式无效", translateATrustStep(step))
 	}
-	if re.Code != 0 {
-		return atrustModifyPwdData{}, fmt.Errorf("authCheck failed with code %d: %s", re.Code, re.Message)
+	code, err := strconv.Atoi(re.Code.String())
+	if err != nil {
+		return nil, fmt.Errorf("网关返回的%s响应格式无效", translateATrustStep(step))
+	}
+	if code != 0 {
+		if step == "endpointStrategy" {
+			// The gateway may echo policy parameters or the ticket.
+			return nil, fmt.Errorf("endpointStrategy failed with code %d", code)
+		}
+		return nil, s.envCheckError(step, code, re.Message, re.Data)
 	}
 	return re.Data, nil
 }
 
+func (s *atrustPwdSession) decodeCheckResponse(step string, body []byte) (atrustModifyPwdData, error) {
+	raw, err := s.checkResponseData(step, body)
+	if err != nil {
+		return atrustModifyPwdData{}, err
+	}
+	var data atrustModifyPwdData
+	if len(raw) > 0 && json.Unmarshal(raw, &data) != nil {
+		return atrustModifyPwdData{}, fmt.Errorf("网关返回的%s数据格式无效", translateATrustStep(step))
+	}
+	return data, nil
+}
+
 func (s *atrustPwdSession) submitForcedModifyPwd(ctx context.Context, form url.Values) error {
-	u := s.baseURL + "/passport/v1/auth/modifyPwd?" + auth.WithSharedParams(nil).Encode()
+	u := s.baseURL + "/passport/v1/auth/modifyPwd?" + atrustParams(nil).Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -732,7 +790,7 @@ func (s *atrustPwdSession) submitSecurityModifyPwd(ctx context.Context, oldPassw
 	if err != nil {
 		return err
 	}
-	u := s.baseURL + "/passport/v1/security/modifyPwd?" + auth.WithSharedParams(nil).Encode()
+	u := s.baseURL + "/passport/v1/security/modifyPwd?" + atrustParams(nil).Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(rawReq))
 	if err != nil {
 		return err

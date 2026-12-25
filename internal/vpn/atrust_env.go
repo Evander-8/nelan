@@ -2,6 +2,8 @@ package vpn
 
 import (
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"runtime"
@@ -17,51 +19,123 @@ func atrustRandMAC() string {
 	return net.HardwareAddr(raw).String()
 }
 
-const (
-	atrustClientVersion    = "2.5.10.21"
-	atrustUEMClientVersion = "2.5.10.21"
-)
+// An endpointStrategy entry is either a variable or a check whose result
+// belongs to bindId. A gateway-supplied function is never executed locally.
+type atrustEnvItem struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	BindID string `json:"bindId"`
+}
 
-// atrustReportEnv returns the pre-login environment report expected by aTrust
-// gateways. Gateways with a virtual network domain login policy check the
-// endpoint.uem_client.version variable; older gateways tolerate the extra
-// fields and still read the nested endpoint object.
-func atrustReportEnv(deviceID string, macAddresses []string) (env map[string]any, failure []string) {
-	hostname, _ := os.Hostname()
-	family := atrustOSFamily()
-	env = map[string]any{
-		"endpoint": map[string]any{
-			"device_id": deviceID,
-			"device": map[string]any{
-				"type": "client",
-			},
-			"mac_addresses": macAddresses,
-		},
-		"endpoint.os.hostname":                   hostname,
-		"endpoint.device_model":                  hostname,
-		"endpoint.device_id":                     deviceID,
-		"endpoint.atrust_client.version":         atrustClientVersion,
-		"endpoint.mac_addresses":                 macAddresses,
-		"endpoint.client_ips":                    atrustLocalIPs(),
-		"endpoint.domain_name":                   "",
-		"endpoint.os.family":                     family,
-		"endpoint.os.version":                    atrustOSVersion(),
-		"endpoint.os.arch":                       runtime.GOARCH,
-		"endpoint.device.type":                   "client",
-		"endpoint.device_brand":                  "",
-		"endpoint.os.sub_os":                     family,
-		"endpoint.sandboxType":                   "WithUem",
-		"endpoint.uem_client.version":            atrustUEMClientVersion,
-		"endpoint.security.is_firewall_enabled":  false,
-		"endpoint.security.is_antivirus_enabled": false,
-		"endpoint.security.is_domain":            false,
-		"endpoint.antivirus.is_latest":           false,
-		"endpoint.uem_client.application.skip_check_sandbox_web_resource":          false,
-		"endpoint.uem_client.application.skip_check_platform_sandbox_web_resource": false,
-		"endpoint.uem_client.application.skip_check_virtualnet_web_resource":       false,
+func (item *atrustEnvItem) UnmarshalJSON(raw []byte) error {
+	type entry atrustEnvItem
+	if len(raw) > 0 && raw[0] == '"' {
+		if err := json.Unmarshal(raw, &item.Name); err != nil {
+			return err
+		}
+	} else if err := json.Unmarshal(raw, (*entry)(item)); err != nil {
+		return err
 	}
-	failure = []string{"endpoint.edr_agentid"}
+	if item.Type == "" {
+		item.Type = "var"
+	}
+	if item.Name == "" || (item.Type == "fn" && item.BindID == "") || (item.Type != "fn" && item.Type != "var") {
+		return errors.New("无效的终端检查项")
+	}
+	return nil
+}
+
+var atrustEnvAliases = map[string]string{
+	"deviceId": "endpoint.device_id", "deviceName": "endpoint.os.hostname",
+	"deviceOs": "endpoint.os.family", "deviceOsVersion": "endpoint.os.version",
+	"mac": "endpoint.mac_addresses", "modelName": "endpoint.device_model",
+	"subOs": "endpoint.os.sub_os",
+}
+
+// Only explicitly supported local facts can become report values. In
+// particular, unknown security status and a measured false are distinct.
+func atrustCollectEnv(deviceID string, macAddresses []string, items []atrustEnvItem) (map[string]any, []string) {
+	want := make(map[string]bool)
+	for _, item := range items {
+		if item.Type != "fn" {
+			want[item.Name] = true
+			if name := atrustEnvAliases[item.Name]; name != "" {
+				want[name] = true
+			}
+		}
+	}
+	env := map[string]any{
+		"endpoint.device_id":   deviceID,
+		"endpoint.device.type": "client",
+	}
+	if len(macAddresses) > 0 {
+		env["endpoint.mac_addresses"] = macAddresses
+	}
+	if want["endpoint.os.hostname"] {
+		if name, err := os.Hostname(); err == nil && name != "" {
+			env["endpoint.os.hostname"] = name
+		}
+	}
+	if want["endpoint.client_ips"] {
+		if ips := atrustLocalIPs(); len(ips) > 0 {
+			env["endpoint.client_ips"] = ips
+		}
+	}
+	if want["endpoint.os.family"] {
+		env["endpoint.os.family"] = atrustOSFamily()
+	}
+	if want["endpoint.os.arch"] {
+		env["endpoint.os.arch"] = runtime.GOARCH
+	}
+	atrustPlatformEnv(want, env)
+	for alias, name := range atrustEnvAliases {
+		if value, ok := env[name]; ok && want[alias] {
+			env[alias] = value
+		}
+	}
+	failure := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, item := range items {
+		key := item.Name
+		if item.Type == "fn" {
+			key = item.BindID
+		} else if _, ok := env[key]; ok {
+			continue
+		}
+		if !seen[key] {
+			seen[key] = true
+			failure = append(failure, key)
+		}
+	}
+
 	return env, failure
+}
+
+// Serialize each endpoint value once, under its nested path.
+func atrustNestedEnv(env map[string]any) map[string]any {
+	report := make(map[string]any)
+	endpoint := make(map[string]any)
+	for key, value := range env {
+		if path, ok := strings.CutPrefix(key, "endpoint."); ok {
+			parent := endpoint
+			for {
+				head, rest, more := strings.Cut(path, ".")
+				if !more {
+					parent[head] = value
+					break
+				}
+				if parent[head] == nil {
+					parent[head] = make(map[string]any)
+				}
+				parent = parent[head].(map[string]any)
+				path = rest
+			}
+		} else {
+			report[key] = value
+		}
+	}
+	report["endpoint"] = endpoint
+	return report
 }
 
 func atrustOSFamily() string {
@@ -73,18 +147,6 @@ func atrustOSFamily() string {
 	default:
 		return "Linux"
 	}
-}
-
-func atrustOSVersion() string {
-	if runtime.GOOS == "windows" {
-		return "10.0"
-	}
-	if data, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
-		if version := strings.TrimSpace(string(data)); version != "" {
-			return version
-		}
-	}
-	return runtime.GOOS
 }
 
 func atrustLocalIPs() []string {

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/mythologyli/zju-connect/client/atrust/auth"
 )
 
 var atrustNonceState struct {
@@ -47,7 +45,7 @@ func atrustNonce() string {
 func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket string) error {
 	nonce := atrustNonce()
 	payload := []byte(fmt.Sprintf("\n            {\n                \"nonce\": \"%s\",\n                \"ticket\": \"%s\"\n            }\n        ", nonce, ticket))
-	params := auth.WithSharedParams(url.Values{"mobileId": {s.deviceID}})
+	params := atrustParams(url.Values{"mobileId": {s.deviceID}})
 	path := "/controller/v1/public/antiMITMRequest?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+path, bytes.NewReader(payload))
 	if err != nil {

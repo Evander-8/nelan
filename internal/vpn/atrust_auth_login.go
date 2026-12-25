@@ -372,15 +372,15 @@ func (s *atrustPwdSession) continueAuth(ctx context.Context, step atrustAuthStep
 	return nil, fmt.Errorf("authentication chain exceeded %d steps", atrustMaxAuthSteps)
 }
 
-func (s *atrustPwdSession) endpointStrategy(ctx context.Context) error {
-	params := auth.WithSharedParams(url.Values{
+func (s *atrustPwdSession) endpointStrategy(ctx context.Context) ([]atrustEnvItem, error) {
+	params := atrustParams(url.Values{
 		"timing": {"pre-login"},
 		"ticket": {s.ticket},
 	})
 	path := "/controller/v1/public/endpointStrategy?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+path, nil)
 	if err != nil {
-		return err
+		return nil, errors.New("无法创建终端策略请求")
 	}
 	s.setHeaders(req, "")
 	req.Header.Set("x-csrf-token", s.csrfToken)
@@ -389,25 +389,34 @@ func (s *atrustPwdSession) endpointStrategy(ctx context.Context) error {
 		req.Header.Set("X-Request-Sig", sig)
 		req.Header.Set("x-sdp-signature", sig)
 	}
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.doEnvRequest(req)
 	if err != nil {
-		return err
+		// The URL in a transport error contains the login ticket.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("获取终端策略失败，请检查网关连接")
+	}
+	// Some older gateways only implement reportEnv.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		resp.Body.Close()
+		return nil, nil
 	}
 	body, err := s.readBody(resp, "endpointStrategy")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("获取终端策略失败：%w", err)
 	}
-	var re struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+	raw, err := s.checkResponseData("endpointStrategy", body)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(body, &re); err != nil {
-		return err
+	var data struct {
+		Env []atrustEnvItem `json:"env"`
 	}
-	if re.Code != 0 {
-		return fmt.Errorf("endpointStrategy failed with code %d: %s", re.Code, re.Message)
+	if len(raw) > 0 && json.Unmarshal(raw, &data) != nil {
+		return nil, errors.New("网关返回的终端策略格式无效")
 	}
-	return nil
+	return data.Env, nil
 }
 
 func (s *atrustPwdSession) withCaptcha(ctx context.Context, process func(graphCheckCode string) (int, error)) error {
@@ -583,7 +592,7 @@ func (s *atrustPwdSession) completeSMS(ctx context.Context, step atrustAuthStep)
 }
 
 func (s *atrustPwdSession) phoneNumbers(ctx context.Context, authID string) ([]string, error) {
-	params := auth.WithSharedParams(nil)
+	params := atrustParams(nil)
 	if authID != "" {
 		params.Set("authId", authID)
 	}
@@ -642,7 +651,7 @@ func (s *atrustPwdSession) sendSecondarySMS(ctx context.Context, step atrustAuth
 	default:
 		return errors.New("unknown SMS authentication mode")
 	}
-	body, err := s.getJSON(ctx, "/passport/v1/auth/sms", auth.WithSharedParams(extra), "authSms")
+	body, err := s.getJSON(ctx, "/passport/v1/auth/sms", atrustParams(extra), "authSms")
 	if err != nil {
 		return err
 	}
@@ -667,7 +676,7 @@ func (s *atrustPwdSession) checkSecondarySMS(ctx context.Context, step atrustAut
 	if skip {
 		skipValue = "1"
 	}
-	params := auth.WithSharedParams(url.Values{"action": {"checkcode"}})
+	params := atrustParams(url.Values{"action": {"checkcode"}})
 	path := "/passport/v1/auth/sms?" + params.Encode()
 	var (
 		body        []byte
@@ -733,7 +742,7 @@ func (s *atrustPwdSession) completeCustomSMS(ctx context.Context) (atrustAuthSte
 
 func (s *atrustPwdSession) sendCustomSMS(ctx context.Context) error {
 	payload := map[string]any{"isPrevEffect": "0", "taskId": ""}
-	path := "/passport/v1/auth/customSms?" + auth.WithSharedParams(url.Values{"action": {"sendcustomsms"}}).Encode()
+	path := "/passport/v1/auth/customSms?" + atrustParams(url.Values{"action": {"sendcustomsms"}}).Encode()
 	body, err := s.postJSON(ctx, path, payload, "application/json;charset=utf-8", false)
 	if err != nil {
 		return err
@@ -762,7 +771,7 @@ func (s *atrustPwdSession) checkCustomSMS(ctx context.Context, code string, skip
 		"skipSecondaryAuth": skipValue,
 		"taskId":            "",
 	}
-	path := "/passport/v1/auth/customSms?" + auth.WithSharedParams(url.Values{"action": {"checkcustomcode"}}).Encode()
+	path := "/passport/v1/auth/customSms?" + atrustParams(url.Values{"action": {"checkcustomcode"}}).Encode()
 	body, err := s.postJSON(ctx, path, payload, "application/json;charset=utf-8", false)
 	if err != nil {
 		return atrustAuthStep{}, err
@@ -860,7 +869,7 @@ func (s *atrustPwdSession) submitToken(ctx context.Context, service string, payl
 }
 
 func (s *atrustPwdSession) requestAuthStep(ctx context.Context, method, service, authID string, body []byte) (atrustAuthStep, error) {
-	params := auth.WithSharedParams(nil)
+	params := atrustParams(nil)
 	if authID != "" {
 		params.Set("authId", authID)
 	}
@@ -877,18 +886,11 @@ func (s *atrustPwdSession) requestAuthStep(ctx context.Context, method, service,
 	if err != nil {
 		return atrustAuthStep{}, err
 	}
-	var re struct {
-		Code    int                 `json:"code"`
-		Message string              `json:"message"`
-		Data    atrustModifyPwdData `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &re); err != nil {
+	data, err := s.decodeCheckResponse(service, raw)
+	if err != nil {
 		return atrustAuthStep{}, err
 	}
-	if re.Code != 0 {
-		return atrustAuthStep{}, fmt.Errorf("%s failed with code %d: %s", service, re.Code, re.Message)
-	}
-	return atrustStepFromData(re.Data), nil
+	return atrustStepFromData(data), nil
 }
 
 type atrustBindAuthDeviceResponse struct {
@@ -1049,7 +1051,7 @@ func (s *atrustPwdSession) postBinding(ctx context.Context, unbindList, reason s
 	if err != nil {
 		return atrustBindAuthDeviceResponse{}, err
 	}
-	raw, err := s.doRaw(ctx, http.MethodPost, "/passport/v1/auth/bindAuthDevice?"+auth.WithSharedParams(nil).Encode(), body, "application/json;charset=utf-8")
+	raw, err := s.doRaw(ctx, http.MethodPost, "/passport/v1/auth/bindAuthDevice?"+atrustParams(nil).Encode(), body, "application/json;charset=utf-8")
 	if err != nil {
 		return atrustBindAuthDeviceResponse{}, err
 	}
@@ -1115,7 +1117,7 @@ func (s *atrustPwdSession) externalAuthRedirect(ctx context.Context, callback, e
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", auth.UserAgent)
+	req.Header.Set("User-Agent", atrustUserAgent)
 	req.Header.Set("x-csrf-token", s.csrfToken)
 	req.Header.Set("x-sdp-traceid", atrustRandHex(8))
 	previous := s.httpClient.CheckRedirect
@@ -1171,7 +1173,7 @@ func parseATrustPortalTicket(location, baseHost string) (string, error) {
 }
 
 func (s *atrustPwdSession) onlineInfo(ctx context.Context) (string, error) {
-	body, err := s.getJSON(ctx, "/passport/v1/user/onlineInfo", auth.WithSharedParams(nil), "onlineInfo")
+	body, err := s.getJSON(ctx, "/passport/v1/user/onlineInfo", atrustParams(nil), "onlineInfo")
 	if err != nil {
 		return "", err
 	}
@@ -1254,7 +1256,7 @@ func (s *atrustPwdSession) doRaw(ctx context.Context, method, path string, body 
 func (s *atrustPwdSession) doRawLimit(ctx context.Context, method, path string, body []byte, contentType string, withEnv bool, maxBytes int64) ([]byte, error) {
 	u := s.baseURL + path
 	if !strings.Contains(path, "?") {
-		u = s.baseURL + path + "?" + auth.WithSharedParams(nil).Encode()
+		u = s.baseURL + path + "?" + atrustParams(nil).Encode()
 	}
 	var reader io.Reader
 	if body != nil {

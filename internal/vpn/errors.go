@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ var (
 	xmlTagCache          = map[string]*regexp.Regexp{}
 	secretHeaderPattern  = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)\s*:[^\r\n]*`)
 	callbackQueryPattern = regexp.MustCompile(`(?i)([?&](?:code|state|data|ticket)=)[^&\s"']+`)
+	atrustPolicyCode     = regexp.MustCompile(`\bL[0-9]{6}\b`)
 	secretKVPattern      = regexp.MustCompile(`(?i)\b(twfid|sid|session[_-]?id|cookie|set-cookie|(?:old|new|svpn)?[_-]?password|pripsw|newpsw|csrf(?:[_-]?token|_rand_code)?|rsa_encrypt_key|(?:access|refresh|id|totp|radius)?[_-]?token|ticket|spa(?:secret|code))["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;,&]+)`)
 )
 
@@ -160,6 +162,99 @@ func formatEasyConnectXMLDetail(prefix, body string) string {
 	return ""
 }
 
+// Never log custom names, arguments, bind IDs or reported values.
+func atrustCheckLabel(item atrustEnvItem) string {
+	if item.Type == "fn" {
+		switch item.Name {
+		case "endpoint.function.antivirus_exist_all", "endpoint.function.antivirus_exist_any",
+			"endpoint.function.check_application", "endpoint.function.file",
+			"endpoint.function.os_listen_port_exist_all", "endpoint.function.os_listen_port_exist_any",
+			"endpoint.function.process_running", "endpoint.function.window_patch_exist_all",
+			"endpoint.function.window_patch_exist_any", "endpoint.function.windows_registry":
+			return "函数 " + item.Name
+		}
+		return "函数（名称已隐藏）"
+	}
+	name := item.Name
+	if canonical := atrustEnvAliases[name]; canonical != "" {
+		name = canonical
+	}
+	switch name {
+	case "endpoint.edr_agentid", "endpoint.uem_client.version", "endpoint.sandboxType",
+		"endpoint.uem_client.secure_events", "endpoint.atrust_client.version",
+		"endpoint.security.is_firewall_enabled", "endpoint.security.is_antivirus_enabled",
+		"endpoint.antivirus.is_latest", "endpoint.security.is_domain", "endpoint.domain_name",
+		"endpoint.device_model", "endpoint.device_brand", "endpoint.mac_addresses",
+		"endpoint.os.version", "endpoint.os.hostname", "endpoint.client_ips", "endpoint.os.sub_os",
+		"endpoint.internet_ip", "endpoint.antivirus.out_of_date", "endpoint.security.is_network_virus_exists":
+		return "变量 " + name
+	}
+	return "变量（名称已隐藏）"
+}
+
+func atrustEnvSummary(items []atrustEnvItem, failure []string) string {
+	if len(items) == 0 {
+		return "网关未返回终端检查项"
+	}
+	if len(failure) == 0 {
+		return fmt.Sprintf("已上报网关列出的 %d 项检查", len(items))
+	}
+	missing := make(map[string]bool, len(failure))
+	for _, key := range failure {
+		missing[key] = true
+	}
+	var names []string
+	for i, item := range items {
+		key := item.Name
+		if item.Type == "fn" {
+			key = item.BindID
+		}
+		if !missing[key] {
+			continue
+		}
+		delete(missing, key)
+		names = append(names, fmt.Sprintf("第 %d 项为%s", i+1, atrustCheckLabel(item)))
+		if len(names) == 2 {
+			break
+		}
+	}
+	summary := fmt.Sprintf("网关下发 %d 项检查，本机有 %d 项未能采集", len(items), len(failure))
+	if len(names) > 0 {
+		summary += "（" + strings.Join(names, "、") + "）"
+	}
+	return summary
+}
+
+func (s *atrustPwdSession) envCheckError(step string, code int, message string, data json.RawMessage) error {
+	// Error data is not a next-service response. Some controllers put the
+	// reason and public policy number here instead of in the message.
+	var acl struct {
+		Reason     string `json:"reason"`
+		PolicyCode string `json:"policyCode"`
+		PolicyID   string `json:"policyId"`
+	}
+	_ = json.Unmarshal(data, &acl)
+	var diagnostic string
+	switch {
+	case acl.Reason == "EndpointVarsIncompleted" || strings.Contains(message, "EndpointVarsIncompleted"):
+		diagnostic = "终端环境信息不完整（EndpointVarsIncompleted）"
+	case acl.Reason == "EndpointVarsNotFound" || strings.Contains(message, "EndpointVarsNotFound"):
+		diagnostic = "网关未找到终端环境信息（EndpointVarsNotFound）"
+	case code == 75500000 && strings.Contains(strings.ToLower(message), "virtual network domain component"):
+		message = "网关要求虚拟网络域组件，请使用已安装该组件的官方 aTrust 客户端登录"
+	}
+	if diagnostic != "" {
+		if policy := atrustPolicyCode.FindString(message + " " + acl.PolicyCode + " " + acl.PolicyID); policy != "" {
+			diagnostic = "策略 " + policy + " 检查未通过，" + diagnostic
+		}
+		if s.envSummary != "" {
+			diagnostic += "，" + s.envSummary
+		}
+		message = diagnostic + "。请联系管理员核对准入策略，或使用官方 aTrust 客户端登录"
+	}
+	return fmt.Errorf("%s failed with code %d: %s", step, code, message)
+}
+
 func localizeATrustError(err error) error {
 	if err == nil {
 		return nil
@@ -228,6 +323,8 @@ func translateATrustStep(step string) string {
 		return "准入检查"
 	case "authconfig":
 		return "获取认证配置"
+	case "endpointstrategy":
+		return "获取终端策略"
 	case "reportenv":
 		return "上报环境信息"
 	case "onlineinfo":

@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -13,13 +14,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
 
-func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
+func TestAuthenticateATrustReportsRequestedEnv(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +37,19 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 	var reportSeen bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record(r.URL.Path)
+		switch r.URL.Path {
+		case "/controller/v1/public/endpointStrategy", "/controller/v1/public/reportEnv", "/passport/v1/auth/authCheck":
+			cookie, err := r.Cookie("prelogin")
+			if err != nil || cookie.Value != "session-1" || r.Header.Get("x-csrf-token") != "csrf-1" {
+				t.Errorf("%s lost the login session", r.URL.Path)
+			}
+		}
+		if !strings.Contains(r.UserAgent(), atrustOSFamily()) {
+			t.Errorf("%s user agent does not identify local OS", r.URL.Path)
+		}
+		if want := map[string]string{"windows": "Windows", "darwin": "Mac", "linux": "Linux"}[runtime.GOOS]; want != "" && r.URL.Query().Get("platform") != want {
+			t.Errorf("%s platform = %q, want %q", r.URL.Path, r.URL.Query().Get("platform"), want)
+		}
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","isLogin":0,"firstAuth":["auth/psw"],"defaultDomain":"local","authServerInfoList":[{"authType":"auth/psw","loginDomain":"corp"},{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
@@ -55,6 +71,7 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 			if got := decryptATrustPwd(t, key, body.Password); got != "oldpass_rand-1" {
 				t.Errorf("password plaintext = %q", got)
 			}
+			http.SetCookie(w, &http.Cookie{Name: "prelogin", Value: "session-1", Path: "/", Secure: true})
 			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
 		case "/controller/v1/public/endpointStrategy":
 			if r.URL.Query().Get("ticket") != "tk-1" || r.URL.Query().Get("timing") != "pre-login" {
@@ -63,12 +80,19 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 			if r.Header.Get("x-sdp-signature") == "" || r.Header.Get("X-Request-Sig") == "" {
 				t.Errorf("endpointStrategy signature headers missing")
 			}
-			fmt.Fprint(w, `{"code":0,"data":{"env":[]}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"env":[
+				{"type":"var","name":"endpoint.os.family"},
+				{"type":"var","name":"endpoint.os.version"},
+				{"type":"var","name":"endpoint.device.type"},
+				{"type":"var","name":"endpoint.uem_client.secure_events"},
+				{"type":"fn","name":"customCheck","bindId":"check1"}
+			]}}`)
 		case "/controller/v1/public/reportEnv":
 			reportSeen = true
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
-				t.Fatalf("read reportEnv: %v", err)
+				t.Errorf("read reportEnv: %v", err)
+				return
 			}
 			var payload struct {
 				Ticket   string         `json:"ticket"`
@@ -78,28 +102,28 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 				Env      map[string]any `json:"env"`
 			}
 			if err := json.Unmarshal(raw, &payload); err != nil {
-				t.Fatalf("decode reportEnv: %v", err)
+				t.Errorf("decode reportEnv: %v", err)
+				return
 			}
 			if payload.Ticket != "tk-1" || payload.DeviceID != "dev-keep" || payload.Timing != "pre-login" {
 				t.Errorf("reportEnv envelope = %+v", payload)
 			}
-			if payload.Env["endpoint.uem_client.version"] != atrustUEMClientVersion {
-				t.Errorf("endpoint.uem_client.version = %v", payload.Env["endpoint.uem_client.version"])
+			if bytes.Contains(raw, []byte(`"accessIp":`)) {
+				t.Error("unexpected accessIp")
 			}
-			if payload.Env["endpoint.sandboxType"] != "WithUem" {
-				t.Errorf("endpoint.sandboxType = %v", payload.Env["endpoint.sandboxType"])
-			}
-			if payload.Env["endpoint.device.type"] != "client" {
-				t.Errorf("endpoint.device.type = %v", payload.Env["endpoint.device.type"])
+			if len(payload.Env) != 1 {
+				t.Error("unexpected extra report fields")
 			}
 			endpoint, _ := payload.Env["endpoint"].(map[string]any)
 			if device, _ := endpoint["device"].(map[string]any); device["type"] != "client" {
 				t.Errorf("nested endpoint.device = %#v", endpoint["device"])
 			}
-			for _, field := range payload.Failure {
-				if field == "endpoint.uem_client.version" {
-					t.Errorf("endpoint.uem_client.version reported as failed: %v", payload.Failure)
-				}
+			osInfo, _ := endpoint["os"].(map[string]any)
+			if osInfo["family"] != atrustOSFamily() || osInfo["version"] == nil {
+				t.Error("missing requested OS information")
+			}
+			if !slices.Equal(payload.Failure, []string{"endpoint.uem_client.secure_events", "check1"}) {
+				t.Errorf("uncollected environment checks = %v", payload.Failure)
 			}
 			wantSig := atrustHMAC(deriveTestSignKey("", "", ""), append([]byte(r.URL.RequestURI()), raw...))
 			if r.Header.Get("X-Request-Sig") != wantSig || r.Header.Get("x-sdp-signature") != wantSig {
@@ -130,6 +154,7 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 		Method:   "auth/psw",
 		Username: "alice",
 		Password: "oldpass",
+		Domain:   "local",
 		Resume:   resume,
 	}
 	result, err := authenticateATrust(context.Background(), gateway, host, settings, nil, nil)
@@ -159,6 +184,49 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 	}
 	if strings.Join(sequence, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("request order = %v, want %v", sequence, wantOrder)
+	}
+}
+
+func TestATrustIncompleteEndpointVars(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/controller/v1/public/endpointStrategy":
+			fmt.Fprint(w, `{"code":0,"data":{"env":[
+				{"type":"var","name":"endpoint.os.arch"},
+				{"type":"var","name":"endpoint.edr_agentid"},
+				{"type":"fn","name":"private-check","bindId":"private-binding"},
+				{"type":"var","name":"endpoint.private_field"}
+			]}}`)
+		case "/controller/v1/public/reportEnv":
+			fmt.Fprint(w, `{"code":0,"data":{"reason":"EndpointVarsNotFound","detail":"private-data"}}`)
+		case "/passport/v1/auth/authCheck":
+			fmt.Fprint(w, `{"code":73700002,"message":"acl check not passed(‘L000001’): EndpointVarsIncompleted ticket=private-ticket","data":{"policyId":"private-policy"}}`)
+		default:
+			t.Errorf("unexpected call after ACL rejection: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	s := newATrustPwdSession(strings.TrimPrefix(server.URL, "https://"), nil, nil)
+	defer s.httpClient.CloseIdleConnections()
+	s.ticket = "private-ticket"
+	if err := s.reportEnv(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.continueAuth(t.Context(), atrustAuthStep{Service: "auth/authCheck"})
+	err = localizeATrustError(err)
+	if err == nil {
+		t.Fatal("gateway rejection was ignored")
+	}
+	for _, text := range []string{"认证检查", "73700002", "L000001", "终端环境信息不完整", "endpoint.edr_agentid", "上报响应提示 EndpointVarsNotFound", "管理员"} {
+		if !strings.Contains(err.Error(), text) {
+			t.Errorf("expected %q in %q", text, err)
+		}
+	}
+	for _, text := range []string{"private", s.deviceID, "endpoint.os.arch"} {
+		if strings.Contains(err.Error(), text) {
+			t.Errorf("unexpected data in diagnostic: %s", err)
+		}
 	}
 }
 
