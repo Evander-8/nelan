@@ -181,6 +181,7 @@ func atrustCheckLabel(item atrustEnvItem) string {
 	}
 	switch name {
 	case "endpoint.edr_agentid", "endpoint.uem_client.version", "endpoint.sandboxType",
+		"endpoint.device_id", "endpoint.device.type", "endpoint.os.family", "endpoint.os.arch",
 		"endpoint.uem_client.secure_events", "endpoint.atrust_client.version",
 		"endpoint.security.is_firewall_enabled", "endpoint.security.is_antivirus_enabled",
 		"endpoint.antivirus.is_latest", "endpoint.security.is_domain", "endpoint.domain_name",

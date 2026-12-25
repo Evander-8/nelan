@@ -1,0 +1,115 @@
+package vpn
+
+import (
+	"encoding/json"
+	"os"
+	"sort"
+	"strings"
+)
+
+// A trace is opt-in and local to one login attempt. Only fixed labels and
+// JSON types are recorded. In particular never serialize a gateway object,
+// a user-defined key, a bind ID, a URL or a collected endpoint value.
+type atrustPolicyTrace struct {
+	file *os.File
+}
+
+func newATrustPolicyTrace() *atrustPolicyTrace {
+	dir := os.Getenv("NELAN_ATRUST_TRACE_DIR")
+	if dir == "" {
+		return nil
+	}
+	f, err := os.CreateTemp(dir, "atrust-policy-*.jsonl")
+	if err != nil {
+		return nil
+	}
+	return &atrustPolicyTrace{file: f}
+}
+
+func (t *atrustPolicyTrace) record(step string, raw json.RawMessage, code int) {
+	if t == nil {
+		return
+	}
+	switch step {
+	case "endpointStrategy", "reportEnv", "authCheck", "auth/accessCheck", "clientResource":
+	default:
+		return
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	types := map[string]string{}
+	budget := 192
+	tracePolicyFields(fields, "", types, &budget)
+	var checks []string
+	if step == "endpointStrategy" {
+		var items []atrustEnvItem
+		if json.Unmarshal(fields["env"], &items) == nil {
+			for _, item := range items[:min(len(items), 128)] {
+				checks = append(checks, atrustCheckLabel(item))
+			}
+		}
+	}
+	// Keep only known admission codes, never arbitrary numbers from a response.
+	status := "other"
+	switch code {
+	case 0:
+		status = "ok"
+	case 73700002:
+		status = "73700002"
+	case 75500000:
+		status = "75500000"
+	}
+	_ = json.NewEncoder(t.file).Encode(struct {
+		Step   string            `json:"step"`
+		Status string            `json:"status"`
+		Fields map[string]string `json:"fields"`
+		Checks []string          `json:"checks,omitempty"`
+	}{step, status, types, checks})
+}
+
+func tracePolicyFields(fields map[string]json.RawMessage, prefix string, types map[string]string, budget *int) {
+	if *budget <= 0 || strings.Count(prefix, ".") >= 7 {
+		return
+	}
+	var keys []string
+	for k := range fields {
+		switch k {
+		case "env", "failure", "name", "type", "bindId", "args", "params", "param", "arguments", "result", "reason", "policyCode", "policyId", "nextService", "uemSpace", "sdpPolicy", "data", "code", "clientOption", "virtualNet", "virtualNetwork", "virtualNetworkDomain", "networkDomain", "netDomain", "domainList", "defaultDomain", "policy", "rules", "ruleList", "inbound", "outbound", "action", "enable", "protocol", "ports", "addresses", "version", "timing", "sandboxType", "endpoint", "device", "os", "security", "uem_client":
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if *budget <= 0 {
+			return
+		}
+		*budget--
+		path := prefix + k
+		raw := fields[k]
+		if len(raw) == 0 {
+			continue
+		}
+		switch raw[0] {
+		case '{':
+			types[path] = "object"
+			var child map[string]json.RawMessage
+			if json.Unmarshal(raw, &child) == nil {
+				tracePolicyFields(child, path+".", types, budget)
+			}
+		case '[':
+			types[path] = "array"
+			var sample [1]map[string]json.RawMessage
+			if json.Unmarshal(raw, &sample) == nil {
+				tracePolicyFields(sample[0], path+"[].", types, budget)
+			}
+		case '"':
+			types[path] = "string"
+		case 'n':
+			types[path] = "null"
+		case 't', 'f':
+			types[path] = "boolean"
+		default:
+			types[path] = "number"
+		}
+	}
+}

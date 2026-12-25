@@ -124,8 +124,13 @@ func authenticateATrust(
 		}
 	}
 	handler := challengeHandler(ctx, gateway, ask)
+	trace := newATrustPolicyTrace()
+	if trace != nil {
+		defer trace.file.Close()
+	}
 	for retry := false; ; retry = true {
 		sess := newATrustLoginSession(authHost, data, dial, ask, handler)
+		sess.trace = trace
 		defer sess.httpClient.CloseIdleConnections()
 		sess.serverVersionInfo = data.ServerVersionInfo
 		if settings.Save != nil && (data.DeviceID == "" || len(data.MACAddresses) == 0) {
@@ -328,6 +333,13 @@ func (s *atrustPwdSession) checkResourceAdmission(body []byte) error {
 			return nil
 		}
 		return s.envCheckError(step, code, result.Message, result.Data)
+	}
+	if s.trace != nil {
+		code, err := strconv.Atoi(response.Code.String())
+		if err != nil {
+			code = -1
+		}
+		s.trace.record("clientResource", response.Data, code)
 	}
 	if err := check("clientResource", response); err != nil {
 		return err

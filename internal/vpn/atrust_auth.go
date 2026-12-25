@@ -176,6 +176,7 @@ type atrustPwdSession struct {
 	signKey             []byte
 	ticket              string
 	envSummary          string
+	trace               *atrustPolicyTrace
 	serverVersionInfo   json.RawMessage
 	httpClient          *http.Client
 	ask                 func(context.Context, Challenge) (Answer, error)
@@ -718,6 +719,7 @@ func (s *atrustPwdSession) checkResponseData(step string, body []byte) (json.Raw
 	if err != nil {
 		return nil, fmt.Errorf("网关返回的%s响应格式无效", translateATrustStep(step))
 	}
+	s.trace.record(step, re.Data, code)
 	if code != 0 {
 		if step == "endpointStrategy" {
 			// The gateway may echo policy parameters or the ticket.
