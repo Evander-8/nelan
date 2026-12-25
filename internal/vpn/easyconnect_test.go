@@ -23,6 +23,33 @@ import (
 	"github.com/mythologyli/zju-connect/client/easyconnect"
 )
 
+func TestConnectEasyConnectSavedSessionTransientFailureIsNotExpired(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	saved, err := encodeEasyConnectSession(addr, "twf-saved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = Connect(ctx, Settings{
+		Protocol:   "easyconnect",
+		Gateway:    "https://" + addr,
+		Resume:     saved,
+		ResumeOnly: true,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected resume failure against closed port")
+	}
+	if errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("transient setup failure must not be reported as ErrSessionExpired: %v", err)
+	}
+}
+
 func TestNormalizeECDomainAndBuildResources(t *testing.T) {
 	if got := normalizeECDomain("*.Example.EDU."); got != "*.example.edu" {
 		t.Fatalf("normalizeECDomain wildcard = %q, want *.example.edu", got)

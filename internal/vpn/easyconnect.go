@@ -184,6 +184,9 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 			if loginCtx.Err() != nil {
 				return nil, localizeContextError(loginCtx.Err(), "登录或验证超时，请重新登录", "登录已取消")
 			}
+			if isEasyConnectSessionExpiredError(setupErr) {
+				return nil, ErrSessionExpired
+			}
 			return nil, localizeEasyConnectError(setupErr)
 		}
 		ipRes, _ := ec.IPResources()
@@ -256,13 +259,20 @@ func connectEasyConnect(ctx context.Context, settings Settings, ask func(context
 				_ = transport.Close()
 				return nil, resumeErr
 			}
+			expired := errors.Is(resumeErr, ErrSessionExpired)
 			if settings.ResumeOnly {
 				_ = transport.Close()
-				return nil, ErrSessionExpired
+				if expired {
+					return nil, ErrSessionExpired
+				}
+				return nil, resumeErr
 			}
 			if strings.TrimSpace(settings.Username) == "" || settings.Password == "" {
 				_ = transport.Close()
-				return nil, errors.New("已保存的 EasyConnect 会话已过期，请输入账号和密码重新登录")
+				if expired {
+					return nil, errors.New("已保存的 EasyConnect 会话已过期，请输入账号和密码重新登录")
+				}
+				return nil, resumeErr
 			}
 		}
 	}

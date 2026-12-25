@@ -304,6 +304,11 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		}
 		if errors.Is(err, context.Canceled) {
 			current.resume = slices.Clone(resume)
+		} else if profile.NormalizedProtocol() == store.ProtocolEasyConnect && !errors.Is(err, vpn.ErrSessionExpired) {
+			// Keep a saved EasyConnect TwfID across transient setup/network
+			// failures so the next retry can still resume it; only discard it
+			// once the gateway explicitly invalidates the session.
+			current.resume = slices.Clone(resume)
 		} else {
 			current.resume = s.preserveSessionWithoutSIDLocked(profile, resume)
 		}
