@@ -42,8 +42,7 @@ func (t *atrustPolicyTrace) record(step string, raw json.RawMessage, code int) {
 	tracePolicyFields(fields, "", types, &budget)
 	var checks []string
 	if step == "endpointStrategy" {
-		var items []atrustEnvItem
-		if json.Unmarshal(fields["env"], &items) == nil {
+		if items, err := atrustStrategyItems(raw); err == nil {
 			for _, item := range items[:min(len(items), 128)] {
 				checks = append(checks, atrustCheckLabel(item))
 			}
@@ -74,6 +73,10 @@ func tracePolicyFields(fields map[string]json.RawMessage, prefix string, types m
 	var keys []string
 	for k := range fields {
 		switch k {
+		case "reportItems", "featureCenter", "uemVirtualNet", "domain", "domainId", "domainInfo",
+			"netController", "settings", "clientOfflineCtl", "virtualDomainCtl",
+			"outboundRules", "inboundRules", "priority", "ruleType", "destination", "process":
+			keys = append(keys, k)
 		case "env", "failure", "name", "type", "bindId", "args", "params", "param", "arguments", "result", "reason", "policyCode", "policyId", "nextService", "uemSpace", "sdpPolicy", "data", "code", "clientOption", "virtualNet", "virtualNetwork", "virtualNetworkDomain", "networkDomain", "netDomain", "domainList", "defaultDomain", "policy", "rules", "ruleList", "inbound", "outbound", "action", "enable", "protocol", "ports", "addresses", "version", "timing", "sandboxType", "endpoint", "device", "os", "security", "uem_client":
 			keys = append(keys, k)
 		}

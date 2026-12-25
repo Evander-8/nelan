@@ -27,7 +27,7 @@ func TestATrustReportEnvUsesStrategy(t *testing.T) {
 		t.Fatal(err)
 	}
 	env, failed := atrustCollectEnv("dev-1", []string{"02:11:22:33:44:55"}, items)
-	if !slices.Equal(failed, []string{"endpoint.uem_client.version", "endpoint.sandboxType", "check-1", "check-2"}) {
+	if !slices.Equal(failed, []string{"endpoint.uem_client.version", "endpoint.sandboxType", "customCheck.check-1", "customCheck.check-2"}) {
 		t.Fatalf("failure = %v", failed)
 	}
 	for _, name := range append(failed, "endpoint.edr_agentid", "endpoint.client_ips", "endpoint.security.is_firewall_enabled", "customCheck") {
@@ -98,6 +98,7 @@ func TestATrustEndpointStrategyErrors(t *testing.T) {
 		{"empty code", 200, `{"code":""}`, "获取终端策略响应格式无效"},
 		{"bad function", 200, `{"code":0,"data":{"env":[{"type":"fn","name":"private"}]}}`, "终端策略格式无效"},
 		{"bad item", 200, `{"code":0,"data":{"env":[null]}}`, "终端策略格式无效"},
+		{"bad report item", 200, `{"code":0,"data":{"env":[],"reportItems":[null]}}`, "终端策略格式无效"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

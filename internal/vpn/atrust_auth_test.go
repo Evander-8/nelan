@@ -357,21 +357,19 @@ func TestATrustPasswordChangeStopsAtEndpointRejection(t *testing.T) {
 		case "/passport/v1/auth/psw":
 			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk","nextService":"auth/authCheck"}}`)
 		case "/controller/v1/public/endpointStrategy":
-			fmt.Fprint(w, `{"code":0,"data":{"env":[{"type":"var","name":"endpoint.mac_addresses"}]}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"reportItems":[{"type":"var","name":"endpoint.mac_addresses"}]}}`)
 		case "/controller/v1/public/reportEnv":
 			var body struct {
 				DeviceID string `json:"deviceId"`
 				Env      struct {
-					Endpoint struct {
-						MAC []string `json:"mac_addresses"`
-					} `json:"endpoint"`
+					MAC []string `json:"endpoint.mac_addresses"`
 				} `json:"env"`
 				Failure []string `json:"failure"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			if body.DeviceID != "dev-keep" || len(body.Env.Endpoint.MAC) != 1 || body.Env.Endpoint.MAC[0] != "02:11:22:33:44:55" || len(body.Failure) > 0 {
+			if body.DeviceID != "dev-keep" || len(body.Env.MAC) != 1 || body.Env.MAC[0] != "02:11:22:33:44:55" || len(body.Failure) > 0 {
 				t.Error("password change lost saved identity")
 			}
 			fmt.Fprint(w, `{"code":0}`)

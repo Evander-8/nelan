@@ -326,9 +326,15 @@ func (s *atrustPwdSession) checkResourceAdmission(body []byte) error {
 		if code == 0 {
 			return nil
 		}
-		// Optional modules may be unavailable on older gateways. Only
-		// explicit admission failures there invalidate the whole session.
+		// Older gateways may lack optional modules. Preserve explicit
+		// admission denials and don't treat a failed policy load as empty.
 		componentRequired := code == 75500000 && strings.Contains(strings.ToLower(result.Message), "virtual network domain component")
+		if step == "uemVirtualNet" && code != 73700002 && !componentRequired {
+			if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+				return nil
+			}
+			return fmt.Errorf("uemVirtualNet failed with code %d", code)
+		}
 		if step != "clientResource" && code != 73700002 && !componentRequired {
 			return nil
 		}
@@ -345,8 +351,9 @@ func (s *atrustPwdSession) checkResourceAdmission(body []byte) error {
 		return err
 	}
 	var resources struct {
-		SDP status `json:"sdpPolicy"`
-		UEM status `json:"uemSpace"`
+		SDP        status `json:"sdpPolicy"`
+		UEM        status `json:"uemSpace"`
+		VirtualNet status `json:"uemVirtualNet"`
 	}
 	if len(response.Data) > 0 && json.Unmarshal(response.Data, &resources) != nil {
 		return errors.New("网关返回的应用资源数据格式无效")
@@ -354,7 +361,13 @@ func (s *atrustPwdSession) checkResourceAdmission(body []byte) error {
 	if err := check("sdpPolicy", resources.SDP); err != nil {
 		return err
 	}
-	return check("uemSpace", resources.UEM)
+	if err := check("uemSpace", resources.UEM); err != nil {
+		return err
+	}
+	if err := check("uemVirtualNet", resources.VirtualNet); err != nil {
+		return err
+	}
+	return checkATrustVirtualNet(resources.VirtualNet.Data)
 }
 
 func (s *atrustPwdSession) clientAuthData(includeSID bool) (auth.ClientAuthData, string) {
@@ -474,13 +487,7 @@ func (s *atrustPwdSession) endpointStrategy(ctx context.Context) ([]atrustEnvIte
 	if err != nil {
 		return nil, err
 	}
-	var data struct {
-		Env []atrustEnvItem `json:"env"`
-	}
-	if len(raw) > 0 && json.Unmarshal(raw, &data) != nil {
-		return nil, errors.New("网关返回的终端策略格式无效")
-	}
-	return data.Env, nil
+	return atrustStrategyItems(raw)
 }
 
 func (s *atrustPwdSession) withCaptcha(ctx context.Context, process func(graphCheckCode string) (int, error)) error {
@@ -1264,6 +1271,9 @@ func (s *atrustPwdSession) clientResource(ctx context.Context) ([]byte, error) {
 			"appList":         map[string]any{},
 			"favoriteAppList": map[string]any{},
 			"featureCenter":   map[string]any{},
+			"uemVirtualNet": map[string]any{
+				"params": map[string]string{"action": "login"},
+			},
 			"uemSpace": map[string]any{
 				"params": map[string]string{"action": "login"},
 			},

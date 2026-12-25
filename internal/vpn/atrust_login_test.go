@@ -1,7 +1,6 @@
 package vpn
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -82,9 +81,10 @@ func TestAuthenticateATrustReportsRequestedEnv(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"code":0,"data":{"env":[
 				{"type":"var","name":"endpoint.os.family"},
-				{"type":"var","name":"endpoint.os.version"},
 				{"type":"var","name":"endpoint.device.type"},
-				{"type":"var","name":"endpoint.uem_client.secure_events"},
+				{"type":"var","name":"endpoint.uem_client.secure_events"}
+			],"reportItems":[
+				{"type":"var","name":"endpoint.os.version"},
 				{"type":"fn","name":"customCheck","bindId":"check1"}
 			]}}`)
 		case "/controller/v1/public/reportEnv":
@@ -97,6 +97,7 @@ func TestAuthenticateATrustReportsRequestedEnv(t *testing.T) {
 			var payload struct {
 				Ticket   string         `json:"ticket"`
 				DeviceID string         `json:"deviceId"`
+				AccessIP *string        `json:"accessIp"`
 				Timing   string         `json:"timing"`
 				Failure  []string       `json:"failure"`
 				Env      map[string]any `json:"env"`
@@ -108,21 +109,19 @@ func TestAuthenticateATrustReportsRequestedEnv(t *testing.T) {
 			if payload.Ticket != "tk-1" || payload.DeviceID != "dev-keep" || payload.Timing != "pre-login" {
 				t.Errorf("reportEnv envelope = %+v", payload)
 			}
-			if bytes.Contains(raw, []byte(`"accessIp":`)) {
-				t.Error("unexpected accessIp")
+			if payload.AccessIP == nil || *payload.AccessIP != "" {
+				t.Error("expected the pre-login accessIp placeholder")
 			}
-			if len(payload.Env) != 1 {
-				t.Error("unexpected extra report fields")
+			if len(payload.Env) != 5 || payload.Env["endpoint.device_id"] != payload.DeviceID || payload.Env["endpoint.mac_addresses"] == nil {
+				t.Error("unexpected report fields or device identity")
 			}
-			endpoint, _ := payload.Env["endpoint"].(map[string]any)
-			if device, _ := endpoint["device"].(map[string]any); device["type"] != "client" {
-				t.Errorf("nested endpoint.device = %#v", endpoint["device"])
+			if payload.Env["endpoint.device.type"] != "client" || payload.Env["endpoint"] != nil {
+				t.Error("expected flat endpoint variables")
 			}
-			osInfo, _ := endpoint["os"].(map[string]any)
-			if osInfo["family"] != atrustOSFamily() || osInfo["version"] == nil {
+			if payload.Env["endpoint.os.family"] != atrustOSFamily() || payload.Env["endpoint.os.version"] == nil {
 				t.Error("missing requested OS information")
 			}
-			if !slices.Equal(payload.Failure, []string{"endpoint.uem_client.secure_events", "check1"}) {
+			if !slices.Equal(payload.Failure, []string{"endpoint.uem_client.secure_events", "customCheck.check1"}) {
 				t.Errorf("uncollected environment checks = %v", payload.Failure)
 			}
 			wantSig := atrustHMAC(deriveTestSignKey("", "", ""), append([]byte(r.URL.RequestURI()), raw...))
@@ -136,6 +135,14 @@ func TestAuthenticateATrustReportsRequestedEnv(t *testing.T) {
 		case "/passport/v1/user/onlineInfo":
 			fmt.Fprint(w, `{"code":0,"data":{"username":"alice"}}`)
 		case "/controller/v1/user/clientResource":
+			var request struct {
+				Resources map[string]struct {
+					Params map[string]string `json:"params"`
+				} `json:"resourceType"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Resources["uemVirtualNet"].Params["action"] != "login" || request.Resources["uemSpace"].Params["action"] != "login" {
+				t.Error("expected independent virtual network and workspace resource requests")
+			}
 			fmt.Fprint(w, `{"code":0,"data":{"appList":{"data":{"appInfo":[]}}}}`)
 		default:
 			http.NotFound(w, r)
@@ -521,6 +528,14 @@ func TestATrustResourceAdmissionBeforeSessionExport(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"legacy", `{"data":{"appList":{"data":{}}}}`, ""},
 		{"optional module unavailable", `{"code":0,"data":{"uemSpace":{"code":404}}}`, ""},
+		{"virtual net unavailable", `{"code":0,"data":{"uemVirtualNet":{"code":404}}}`, ""},
+		{"virtual net rejected", `{"code":0,"data":{"uemVirtualNet":{"code":73700002,"data":{"reason":"EndpointVarsNotFound"}}}}`, "虚拟网络域策略"},
+		{"virtual net empty", `{"code":0,"data":{"uemVirtualNet":{"code":0,"data":{"domain":[],"policy":{}}}}}`, ""},
+		{"virtual net malformed", `{"code":0,"data":{"uemVirtualNet":{"data":{"domain":{},"policy":{}}}}}`, "虚拟网络域策略格式无效"},
+		{"virtual net missing default", `{"data":{"uemVirtualNet":{"data":{"domain":[{"domainId":"private"}],"policy":{"settings":{"defaultDomain":"unknown"}}}}}}`, "默认域"},
+		{"virtual net duplicate", `{"data":{"uemVirtualNet":{"data":{"domain":[{"domainId":"private"},{"domainId":"private"}],"policy":{"settings":{"defaultDomain":"private"}}}}}}`, "重复"},
+		{"virtual net assigned", `{"data":{"uemVirtualNet":{"data":{"domain":[{"domainId":"first"},{"domainId":"private","netController":{"settings":{"inboundRules":[],"outboundRules":[]}}}],"policy":{"settings":{"defaultDomain":"private"}}}}}}`, "2 个虚拟网络域"},
+		{"virtual net error", `{"data":{"uemVirtualNet":{"code":"51000","message":"private-policy"}}}`, "51000"},
 		{"policy accepted", `{"code":0,"data":{"uemSpace":{"code":"0"},"sdpPolicy":{"code":0}}}`, ""},
 		{"resource denied", `{"code":73700002,"data":{"reason":"EndpointVarsNotFound","policyCode":"L000001"}}`, "L000001"},
 		{"component required", `{"code":0,"data":{"uemSpace":{"code":"75500000","message":"Virtual network domain component required"}}}`, "虚拟网络域组件"},

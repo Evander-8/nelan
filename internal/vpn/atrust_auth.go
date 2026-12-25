@@ -639,12 +639,22 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	path := "/controller/v1/public/reportEnv?" + atrustParams(nil).Encode()
 	env, failure := atrustCollectEnv(s.deviceID, s.macAddresses, items)
 	s.envSummary = atrustEnvSummary(items, failure)
+	// Policy checks use literal dotted variable names. Preserve the legacy
+	// report for controllers that do not return any checks.
+	if len(items) == 0 {
+		env = atrustNestedEnv(env)
+	}
 	payload := map[string]any{
 		"ticket":   s.ticket,
 		"deviceId": s.deviceID,
-		"env":      atrustNestedEnv(env),
+		"env":      env,
 		"failure":  failure,
 		"timing":   "pre-login",
+	}
+	if len(items) > 0 {
+		// The reporter includes accessIp even before a controller-reported
+		// client address is available. A local adapter IP is not equivalent.
+		payload["accessIp"] = ""
 	}
 	rawReq, err := json.Marshal(payload)
 	if err != nil {

@@ -206,10 +206,7 @@ func atrustEnvSummary(items []atrustEnvItem, failure []string) string {
 	}
 	var names []string
 	for i, item := range items {
-		key := item.Name
-		if item.Type == "fn" {
-			key = item.BindID
-		}
+		key := item.failureKey()
 		if !missing[key] {
 			continue
 		}
@@ -332,6 +329,8 @@ func translateATrustStep(step string) string {
 		return "获取应用资源"
 	case "uemspace":
 		return "终端空间策略"
+	case "uemvirtualnet":
+		return "虚拟网络域策略"
 	case "sdppolicy":
 		return "访问策略"
 	case "onlineinfo":

@@ -19,12 +19,30 @@ func atrustRandMAC() string {
 	return net.HardwareAddr(raw).String()
 }
 
-// An endpointStrategy entry is either a variable or a check whose result
-// belongs to bindId. A gateway-supplied function is never executed locally.
+// The controller can split checks between two ordered lists. Keep the order
+// for failure diagnostics and never execute a gateway-supplied function.
+func atrustStrategyItems(raw json.RawMessage) ([]atrustEnvItem, error) {
+	var data struct {
+		Env         []atrustEnvItem `json:"env"`
+		ReportItems []atrustEnvItem `json:"reportItems"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &data) != nil {
+		return nil, errors.New("网关返回的终端策略格式无效")
+	}
+	return append(data.Env, data.ReportItems...), nil
+}
+
 type atrustEnvItem struct {
 	Name   string `json:"name"`
 	Type   string `json:"type"`
 	BindID string `json:"bindId"`
+}
+
+func (item atrustEnvItem) failureKey() string {
+	if item.BindID != "" {
+		return item.Name + "." + item.BindID
+	}
+	return item.Name
 }
 
 func (item *atrustEnvItem) UnmarshalJSON(raw []byte) error {
@@ -96,12 +114,10 @@ func atrustCollectEnv(deviceID string, macAddresses []string, items []atrustEnvI
 	failure := make([]string, 0)
 	seen := make(map[string]bool)
 	for _, item := range items {
-		key := item.Name
-		if item.Type == "fn" {
-			key = item.BindID
-		} else if _, ok := env[key]; ok {
+		if _, ok := env[item.Name]; ok && item.Type != "fn" {
 			continue
 		}
+		key := item.failureKey()
 		if !seen[key] {
 			seen[key] = true
 			failure = append(failure, key)
@@ -111,7 +127,7 @@ func atrustCollectEnv(deviceID string, macAddresses []string, items []atrustEnvI
 	return env, failure
 }
 
-// Serialize each endpoint value once, under its nested path.
+// Gateways without a strategy use the legacy nested identity envelope.
 func atrustNestedEnv(env map[string]any) map[string]any {
 	report := make(map[string]any)
 	endpoint := make(map[string]any)
