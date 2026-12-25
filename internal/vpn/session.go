@@ -28,7 +28,7 @@ type Settings struct {
 	Protocol                                           string
 	ResumeOnly                                         bool
 	Gateway, Method, Username, Password, Domain, Phone string
-	HIDMAC, HIDHostname                                string
+	HID, HIDMAC, HIDHostname                           string
 	HIDRegister                                        bool
 	SPA                                                string
 	Resume                                             []byte

@@ -338,9 +338,27 @@ func (e *HIDApprovalPendingError) Error() string {
 func (e *HIDApprovalPendingError) Unwrap() error { return ErrHIDApprovalPending }
 
 type easyConnectHIDOptions struct {
+	HID        string
 	MACAddress string
 	Hostname   string
 	Register   bool
+}
+
+// NormalizeHID validates and normalizes an explicit EasyConnect auth/hid value.
+func NormalizeHID(raw string) (string, error) {
+	hid := strings.TrimSpace(raw)
+	if hid == "" {
+		return "", nil
+	}
+	if len(hid) > 128 || !utf8.ValidString(hid) || strings.ContainsFunc(hid, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) {
+		return "", errors.New("硬件特征码无效，请输入 1 至 128 个不含空格或控制字符的字符")
+	}
+	if _, err := hex.DecodeString(hid); err == nil {
+		return strings.ToUpper(hid), nil
+	}
+	return hid, nil
 }
 
 // DetectLocalHIDDefaults returns a best-effort local MAC address (hyphen-separated)
@@ -486,10 +504,18 @@ func (o easyConnectHIDOptions) form(preferredIP net.IP) (url.Values, string, str
 	}
 	// Matches EasyConnect M7.6.8R2's MAC branch (Mythologyli/zju-connect#170):
 	// MD5 of raw 6 address bytes, uppercased hex. Used strictly for wire compatibility.
-	digest := md5.Sum(mac)
+	// An explicit HID overrides the derived value so an already-bound device can be reused.
+	hidValue, err := NormalizeHID(o.HID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if hidValue == "" {
+		digest := md5.Sum(mac)
+		hidValue = strings.ToUpper(hex.EncodeToString(digest[:]))
+	}
 	formattedMAC := formatHIDMAC(mac)
 	return url.Values{
-		"hid":        {strings.ToUpper(hex.EncodeToString(digest[:]))},
+		"hid":        {hidValue},
 		"hostname":   {base64.StdEncoding.EncodeToString([]byte(hostname))},
 		"macaddress": {formattedMAC},
 	}, formattedMAC, hostname, nil
@@ -512,9 +538,12 @@ type ecAuthResponse struct {
 	CSRFRandCode string   `xml:"CSRF_RAND_CODE"`
 	RandomImage  string   `xml:"RndImg"`
 	VPNVersion   string   `xml:"VPNVERSION"`
-	PWPErrorCode string   `xml:"pwpErrorCode"`
-	PWPRemain    string   `xml:"pwdRemaintm"`
-	PswMask      string   `xml:"PswMask"`
+	PWPErrorCode    string   `xml:"pwpErrorCode"`
+	PWPRemain       string   `xml:"pwdRemaintm"`
+	PswMask         string   `xml:"PswMask"`
+	IsInPeriod      string   `xml:"IS_IN_PERIOD"`
+	SmsSendInterval string   `xml:"SmsSendInterval"`
+	CurrentPhone    string   `xml:"CURRENT_PHONE"`
 }
 
 func (r ecAuthResponse) failure(stage string) error {
@@ -601,6 +630,7 @@ func authenticateEasyConnect(ctx context.Context, server string, settings Settin
 		username: settings.Username,
 		password: settings.Password,
 		hid: easyConnectHIDOptions{
+			HID:        settings.HID,
 			MACAddress: settings.HIDMAC,
 			Hostname:   settings.HIDHostname,
 			Register:   settings.HIDRegister,
@@ -636,6 +666,7 @@ func changePasswordEasyConnect(ctx context.Context, settings Settings, req Passw
 		username: settings.Username,
 		password: req.OldPassword,
 		hid: easyConnectHIDOptions{
+			HID:        settings.HID,
 			MACAddress: settings.HIDMAC,
 			Hostname:   settings.HIDHostname,
 			Register:   settings.HIDRegister,
@@ -1207,14 +1238,14 @@ func (a *easyConnectAuthenticator) loginAuthAndPassword(ctx context.Context) err
 	return a.handleAuthResponse(reply)
 }
 
-func (a *easyConnectAuthenticator) confirmHIDRegistration(ctx context.Context, macUsed, hostUsed string) (bool, error) {
+func (a *easyConnectAuthenticator) confirmHIDRegistration(ctx context.Context, hidUsed, macUsed, hostUsed, reason string) (bool, error) {
 	if a.hid.Register {
 		return true, nil
 	}
 	if a.ask == nil {
 		return false, nil
 	}
-	msg := fmt.Sprintf("此设备尚未在 EasyConnect 网关绑定，提交后需等待管理员审批。\n\n设备 MAC：%s\n设备主机名：%s\n\n是否使用上述信息提交设备绑定申请？", macUsed, hostUsed)
+	msg := fmt.Sprintf("此设备尚未在 EasyConnect 网关绑定，提交后需等待管理员审批。\n\n触发原因：%s\n硬件特征码：%s\n设备 MAC：%s\n设备主机名：%s\n\n是否使用上述信息提交设备绑定申请？", reason, hidUsed, macUsed, hostUsed)
 	ans, err := a.ask(ctx, Challenge{
 		Kind:     "confirm",
 		CodeKind: "hid-register",
@@ -1231,6 +1262,7 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	if err != nil {
 		return err
 	}
+	hidUsed := form.Get("hid")
 	config, err := a.requestAuth(ctx, "/por/hardid.csp?manual_submit=1&apiversion=1", nil)
 	if err != nil {
 		return fmt.Errorf("获取硬件认证配置失败：%w", err)
@@ -1243,11 +1275,12 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	}
 
 	path := "/por/login_hid.csp?manual_submit=1&apiversion=1"
+	submitted := false
 	switch strings.TrimSpace(config.Result) {
 	case "1":
 		// Gateway requests binding registration directly; confirm before submitting.
 		if !*registrationAttempted {
-			confirmed, confirmErr := a.confirmHIDRegistration(ctx, macUsed, hostUsed)
+			confirmed, confirmErr := a.confirmHIDRegistration(ctx, hidUsed, macUsed, hostUsed, "hardid.csp 返回 Result=1")
 			if confirmErr != nil {
 				return confirmErr
 			}
@@ -1255,6 +1288,7 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 				return fmt.Errorf("%w（MAC %s）：已取消提交，或可在接入点「硬件认证」中开启自动申请", ErrHIDRegistrationRequired, macUsed)
 			}
 			path = "/por/submithid.csp?apiversion=1"
+			submitted = true
 			*registrationAttempted = true
 		} else {
 			form.Set("ignore", "0")
@@ -1274,7 +1308,15 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	}
 
 	if reply.ErrorCode == ecHIDCodeVerificationFailed && !*registrationAttempted {
-		confirmed, confirmErr := a.confirmHIDRegistration(ctx, macUsed, hostUsed)
+		reason := fmt.Sprintf("login_hid.csp 错误码 %s", reply.ErrorCode)
+		detailText := reply.Message
+		if strings.TrimSpace(detailText) == "" {
+			detailText = reply.Note
+		}
+		if detail := sanitizeDetail(detailText, 80); detail != "" {
+			reason += "（" + detail + "）"
+		}
+		confirmed, confirmErr := a.confirmHIDRegistration(ctx, hidUsed, macUsed, hostUsed, reason)
 		if confirmErr != nil {
 			return confirmErr
 		}
@@ -1282,6 +1324,7 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 			return fmt.Errorf("%w（MAC %s，错误码 %s）：已取消提交，或可在接入点「硬件认证」中开启自动申请", ErrHIDRegistrationRequired, macUsed, reply.ErrorCode)
 		}
 		*registrationAttempted = true
+		submitted = true
 		// submithid.csp accepts only hid, hostname and macaddress (no ignore or manual_submit).
 		form.Del("ignore")
 		reply, err = a.requestAuth(ctx, "/por/submithid.csp?apiversion=1", form)
@@ -1294,6 +1337,15 @@ func (a *easyConnectAuthenticator) loginHID(ctx context.Context, registrationAtt
 	}
 
 	if reply.ErrorCode != ecHIDCodeSubmitted && reply.ErrorCode != ecHIDCodeApprovalPending {
+		// Official dto.js authData treats ErrorCode=1 on submithid.csp as success
+		// (or next-factor transition when NextService is set) regardless of Result.
+		if submitted && strings.TrimSpace(reply.ErrorCode) == "1" && reply.Result != "1" && reply.Result != "2" {
+			if strings.TrimSpace(reply.NextService) != "" || (strings.TrimSpace(reply.NextAuth) != "" && strings.TrimSpace(reply.NextAuth) != "-1") {
+				reply.Result = "2"
+			} else {
+				reply.Result = "1"
+			}
+		}
 		return a.handleAuthResponse(reply)
 	}
 	message := reply.Note
@@ -1458,7 +1510,10 @@ func (a *easyConnectAuthenticator) loginSMS(ctx context.Context) error {
 		return fmt.Errorf("请求短信验证码失败：%w", err)
 	}
 	raw := string(data)
-	if !strings.Contains(raw, "验证码已发送到您的手机") && !strings.Contains(raw, "请输入验证码：") && !strings.Contains(raw, "<USER_PHONE>") {
+	alreadySent := strings.Contains(raw, "验证码已发送到您的手机") || strings.Contains(raw, "请输入验证码：")
+	var phoneReply ecAuthResponse
+	parsed := xml.Unmarshal(data, &phoneReply) == nil
+	if !alreadySent && !strings.Contains(raw, "<USER_PHONE>") {
 		if handled, herr := a.continueAuth(data); handled {
 			return herr
 		}
@@ -1470,9 +1525,42 @@ func (a *easyConnectAuthenticator) loginSMS(ctx context.Context) error {
 	if a.ask == nil {
 		return errors.New("网关要求短信验证码，但当前不支持交互验证")
 	}
+	if parsed && phoneReply.TwfID != "" {
+		a.twfID = phoneReply.TwfID
+	}
+	// Official auth_sms.js uses login_sms.csp to fetch SMS config and calls
+	// post_sms.csp to trigger sending the verification code.
+	if !alreadySent && parsed && strings.TrimSpace(phoneReply.ErrorCode) == "1" && strings.TrimSpace(phoneReply.IsInPeriod) != "1" {
+		phoneIndex := "0"
+		if idx := strings.TrimSpace(phoneReply.CurrentPhone); idx != "" {
+			if n, err := strconv.Atoi(idx); err == nil && n >= 0 {
+				phoneIndex = strconv.Itoa(n)
+			}
+		}
+		sendForm := url.Values{
+			"phone_number": {""},
+			"phone_index":  {phoneIndex},
+		}
+		sendData, err := a.doRequest(ctx, "/por/post_sms.csp?apiversion=1", sendForm)
+		if err != nil {
+			return fmt.Errorf("发送短信验证码失败：%w", err)
+		}
+		var sendReply ecAuthResponse
+		if xml.Unmarshal(sendData, &sendReply) == nil {
+			if sendReply.TwfID != "" {
+				a.twfID = sendReply.TwfID
+			}
+			if sendReply.ErrorCode != "" && sendReply.ErrorCode != "1" {
+				return sendReply.failure("发送短信验证码")
+			}
+		} else {
+			if formatted := formatEasyConnectXMLDetail("发送短信验证码失败", string(sendData)); formatted != "" {
+				return errors.New(formatted)
+			}
+		}
+	}
 	msg := "请输入短信验证码"
-	var phoneReply ecAuthResponse
-	if xml.Unmarshal(data, &phoneReply) == nil {
+	if parsed {
 		if phone := sanitizeDetail(phoneReply.UserPhone, 32); phone != "" {
 			msg = "请输入发送到 " + phone + " 的短信验证码"
 		}
