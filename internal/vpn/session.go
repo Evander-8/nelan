@@ -190,12 +190,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 		return nil, errors.New("无法序列化登录会话")
 	}
 	c := atrust.NewClient(atrust.ClientOptions{
-		Session: atrust.SessionOptions{
-			Username:     loginResult.Username,
-			SID:          loginResult.SID,
-			DeviceID:     loginResult.ClientData.DeviceID,
-			MACAddresses: loginResult.ClientData.MACAddresses,
-		},
+		Session:        loginResult.sessionOptions(),
 		UnderlayDialer: &atrustUnderlayDialer{base: transport, dial: dial},
 	})
 	s.client = c
@@ -590,7 +585,11 @@ func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (
 		if errors.Is(err, ErrSessionExpired) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("接入点无法连接目标 %s", target.Address())
+		message := fmt.Sprintf("接入点无法连接目标 %s", target.Address())
+		if detail := sanitizeDetail(err.Error(), 200); detail != "" {
+			message += "：" + detail
+		}
+		return nil, errors.New(message)
 	}
 	return conn, nil
 }
