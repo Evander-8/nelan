@@ -10,8 +10,6 @@ nelan 是面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面�
 
 [![nelan 首页](docs/home.png)](docs/home.png)
 
-截图使用示例数据，网关、账号和应用名称均为虚构。
-
 ## 功能
 
 - 在同一窗口保存并同时连接多个 aTrust 或 EasyConnect 接入点。支持启动自动登录、会话保活和断开后自动重连，断开通知与更新通知分别控制。
