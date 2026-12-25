@@ -41,10 +41,30 @@ func (t *atrustPolicyTrace) record(step string, raw json.RawMessage, code int) {
 	budget := 192
 	tracePolicyFields(fields, "", types, &budget)
 	var checks []string
+	// Ordinals are local to this response. They identify repeated checks
+	// without recording custom names, binding IDs or stable fingerprints.
+	type checkGroup struct {
+		Source  string `json:"source"`
+		Name    int    `json:"nameGroup"`
+		Binding int    `json:"bindingGroup,omitempty"`
+	}
+	var groups []checkGroup
 	if step == "endpointStrategy" {
 		if items, err := atrustStrategyItems(raw); err == nil {
+			names, bindings := map[string]int{}, map[string]int{}
 			for _, item := range items[:min(len(items), 128)] {
 				checks = append(checks, atrustCheckLabel(item))
+				if names[item.Name] == 0 {
+					names[item.Name] = len(names) + 1
+				}
+				if item.BindID != "" && bindings[item.BindID] == 0 {
+					bindings[item.BindID] = len(bindings) + 1
+				}
+				source := "env"
+				if item.fromReportItems {
+					source = "reportItems"
+				}
+				groups = append(groups, checkGroup{source, names[item.Name], bindings[item.BindID]})
 			}
 		}
 	}
@@ -63,7 +83,8 @@ func (t *atrustPolicyTrace) record(step string, raw json.RawMessage, code int) {
 		Status string            `json:"status"`
 		Fields map[string]string `json:"fields"`
 		Checks []string          `json:"checks,omitempty"`
-	}{step, status, types, checks})
+		Groups []checkGroup      `json:"groups,omitempty"`
+	}{step, status, types, checks, groups})
 }
 
 func tracePolicyFields(fields map[string]json.RawMessage, prefix string, types map[string]string, budget *int) {

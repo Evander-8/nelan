@@ -638,7 +638,7 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	}
 	path := "/controller/v1/public/reportEnv?" + atrustParams(nil).Encode()
 	env, failure := atrustCollectEnv(s.deviceID, s.macAddresses, items)
-	s.envSummary = atrustEnvSummary(items, failure)
+	s.envSummary = atrustEnvSummary(items, env, len(failure))
 	// Policy checks use literal dotted variable names. Preserve the legacy
 	// report for controllers that do not return any checks.
 	if len(items) == 0 {
@@ -690,7 +690,9 @@ func (s *atrustPwdSession) reportEnv(ctx context.Context) error {
 	if json.Unmarshal(data, &ack) == nil {
 		switch ack.Reason {
 		case "EndpointVarsNotFound", "EndpointVarsIncompleted":
-			s.envSummary += "，上报响应提示 " + ack.Reason
+			// The UI bounds gateway details. Keep the acknowledgement ahead
+			// of the optional check labels so the reason remains visible.
+			s.envSummary = "上报响应提示 " + ack.Reason + "，" + s.envSummary
 		}
 	}
 	return nil

@@ -36,6 +36,10 @@ func TestATrustPolicyTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := string(raw)
+	if !strings.Contains(result, `"source":"reportItems","nameGroup":3,"bindingGroup":1`) ||
+		!strings.Contains(result, `"source":"env","nameGroup":1}`) {
+		t.Fatal("missing anonymous endpoint check groups")
+	}
 	if strings.Contains(result, "private") || strings.Contains(result, "ticket") || strings.Count(result, "\n") != 3 {
 		t.Fatal("unexpected trace content")
 	}

@@ -29,13 +29,22 @@ func atrustStrategyItems(raw json.RawMessage) ([]atrustEnvItem, error) {
 	if len(raw) > 0 && json.Unmarshal(raw, &data) != nil {
 		return nil, errors.New("网关返回的终端策略格式无效")
 	}
+	for i := range data.ReportItems {
+		data.ReportItems[i].fromReportItems = true
+	}
 	return append(data.Env, data.ReportItems...), nil
 }
 
 type atrustEnvItem struct {
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	BindID string `json:"bindId"`
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	BindID          string `json:"bindId"`
+	fromReportItems bool
+}
+
+func (item atrustEnvItem) collected(env map[string]any) bool {
+	_, ok := env[item.Name]
+	return ok && item.Type != "fn"
 }
 
 func (item atrustEnvItem) failureKey() string {
@@ -114,7 +123,7 @@ func atrustCollectEnv(deviceID string, macAddresses []string, items []atrustEnvI
 	failure := make([]string, 0)
 	seen := make(map[string]bool)
 	for _, item := range items {
-		if _, ok := env[item.Name]; ok && item.Type != "fn" {
+		if item.collected(env) {
 			continue
 		}
 		key := item.failureKey()

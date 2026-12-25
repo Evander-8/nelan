@@ -176,6 +176,12 @@ func atrustCheckLabel(item atrustEnvItem) string {
 		return "函数（名称已隐藏）"
 	}
 	name := item.Name
+	switch name {
+	case "endpoint.uem_client.application.skip_check_sandbox_web_resource",
+		"endpoint.uem_client.application.skip_check_platform_sandbox_web_resource",
+		"endpoint.uem_client.application.skip_check_virtualnet_web_resource":
+		return "变量 " + name
+	}
 	if canonical := atrustEnvAliases[name]; canonical != "" {
 		name = canonical
 	}
@@ -193,32 +199,35 @@ func atrustCheckLabel(item atrustEnvItem) string {
 	return "变量（名称已隐藏）"
 }
 
-func atrustEnvSummary(items []atrustEnvItem, failure []string) string {
+// Count the requested checks before the wire format coalesces duplicate keys.
+// Bound checks can share a name, and distinct names can share a failure key.
+func atrustEnvSummary(items []atrustEnvItem, env map[string]any, failureCount int) string {
 	if len(items) == 0 {
 		return "网关未返回终端检查项"
 	}
-	if len(failure) == 0 {
-		return fmt.Sprintf("已上报网关列出的 %d 项检查", len(items))
-	}
-	missing := make(map[string]bool, len(failure))
-	for _, key := range failure {
-		missing[key] = true
-	}
+	var collected, bound, supplemental int
+	missing := make(map[string]bool)
 	var names []string
 	for i, item := range items {
-		key := item.failureKey()
-		if !missing[key] {
+		if item.fromReportItems {
+			supplemental++
+		}
+		if item.collected(env) {
+			collected++
 			continue
 		}
-		delete(missing, key)
-		names = append(names, fmt.Sprintf("第 %d 项为%s", i+1, atrustCheckLabel(item)))
-		if len(names) == 2 {
-			break
+		if item.BindID != "" {
+			bound++
 		}
+		if !missing[item.Name] && len(names) < 2 {
+			names = append(names, fmt.Sprintf("第 %d 项为%s", i+1, atrustCheckLabel(item)))
+		}
+		missing[item.Name] = true
 	}
-	summary := fmt.Sprintf("网关下发 %d 项检查，本机有 %d 项未能采集", len(items), len(failure))
-	if len(names) > 0 {
-		summary += "（" + strings.Join(names, "、") + "）"
+	summary := fmt.Sprintf("检查 %d 条（env %d，reportItems %d），已采集 %d 条", len(items), len(items)-supplemental, supplemental, collected)
+	if len(missing) > 0 {
+		summary += fmt.Sprintf("，未采集 %d 条（%d 个不同名称，%d 条带绑定 ID），上报缺项 %d 条。%s",
+			len(items)-collected, len(missing), bound, failureCount, strings.Join(names, "、"))
 	}
 	return summary
 }
@@ -248,7 +257,7 @@ func (s *atrustPwdSession) envCheckError(step string, code int, message string, 
 		if s.envSummary != "" {
 			diagnostic += "，" + s.envSummary
 		}
-		message = diagnostic + "。请联系管理员核对准入策略，或使用官方 aTrust 客户端登录"
+		message = "请管理员核对准入策略。" + diagnostic
 	}
 	return fmt.Errorf("%s failed with code %d: %s", step, code, message)
 }

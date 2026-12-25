@@ -58,10 +58,10 @@ func TestATrustEndpointVarsNotFoundSummary(t *testing.T) {
 		{atrustEnvItem{Name: "endpoint.internet_ip"}, "变量 endpoint.internet_ip"},
 	} {
 		items := []atrustEnvItem{{Name: "endpoint.os.arch"}, tc.item, tc.item}
-		_, failed := atrustCollectEnv("private-device", nil, items)
-		s := atrustPwdSession{envSummary: atrustEnvSummary(items, failed)}
+		env, failed := atrustCollectEnv("private-device", nil, items)
+		s := atrustPwdSession{envSummary: atrustEnvSummary(items, env, len(failed))}
 		_, err := s.checkResponseData("authCheck", []byte(`{"code":73700002,"message":"acl check not passed(‘L000001’): EndpointVarsNotFound"}`))
-		want := "网关下发 3 项检查，本机有 1 项未能采集（第 2 项为" + tc.want + "）"
+		want := "上报缺项 1 条。第 2 项为" + tc.want
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "endpoint.edr_agentid") {
 			t.Errorf("expected %q without private data, got %v", want, err)
 		}
@@ -80,6 +80,38 @@ func TestATrustReportEnvNoStrategy(t *testing.T) {
 		if _, ok := env[key]; ok {
 			t.Errorf("unrequested %s included", key)
 		}
+	}
+}
+
+func TestATrustBoundCheckCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		distinctNames, distinctBindings int
+		want                            string
+	}{
+		{"one name with nine bindings", 1, 9, "未采集 9 条（1 个不同名称，9 条带绑定 ID），上报缺项 9 条"},
+		{"nine repeated checks", 1, 1, "未采集 9 条（1 个不同名称，9 条带绑定 ID），上报缺项 1 条"},
+		{"nine distinct names", 9, 1, "未采集 9 条（9 个不同名称，9 条带绑定 ID），上报缺项 9 条"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checks []atrustEnvItem
+			for i := 0; i < 9; i++ {
+				checks = append(checks, atrustEnvItem{Type: "var", Name: fmt.Sprintf("private-name-%d", i%tc.distinctNames), BindID: fmt.Sprintf("private-binding-%d", i%tc.distinctBindings)})
+			}
+			raw, err := json.Marshal(map[string]any{"env": checks[:7], "reportItems": checks[7:]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := atrustStrategyItems(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, failed := atrustCollectEnv("private-device", nil, items)
+			summary := atrustEnvSummary(items, env, len(failed))
+			if !strings.Contains(summary, "检查 9 条（env 7，reportItems 2），已采集 0 条") || !strings.Contains(summary, tc.want) || strings.Contains(summary, "private") {
+				t.Fatalf("unexpected summary: %s", summary)
+			}
+		})
 	}
 }
 
