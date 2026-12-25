@@ -110,6 +110,9 @@ func TestProfileSPACredentialsPersistAndReachVPN(t *testing.T) {
 		if settings.SPA != "j7vU-uv2V-GrJu" {
 			t.Fatalf("vpn.Settings.SPA = %q", settings.SPA)
 		}
+		if settings.AutoCaptureBrowser {
+			t.Fatal("SPA profile must not enable browser auto-capture")
+		}
 	case <-time.After(time.Second):
 		t.Fatal("connector was not called")
 	}

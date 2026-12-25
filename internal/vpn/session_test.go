@@ -403,3 +403,71 @@ func TestConnectCanceledAndNilSessionClose(t *testing.T) {
 		}
 	})
 }
+
+func TestChallengeHandlerExternalLoginResolvesRelativeURL(t *testing.T) {
+	gateway, _ := url.Parse("https://vpn.example.org")
+	var shownURL string
+	handler := challengeHandler(context.Background(), gateway, func(_ context.Context, c Challenge) (Answer, error) {
+		shownURL = c.URL
+		return Answer{Text: "https://vpn.example.org:443/passport/v1/auth/cas?sfDomain=cas1&ticket=ST-1"}, nil
+	})
+	resp, err := handler.HandleExternalLogin(authchallenge.ExternalLoginChallenge{
+		Kind:     authchallenge.ExternalLoginCAS,
+		LoginURL: "/passport/v1/public/casLogin?sfDomain=cas1",
+	})
+	if err != nil {
+		t.Fatalf("HandleExternalLogin relative URL failed: %v", err)
+	}
+	if shownURL != "https://vpn.example.org/passport/v1/public/casLogin?sfDomain=cas1" {
+		t.Fatalf("shown URL = %q", shownURL)
+	}
+	if resp.CallbackURL != "https://vpn.example.org:443/passport/v1/auth/cas?sfDomain=cas1&ticket=ST-1" {
+		t.Fatalf("callback URL = %q", resp.CallbackURL)
+	}
+
+	customPortGateway, _ := url.Parse("https://vpn.example.org:8443")
+	resolved, err := resolveExternalLoginURL("/passport/v1/public/casLogin?sfDomain=cas1", customPortGateway)
+	if err != nil || resolved.String() != "https://vpn.example.org:8443/passport/v1/public/casLogin?sfDomain=cas1" {
+		t.Fatalf("custom port resolve = %v, %v", resolved, err)
+	}
+
+	trimmedRel, err := resolveExternalLoginURL("  /passport/v1/public/casLogin?sfDomain=cas1  ", gateway)
+	if err != nil || trimmedRel.String() != "https://vpn.example.org/passport/v1/public/casLogin?sfDomain=cas1" {
+		t.Fatalf("trimmed relative resolve = %v, %v", trimmedRel, err)
+	}
+
+	abs, err := resolveExternalLoginURL("  https://sso.example.org/login  ", gateway)
+	if err != nil || abs.String() != "https://sso.example.org/login" {
+		t.Fatalf("absolute https resolve = %v, %v", abs, err)
+	}
+
+	for _, bad := range []string{
+		"",
+		"http://vpn.example.org/passport/v1/public/casLogin",
+		"https://:443/passport/v1/public/casLogin",
+		"https://:/passport/v1/public/casLogin",
+		"//evil.example/passport/v1/public/casLogin",
+		`/\evil.example/passport/v1/public/casLogin`,
+		"passport/v1/public/casLogin",
+		"javascript:alert(1)",
+		"https://user@vpn.example.org/login",
+	} {
+		if got, err := resolveExternalLoginURL(bad, gateway); err == nil {
+			t.Errorf("resolveExternalLoginURL(%q) = %q, want error", bad, got)
+		}
+	}
+	for _, badGateway := range []*url.URL{
+		nil,
+		{Scheme: "http", Host: "vpn.example.org"},
+		{Scheme: "https", Host: ":443"},
+		{Scheme: "https", Host: ":"},
+	} {
+		if got, err := resolveExternalLoginURL("/passport/v1/public/casLogin", badGateway); err == nil {
+			t.Errorf("resolveExternalLoginURL with bad gateway %v = %q, want error", badGateway, got)
+		}
+	}
+	if sameGateway(nil, gateway) || sameGateway(gateway, nil) ||
+		sameGateway(&url.URL{Scheme: "https", Host: ":443"}, &url.URL{Scheme: "https", Host: ""}) {
+		t.Fatalf("sameGateway accepted nil or empty hostname")
+	}
+}
