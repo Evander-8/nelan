@@ -388,3 +388,38 @@ func TestSPAAuthConfigHandshake(t *testing.T) {
 		})
 	}
 }
+
+func TestDetectGatewayFirstAuthMatchesLoginURL(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"code":0,"data":{
+			"firstAuth":[" /passport/v1/public/casLogin?sfDomain=cas1 "],
+			"defaultDomain":"local",
+			"domains":["cas1","cas2","local"],
+			"authServerInfoList":[
+				{"authType":"auth/cas","loginDomain":"cas1","authName":"统一认证登录","loginUrl":" /passport/v1/public/casLogin?sfDomain=cas1 "},
+				{"authType":"auth/cas","loginDomain":"cas2","authName":"备用认证","loginUrl":"/passport/v1/public/casLogin?sfDomain=cas2"},
+				{"authType":"auth/psw","loginDomain":"local","authName":"运维账号登录","loginUrl":""}
+			]
+		}}`)
+	}))
+	defer server.Close()
+	trustTestServerCert(t, server)
+
+	config, err := DetectGateway(t.Context(), server.URL)
+	if err != nil {
+		t.Fatalf("DetectGateway failed: %v", err)
+	}
+	if len(config.Options) != 1 {
+		t.Fatalf("options = %+v, want 1 matched CAS option", config.Options)
+	}
+	opt, ok := config.Choose("auth/cas", "")
+	if !ok || opt.LoginDomain != "cas1" || opt.loginURL != "/passport/v1/public/casLogin?sfDomain=cas1" || !opt.Supported {
+		t.Fatalf("Choose(auth/cas) = %+v, %v", opt, ok)
+	}
+	if _, ok := config.Choose("auth/psw", "local"); ok {
+		t.Fatalf("unexpected non-primary local password source matched")
+	}
+	if _, ok := config.Choose("auth/cas", "cas2"); ok {
+		t.Fatalf("unexpected non-primary CAS source matched")
+	}
+}

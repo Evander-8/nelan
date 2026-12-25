@@ -27,6 +27,7 @@ import (
 type Settings struct {
 	Protocol                                           string
 	ResumeOnly                                         bool
+	AutoCaptureBrowser                                 bool
 	Gateway, Method, Username, Password, Domain, Phone string
 	HIDMAC, HIDHostname                                string
 	HIDRegister                                        bool
@@ -35,6 +36,10 @@ type Settings struct {
 	Save                                               func([]byte) error
 	OnPasswordChanged                                  func(newPassword string)
 	OnAccountRenamed                                   func(username, newPassword string) error
+}
+
+func (s Settings) shouldAutoCaptureBrowser() bool {
+	return s.AutoCaptureBrowser && strings.TrimSpace(s.SPA) == ""
 }
 
 // PasswordChangeRequest carries credentials for a voluntary in-app password change.
@@ -197,7 +202,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
 		ServerAddress: gateway.Hostname(), ServerPort: port,
 		ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
-		ChallengeHandler: challengeHandler(loginCtx, gateway, ask),
+		ChallengeHandler: newChallengeHandler(loginCtx, gateway, settings.shouldAutoCaptureBrowser(), ask),
 	})
 	if err != nil {
 		_ = s.Close()
@@ -240,7 +245,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 }
 
 func isHTTPS(address *url.URL) bool {
-	return address != nil && address.Scheme == "https" && address.Host != "" && address.User == nil && address.Opaque == ""
+	return address != nil && address.Scheme == "https" && address.Host != "" && address.Hostname() != "" && address.User == nil && address.Opaque == ""
 }
 
 var gatewayDNSName = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
@@ -335,6 +340,10 @@ func codeChallengeMessage(c authchallenge.CodeChallenge) string {
 }
 
 func challengeHandler(ctx context.Context, gateway *url.URL, ask func(context.Context, Challenge) (Answer, error)) authchallenge.Handler {
+	return newChallengeHandler(ctx, gateway, false, ask)
+}
+
+func newChallengeHandler(ctx context.Context, gateway *url.URL, autoCapture bool, ask func(context.Context, Challenge) (Answer, error)) authchallenge.Handler {
 	prompt := func(challenge Challenge) (Answer, error) {
 		if ask == nil {
 			return Answer{}, errors.New("登录需要用户验证")
@@ -371,43 +380,82 @@ func challengeHandler(ctx context.Context, gateway *url.URL, ask func(context.Co
 			return authchallenge.ClickCaptchaResponse{Points: points, Width: answer.Width, Height: answer.Height}, err
 		},
 		ExternalLogin: func(c authchallenge.ExternalLoginChallenge) (authchallenge.ExternalLoginResponse, error) {
-			login, err := url.Parse(c.LoginURL)
-			if err != nil || !isHTTPS(login) {
-				return authchallenge.ExternalLoginResponse{}, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+			if ask == nil {
+				return authchallenge.ExternalLoginResponse{}, errors.New("登录需要用户验证")
+			}
+			if _, _, ok := externalLoginSpec(c.Kind); !ok {
+				return authchallenge.ExternalLoginResponse{}, errors.New("网关的浏览器认证类型不受支持")
+			}
+			login, err := resolveExternalLoginURL(c.LoginURL, gateway)
+			if err != nil {
+				return authchallenge.ExternalLoginResponse{}, err
+			}
+			message := "在浏览器完成认证后，粘贴网关的回调地址。"
+			if autoCapture && captureExternalLoginFn != nil && isHTTPS(gateway) {
+				if callbackURL, captureErr := captureExternalLoginFn(ctx, login, gateway, c.Kind); captureErr == nil {
+					if matched, valid := matchExternalCallback(callbackURL, gateway, c.Kind); valid {
+						return authchallenge.ExternalLoginResponse{CallbackURL: matched}, nil
+					}
+				} else if ctx.Err() != nil {
+					return authchallenge.ExternalLoginResponse{}, ctx.Err()
+				}
+				message = "未能自动捕获回调，请在浏览器完成认证后粘贴网关的回调地址。"
 			}
 			for {
-				answer, err := prompt(Challenge{Kind: "external", Message: "在浏览器完成认证后，粘贴网关的回调地址。", URL: login.String()})
+				answer, err := prompt(Challenge{Kind: "external", Message: message, URL: login.String()})
 				if err != nil {
 					return authchallenge.ExternalLoginResponse{}, err
 				}
-				callback, err := url.Parse(answer.Text)
-				if err == nil && isHTTPS(callback) && sameGateway(callback, gateway) && callback.Fragment == "" {
-					switch c.Kind {
-					case authchallenge.ExternalLoginCAS:
-						if callback.Path == "/passport/v1/auth/cas" && callback.Query().Get("ticket") != "" {
-							return authchallenge.ExternalLoginResponse{CallbackURL: callback.String()}, nil
-						}
-					case authchallenge.ExternalLoginOAuth2:
-						if callback.Path == "/passport/v1/auth/httpsOauth2" && callback.Query().Get("code") != "" {
-							return authchallenge.ExternalLoginResponse{CallbackURL: callback.String()}, nil
-						}
-					default:
-						return authchallenge.ExternalLoginResponse{}, errors.New("网关的浏览器认证类型不受支持")
-					}
+				if matched, valid := matchExternalCallback(answer.Text, gateway, c.Kind); valid {
+					return authchallenge.ExternalLoginResponse{CallbackURL: matched}, nil
 				}
+				message = externalLoginCallbackHint(c.Kind)
 			}
 		},
 	}
 }
 
+func resolveGatewayRelative(raw string, target, base *url.URL) *url.URL {
+	if target != nil && target.Scheme == "" && target.Host == "" && target.User == nil && target.Opaque == "" &&
+		strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, `/\`) &&
+		isHTTPS(base) {
+		origin := &url.URL{Scheme: base.Scheme, Host: base.Host}
+		return origin.ResolveReference(target)
+	}
+	return target
+}
+
+func resolveExternalLoginURL(raw string, gateway *url.URL) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+	}
+	login, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+	}
+	login = resolveGatewayRelative(raw, login, gateway)
+	if !isHTTPS(login) {
+		return nil, errors.New("浏览器认证地址不是有效的 HTTPS 地址")
+	}
+	return login, nil
+}
+
 func sameGateway(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	hostA, hostB := a.Hostname(), b.Hostname()
+	if hostA == "" || hostB == "" {
+		return false
+	}
 	port := func(u *url.URL) string {
 		if p := u.Port(); p != "" {
 			return p
 		}
 		return "443"
 	}
-	return strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+	return strings.EqualFold(hostA, hostB) && port(a) == port(b)
 }
 
 func readResources(c *atrust.Client) []resource {

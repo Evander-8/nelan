@@ -179,7 +179,8 @@ func (config *atrustAuthConfig) gatewayAuth() GatewayAuth {
 	seen := make(map[[2]string]int, len(list))
 	for _, item := range list {
 		authType := strings.TrimSpace(item.AuthType)
-		if authType == "" || len(primary) > 0 && !primary[authType] {
+		loginURL := strings.TrimSpace(item.LoginURL)
+		if authType == "" || len(primary) > 0 && !primary[authType] && (loginURL == "" || !primary[loginURL]) {
 			continue
 		}
 		loginDomain := strings.TrimSpace(item.LoginDomain)
@@ -190,7 +191,7 @@ func (config *atrustAuthConfig) gatewayAuth() GatewayAuth {
 				options[idx].AuthName = authName
 			}
 			if options[idx].loginURL == "" {
-				options[idx].loginURL = item.LoginURL
+				options[idx].loginURL = loginURL
 			}
 			continue
 		}
@@ -200,7 +201,7 @@ func (config *atrustAuthConfig) gatewayAuth() GatewayAuth {
 			AuthName:    authName,
 			LoginDomain: loginDomain,
 			Supported:   isSupportedMethod(authType),
-			loginURL:    item.LoginURL,
+			loginURL:    loginURL,
 		})
 	}
 	return GatewayAuth{DefaultDomain: strings.TrimSpace(config.DefaultDomain), Options: options}

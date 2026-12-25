@@ -504,3 +504,99 @@ func testClientAuthData(host, deviceID, mac string) map[string]any {
 		"mac_addresses": []string{mac},
 	}
 }
+
+func TestParseATrustPortalTicketPortNormalizationAndRelativeRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		location string
+		baseHost string
+		want     string
+	}{
+		{"exact host", `https://vpn.example.org/portal/shortcut.html?data=%7B%22ticket%22%3A%22t1%22%7D`, "vpn.example.org", "t1"},
+		{"explicit default port", `https://vpn.example.org:443/portal/shortcut.html?data=%7B%22ticket%22%3A%22t2%22%7D`, "vpn.example.org", "t2"},
+		{"uppercase host with port", `https://VPN.EXAMPLE.ORG:443/portal/shortcut.html?data=%7B%22ticket%22%3A%22t3%22%7D`, "vpn.example.org", "t3"},
+		{"base explicit default port", `https://vpn.example.org/portal/shortcut.html?data=%7B%22ticket%22%3A%22t3b%22%7D`, "vpn.example.org:443", "t3b"},
+		{"whitespace padded location", `  /portal/shortcut.html?data=%7B%22ticket%22%3A%22t4%22%7D  `, "vpn.example.org", "t4"},
+		{"relative portal custom port", `/portal/shortcut.html?data=%7B%22ticket%22%3A%22t4b%22%7D`, "vpn.example.org:8443", "t4b"},
+		{"custom port match", `https://vpn.example.org:8443/portal/shortcut.html?data=%7B%22ticket%22%3A%22t5%22%7D`, "vpn.example.org:8443", "t5"},
+		{"non-https rejected", `http://vpn.example.org/portal/shortcut.html?data=%7B%22ticket%22%3A%22t6%22%7D`, "vpn.example.org", ""},
+		{"different host rejected", `https://evil.example/portal/shortcut.html?data=%7B%22ticket%22%3A%22t7%22%7D`, "vpn.example.org", ""},
+		{"different port rejected", `https://vpn.example.org:8443/portal/shortcut.html?data=%7B%22ticket%22%3A%22t8%22%7D`, "vpn.example.org", ""},
+		{"protocol-relative rejected", `//evil.example/portal/shortcut.html?data=%7B%22ticket%22%3A%22t9%22%7D`, "vpn.example.org", ""},
+		{"backslash-relative rejected", `/\evil.example/portal/shortcut.html?data=%7B%22ticket%22%3A%22t9b%22%7D`, "vpn.example.org", ""},
+		{"path-relative rejected", `portal/shortcut.html?data=%7B%22ticket%22%3A%22t9c%22%7D`, "vpn.example.org", ""},
+		{"userinfo rejected", `https://user@vpn.example.org/portal/shortcut.html?data=%7B%22ticket%22%3A%22t10%22%7D`, "vpn.example.org", ""},
+		{"empty hostname port-only rejected", `https://:443/portal/shortcut.html?data=%7B%22ticket%22%3A%22t11%22%7D`, "", ""},
+		{"empty hostname colon-only rejected", `https://:/portal/shortcut.html?data=%7B%22ticket%22%3A%22t12%22%7D`, "", ""},
+		{"empty baseHost rejected", `https://vpn.example.org/portal/shortcut.html?data=%7B%22ticket%22%3A%22t13%22%7D`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseATrustPortalTicket(tc.location, tc.baseHost)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("parseATrustPortalTicket(%q) = %q, want error", tc.location, got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("parseATrustPortalTicket(%q) = %q, %v; want %q", tc.location, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestATrustCASLoginWithFirstAuthLoginURLAndRelativeEndpoint(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/v1/public/authConfig":
+			if r.URL.Query().Get("mod") == "1" {
+				fmt.Fprint(w, `{"code":0,"data":{"isLogin":0,"csrfToken":"csrf-2"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"csrfToken":"csrf-1","firstAuth":["/passport/v1/public/casLogin?sfDomain=cas1"],"defaultDomain":"local","authServerInfoList":[{"authType":"auth/cas","loginDomain":"cas1","authName":"统一认证登录","loginUrl":"/passport/v1/public/casLogin?sfDomain=cas1"},{"authType":"auth/psw","loginDomain":"local","authName":"运维账号"}]}}`)
+		case "/passport/v1/auth/cas":
+			if r.URL.Query().Get("ticket") != "ST-123" {
+				http.Error(w, "bad ticket", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Location", `/portal/shortcut.html?data=%7B%22ticket%22%3A%22portal-ticket-1%22%7D`)
+			w.WriteHeader(http.StatusFound)
+		case "/controller/v1/public/endpointStrategy", "/controller/v1/public/reportEnv":
+			fmt.Fprint(w, `{"code":0}`)
+		case "/passport/v1/auth/authCheck":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "cas-sid-1", Path: "/"})
+			fmt.Fprint(w, `{"code":0,"data":{"nextService":""}}`)
+		case "/passport/v1/user/onlineInfo":
+			fmt.Fprint(w, `{"code":0,"data":{"username":"student1"}}`)
+		case "/controller/v1/user/clientResource":
+			fmt.Fprint(w, `{"code":0,"data":{}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	trustTestServerCert(t, server)
+
+	gateway, _ := url.Parse(server.URL)
+	var openedURL string
+	result, err := authenticateATrust(t.Context(), gateway, gateway.Host, Settings{
+		Method: "auth/cas",
+		Domain: "cas1",
+	}, nil, func(_ context.Context, ch Challenge) (Answer, error) {
+		if ch.Kind != "external" {
+			t.Fatalf("unexpected challenge kind: %+v", ch)
+		}
+		openedURL = ch.URL
+		return Answer{Text: server.URL + "/passport/v1/auth/cas?sfDomain=cas1&ticket=ST-123"}, nil
+	})
+	if err != nil {
+		t.Fatalf("authenticateATrust CAS failed: %v", err)
+	}
+	if openedURL != server.URL+"/passport/v1/public/casLogin?sfDomain=cas1" {
+		t.Fatalf("openedURL = %q", openedURL)
+	}
+	if result.Username != "student1" || result.SID != "cas-sid-1" {
+		t.Fatalf("unexpected CAS result: %+v", result)
+	}
+}
