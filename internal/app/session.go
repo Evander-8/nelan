@@ -197,18 +197,19 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 	var credentialWarning string
 	var passwordChanged bool
 	settings := vpn.Settings{
-		Protocol:    profile.NormalizedProtocol(),
-		Gateway:     profile.Gateway,
-		Method:      profile.Method,
-		Username:    profile.Username,
-		Password:    passphrase,
-		Domain:      profile.Domain,
-		Phone:       profile.Phone,
-		HIDMAC:      profile.HIDMAC,
-		HIDHostname: profile.HIDHostname,
-		HIDRegister: profile.HIDRegister,
-		SPA:         string(spa),
-		Resume:      resume,
+		Protocol:           profile.NormalizedProtocol(),
+		AutoCaptureBrowser: !renewing && !autoReconnect && !current.startup,
+		Gateway:            profile.Gateway,
+		Method:             profile.Method,
+		Username:           profile.Username,
+		Password:           passphrase,
+		Domain:             profile.Domain,
+		Phone:              profile.Phone,
+		HIDMAC:             profile.HIDMAC,
+		HIDHostname:        profile.HIDHostname,
+		HIDRegister:        profile.HIDRegister,
+		SPA:                string(spa),
+		Resume:             resume,
 		OnPasswordChanged: func(newPassword string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()

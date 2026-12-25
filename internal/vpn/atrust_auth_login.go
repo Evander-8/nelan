@@ -140,7 +140,7 @@ func authenticateATrust(
 			return nil, err
 		}
 	}
-	handler := challengeHandler(ctx, gateway, ask)
+	handler := newChallengeHandler(ctx, gateway, settings.AutoCaptureBrowser, ask)
 	for retry := false; ; retry = true {
 		sess := newATrustLoginSession(authHost, data, dial, ask, handler)
 		defer sess.httpClient.CloseIdleConnections()
