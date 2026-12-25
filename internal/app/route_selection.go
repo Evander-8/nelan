@@ -93,6 +93,18 @@ func (s *Service) matchLocked(request routeRequest, profile store.Profile) (rout
 }
 
 func (s *Service) selectRouteLocked(request routeRequest) (string, routing.Target, error) {
+	id, target, err := s.routeLocked(request)
+	if s.domain == DomainLocal {
+		var conflict *routing.Conflict
+		_, internal := s.lookupKeyLocked(request, err)
+		if err == nil || errors.As(err, &conflict) || internal {
+			return "", target, ErrDomainBlocked
+		}
+	}
+	return id, target, err
+}
+
+func (s *Service) routeLocked(request routeRequest) (string, routing.Target, error) {
 	target := request.target
 	if s.closed {
 		return "", target, net.ErrClosed

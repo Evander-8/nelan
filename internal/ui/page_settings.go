@@ -330,6 +330,24 @@ func (w *workspace) renderSettingsPage() {
 			// Network & Proxy card
 			kit.Card(func() {
 				ui.Text("网络与代理").Style(kit.TextTitle)
+				domains := []string{"常规分流", "仅隧道应用", "仅本地网络"}
+				domain := ui.NewSignal(domains[w.service.NetworkDomain()])
+				renderSettingRow("出站网络域", "仅限制 nelan 接管的连接。切换会断开不符合规则的连接，重启后恢复常规分流。", nil, func() {
+					kit.Select(domain, domains, kit.WithKey("network-domain"),
+						kit.WithAriaLabel("出站网络域"), kit.WithSelectWidth(152),
+					).OnChange(func() {
+						for i, label := range domains {
+							if label == domain.Peek() {
+								if err := w.service.SetNetworkDomain(app.NetworkDomain(i)); err != nil {
+									domain.Set(domains[w.service.NetworkDomain()])
+									kit.ToastError(c, err.Error())
+								}
+								return
+							}
+						}
+					})
+				})
+				ui.Divider()
 
 				if w.options.TUN != nil || w.options.Proxy != nil {
 					const title = "记住上次网络模式"

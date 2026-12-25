@@ -63,9 +63,8 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, addre
 	if err != errDirectAllowed {
 		return conn, err
 	}
-	var direct net.Dialer
 	if _, err := netip.ParseAddr(target.Host); err == nil {
-		conn, err := direct.DialContext(ctx, network, target.Address())
+		conn, err := s.dialDirect(ctx, network, target, target)
 		if err != nil {
 			s.logs.Addf(LogWarn, "[分流] %s -> 直连失败 %s：%v", source, target.Address(), err)
 			return nil, err
@@ -78,7 +77,7 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, addre
 		s.logs.Addf(LogWarn, "[分流] %s -> 直连失败 %s：%v", source, target.Address(), err)
 		return nil, err
 	}
-	var unmatched []string
+	var unmatched []routing.Target
 	for _, ip := range addresses {
 		literal := target
 		literal.Host = ip.Unmap().String()
@@ -89,11 +88,11 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, addre
 		if err != errDirectAllowed {
 			return nil, err
 		}
-		unmatched = append(unmatched, literal.Address())
+		unmatched = append(unmatched, literal)
 	}
 	var dialError error
 	for _, addr := range unmatched {
-		conn, dialError = direct.DialContext(ctx, network, addr)
+		conn, dialError = s.dialDirect(ctx, network, target, addr)
 		if dialError == nil {
 			s.logs.Addf(LogInfo, "[分流] %s -> 直连 %s", source, target.Address())
 			return conn, nil

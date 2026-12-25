@@ -694,6 +694,10 @@ func (s *Service) Close() {
 		_ = conn.Conn.Close()
 	}
 	clear(s.flows)
+	for f := range s.directFlows {
+		_ = f.Conn.Close()
+	}
+	clear(s.directFlows)
 	s.activeFlows.Store(0)
 	clear(s.connections)
 	clear(s.subscribers)
@@ -781,6 +785,10 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget string, 
 		case errors.Is(err, routing.ErrOffline):
 			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
 		case errors.Is(err, routing.ErrUnmatched):
+			if s.domain == DomainTunnel {
+				s.mu.Unlock()
+				return nil, ErrDomainBlocked
+			}
 			if addresses := request.addresses(); len(addresses) > 0 {
 				s.logs.Addf(LogInfo, "[分流] %s -> %s 内网地址 %s 不在对应接入点的资源范围内", source, dest, formatAddresses(addresses))
 			}

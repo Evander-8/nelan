@@ -17,13 +17,14 @@ import (
 type RouteVerdict string
 
 const (
-	RouteMatched      RouteVerdict = "matched"
-	RouteDisabled     RouteVerdict = "disabled"
-	RouteOffline      RouteVerdict = "offline"
-	RouteConflict     RouteVerdict = "conflict"
-	RouteUnmatched    RouteVerdict = "unmatched"
-	RouteInvalid      RouteVerdict = "invalid"
-	RouteLookupFailed RouteVerdict = "lookup-failed"
+	RouteMatched       RouteVerdict = "matched"
+	RouteDisabled      RouteVerdict = "disabled"
+	RouteOffline       RouteVerdict = "offline"
+	RouteConflict      RouteVerdict = "conflict"
+	RouteUnmatched     RouteVerdict = "unmatched"
+	RouteInvalid       RouteVerdict = "invalid"
+	RouteLookupFailed  RouteVerdict = "lookup-failed"
+	RouteDomainBlocked RouteVerdict = "domain-blocked"
 )
 
 type RouteCandidate struct {
@@ -109,6 +110,14 @@ func (s *Service) testRouteLocked(result RouteTestResult, request routeRequest) 
 		})
 	}
 	result.Candidates = candidates
+	if errors.Is(selectErr, ErrDomainBlocked) || (s.domain == DomainTunnel && errors.Is(selectErr, routing.ErrUnmatched)) {
+		result.Verdict = RouteDomainBlocked
+		result.Message = ErrDomainBlocked.Error()
+		if result.CanResolve {
+			result.Message = "仅允许隧道应用，可继续解析内网地址检查是否匹配"
+		}
+		return result
+	}
 
 	savedChoiceID := s.choiceLocked(target)
 
@@ -265,6 +274,9 @@ func (s *Service) ResolveRoute(ctx context.Context, result RouteTestResult) Rout
 		return result
 	}
 	if len(answers) == 0 {
+		if s.domain == DomainTunnel {
+			result.Message = ErrDomainBlocked.Error()
+		}
 		return result
 	}
 	request.resolved = answers

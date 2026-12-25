@@ -746,6 +746,8 @@ func routeVerdictBadge(v app.RouteVerdict) (string, kit.StatusTone) {
 		return "已命中", kit.ToneSuccess
 	case app.RouteDisabled:
 		return "应用已停用", kit.ToneWarning
+	case app.RouteDomainBlocked:
+		return "网络域已拦截", kit.ToneWarning
 	case app.RouteOffline:
 		return "接入点离线", kit.ToneNeutral
 	case app.RouteConflict:

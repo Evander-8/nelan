@@ -113,6 +113,8 @@ type Service struct {
 	conflict        *routing.Conflict
 	conflictAnswers []resolvedProfile
 	flows           map[*flow]struct{}
+	domain          NetworkDomain
+	directFlows     map[*directFlow]struct{}
 	activeFlows     atomic.Int64
 	totalConns      atomic.Int64
 	rxBytes         atomic.Int64
@@ -149,6 +151,7 @@ func Open(path string, secrets Secrets, connect Connector) (*Service, error) {
 		settingsWake:   make(chan struct{}),
 		connections:    make(map[string]*connection),
 		flows:          make(map[*flow]struct{}),
+		directFlows:    make(map[*directFlow]struct{}),
 	}
 	s.rebuildLocked()
 	return s, nil
@@ -847,6 +850,12 @@ func (s *Service) rebuildLocked() {
 	s.routes = routing.NewSnapshot(profiles, choices)
 	s.internal = s.buildInternalNamesLocked()
 	s.generation++
+	for f := range s.directFlows {
+		if !s.directAllowedLocked(f.host, f.ip) {
+			delete(s.directFlows, f)
+			_ = f.Conn.Close()
+		}
+	}
 	if s.conflict != nil {
 		prevTarget := s.conflict.Target
 		var conflict *routing.Conflict

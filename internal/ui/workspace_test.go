@@ -1021,6 +1021,18 @@ func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
 	}, 960, 760)
 	defer tt.Close()
 
+	if err := tt.Click("出站网络域"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("仅隧道应用"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	if svc.NetworkDomain() != app.DomainTunnel {
+		t.Fatal("domain selection was not applied")
+	}
+
 	// Verify compact fixed-width inputs and right-aligned switches on the same row as their labels.
 	listenInfo, ok := tt.AccessByRole(ui.RoleTextField, "监听地址")
 	if !ok {
