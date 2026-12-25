@@ -1,7 +1,7 @@
 {
   "name": "nelan",
   "identifier": "top.voemp.nelan",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "AGPL-3.0-only",
   "out": "build",
   "icon": "internal/assets/logo_hd.png",
