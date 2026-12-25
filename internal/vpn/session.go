@@ -585,7 +585,11 @@ func (s *Session) dial(ctx context.Context, target routing.Target, r resource) (
 		if errors.Is(err, ErrSessionExpired) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("接入点无法连接目标 %s：%s", target.Address(), sanitizeDetail(err.Error(), 200))
+		message := fmt.Sprintf("接入点无法连接目标 %s", target.Address())
+		if detail := sanitizeDetail(err.Error(), 200); detail != "" {
+			message += "：" + detail
+		}
+		return nil, errors.New(message)
 	}
 	return conn, nil
 }

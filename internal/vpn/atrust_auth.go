@@ -173,6 +173,7 @@ type atrustPwdSession struct {
 	pubKeyExp           string
 	antiReplayRand      string
 	signKey             []byte
+	antiMITMEnabled     bool
 	ticket              string
 	serverVersionInfo   json.RawMessage
 	httpClient          *http.Client
@@ -461,6 +462,7 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, purpose authConfi
 		s.ticket = config.Ticket
 	}
 	anti := config.AntiMITM
+	s.antiMITMEnabled = anti.Enable == 1
 	first := sha256.Sum256([]byte(anti.DevicePubKeyMod + anti.DevicePubKeyExp + atrustSignatureSalt))
 	second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + anti.Challenge))
 	s.signKey = make([]byte, sha256.Size)

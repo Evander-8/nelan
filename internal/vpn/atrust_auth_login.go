@@ -307,7 +307,11 @@ func (s *atrustPwdSession) finishLogin(ctx context.Context, username string) (*a
 	if sid == "" {
 		return nil, errors.New("aTrust 认证成功但未返回有效会话")
 	}
-	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid, SignKey: strings.ToUpper(hex.EncodeToString(s.signKey))}, nil
+	var signKey string
+	if s.antiMITMEnabled {
+		signKey = strings.ToUpper(hex.EncodeToString(s.signKey))
+	}
+	return &atrustLoginResult{ClientData: data, ResourceData: resourceData, Username: username, SID: sid, SignKey: signKey}, nil
 }
 
 func (s *atrustPwdSession) clientAuthData(includeSID bool) (auth.ClientAuthData, string) {
