@@ -491,3 +491,18 @@ func portOf(t *testing.T, addr string) int {
 	}
 	return n
 }
+
+func TestListenSOCKSAcceptsMixedCaseLocalhost(t *testing.T) {
+	s, err := ListenSOCKS("LOCALHOST:0", noopDial)
+	if err != nil {
+		t.Fatalf("ListenSOCKS(LOCALHOST:0) failed: %v", err)
+	}
+	defer s.Close()
+	host, _, err := net.SplitHostPort(s.Addr().String())
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", s.Addr().String(), err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		t.Fatalf("expected loopback bind address, got %q", host)
+	}
+}

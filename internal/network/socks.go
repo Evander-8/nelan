@@ -11,6 +11,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -63,7 +64,7 @@ var handshakeTimeout = 10 * time.Second
 // IP or "localhost"; anything else is refused before binding. dial receives
 // the target as the client sent it: domains stay domains, IPs stay IPs.
 func ListenSOCKS(address string, dial Dial) (*SOCKS, error) {
-	if host, port, err := net.SplitHostPort(address); err == nil && host == "localhost" {
+	if host, port, err := net.SplitHostPort(address); err == nil && strings.EqualFold(host, "localhost") {
 		address = net.JoinHostPort("127.0.0.1", port)
 	}
 	if dial == nil {
