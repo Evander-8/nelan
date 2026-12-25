@@ -106,3 +106,26 @@ func TestLogStoreSubscribeFanOutAndUnsubscribe(t *testing.T) {
 		}
 	}
 }
+
+func TestLogStoreRedactsSensitiveTokens(t *testing.T) {
+	logs := app.NewLogStore(10)
+	logs.Add(app.LogWarn, "login failed: password=sample-pass&token=sample-tok&sid=sample-sid")
+	logs.Add(app.LogWarn, "Authorization: Bearer sample-bearer")
+	logs.Add(app.LogWarn, "Cookie: sid=sample-cookie")
+	logs.Add(app.LogWarn, "X-Response-Sig: deadbeef0123")
+
+	all := logs.FormatAll()
+	for _, secret := range []string{"sample-pass", "sample-tok", "sample-sid", "sample-bearer", "sample-cookie", "deadbeef0123"} {
+		if strings.Contains(all, secret) {
+			t.Fatalf("log leaked sensitive value %q in %q", secret, all)
+		}
+	}
+	if !strings.Contains(all, "password=<redacted>") ||
+		!strings.Contains(all, "token=<redacted>") ||
+		!strings.Contains(all, "sid=<redacted>") ||
+		!strings.Contains(all, "Authorization: <redacted>") ||
+		!strings.Contains(all, "Cookie: <redacted>") ||
+		!strings.Contains(all, "X-Response-Sig: <redacted>") {
+		t.Fatalf("expected redacted markers in %q", all)
+	}
+}
