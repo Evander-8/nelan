@@ -268,3 +268,25 @@ func TestEasyConnectL3StackTCPAndExpiry(t *testing.T) {
 		t.Fatalf("dialTCP after expiry = %v, want ErrSessionExpired", err)
 	}
 }
+
+func TestEasyConnectSessionEncodeParseAndHelpers(t *testing.T) {
+	encoded, err := encodeEasyConnectSession("vpn.example.edu:443", "twf-test-123")
+	if err != nil {
+		t.Fatalf("encodeEasyConnectSession: %v", err)
+	}
+	if !HasSessionSID(encoded) {
+		t.Fatal("expected HasSessionSID to recognize EasyConnect session data")
+	}
+	if got := parseEasyConnectSession(encoded, "vpn.example.edu:443"); got != "twf-test-123" {
+		t.Fatalf("parseEasyConnectSession matching gateway = %q, want twf-test-123", got)
+	}
+	if got := parseEasyConnectSession(encoded, "other.example.edu:443"); got != "" {
+		t.Fatalf("parseEasyConnectSession mismatched gateway = %q, want empty", got)
+	}
+	if stripped := StripSessionSID(string(encoded)); stripped != "" {
+		t.Fatalf("StripSessionSID should clear EasyConnect TwfID, got %q", stripped)
+	}
+	if got := parseEasyConnectSession([]byte(`{"protocol":"atrust","gateway":"vpn.example.edu:443","twf_id":"x"}`), ""); got != "" {
+		t.Fatalf("unexpected non-easyconnect session accepted: %q", got)
+	}
+}
