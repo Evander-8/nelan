@@ -576,6 +576,7 @@ func TestATrustCASLoginWithFirstAuthLoginURLAndRelativeEndpoint(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	trustTestServerCert(t, server)
 
 	gateway, _ := url.Parse(server.URL)
 	var openedURL string

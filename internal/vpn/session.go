@@ -38,6 +38,10 @@ type Settings struct {
 	OnAccountRenamed                                   func(username, newPassword string) error
 }
 
+func (s Settings) shouldAutoCaptureBrowser() bool {
+	return s.AutoCaptureBrowser && strings.TrimSpace(s.SPA) == ""
+}
+
 // PasswordChangeRequest carries credentials for a voluntary in-app password change.
 type PasswordChangeRequest struct {
 	OldPassword string
@@ -198,7 +202,7 @@ func Connect(ctx context.Context, settings Settings, ask func(context.Context, C
 	data, err := c.SetupContext(loginCtx, atrust.SetupOptions{
 		ServerAddress: gateway.Hostname(), ServerPort: port,
 		ClientData: sessionClientData, ResourceData: loginResult.ResourceData,
-		ChallengeHandler: newChallengeHandler(loginCtx, gateway, settings.AutoCaptureBrowser, ask),
+		ChallengeHandler: newChallengeHandler(loginCtx, gateway, settings.shouldAutoCaptureBrowser(), ask),
 	})
 	if err != nil {
 		_ = s.Close()

@@ -568,6 +568,12 @@ func TestCaptureExternalLoginCDPFailRequestErrorAndCancel(t *testing.T) {
 }
 
 func TestChallengeHandlerAutoCaptureGatingFallbackAndErrorHint(t *testing.T) {
+	if (Settings{AutoCaptureBrowser: true, SPA: "j7vU-uv2V-GrJu"}).shouldAutoCaptureBrowser() {
+		t.Fatal("SPA profile must not enable browser auto-capture")
+	}
+	if !(Settings{AutoCaptureBrowser: true}).shouldAutoCaptureBrowser() {
+		t.Fatal("non-SPA interactive login should allow browser auto-capture")
+	}
 	gateway, _ := url.Parse("https://vpn.example.org")
 
 	t.Run("auto capture disabled by default for background/non-interactive callers", func(t *testing.T) {

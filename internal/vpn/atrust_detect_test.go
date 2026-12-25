@@ -403,6 +403,7 @@ func TestDetectGatewayFirstAuthMatchesLoginURL(t *testing.T) {
 		}}`)
 	}))
 	defer server.Close()
+	trustTestServerCert(t, server)
 
 	config, err := DetectGateway(t.Context(), server.URL)
 	if err != nil {
