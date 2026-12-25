@@ -8,7 +8,7 @@ nelan 是面向 Windows 与 macOS 的多接入点 aTrust 与 EasyConnect 桌面�
 
 ## 界面
 
-[![nelan 首页](docs/home.png)](docs/home.png)
+[![nelan 界面截图](docs/ui.png)](docs/ui.png)
 
 ## 功能
 
@@ -214,7 +214,7 @@ go test -tags e2e -v ./tests/...
 │   └── testutil/           # 跨测试包共用的辅助函数
 └── docs/
     ├── banner.png          # README 顶部横幅
-    └── home.png            # 首页截图（示例数据）
+    └── ui.png              # 界面拼图：首页、应用、覆写与设置
 ```
 
 ## 许可证与致谢
