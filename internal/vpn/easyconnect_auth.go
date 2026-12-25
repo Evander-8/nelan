@@ -350,7 +350,7 @@ func NormalizeHID(raw string) (string, error) {
 	if hid == "" {
 		return "", nil
 	}
-	if len(hid) > 128 || !utf8.ValidString(hid) || strings.ContainsFunc(hid, func(r rune) bool {
+	if utf8.RuneCountInString(hid) > 128 || !utf8.ValidString(hid) || strings.ContainsFunc(hid, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.IsSpace(r)
 	}) {
 		return "", errors.New("硬件特征码无效，请输入 1 至 128 个不含空格或控制字符的字符")
@@ -523,21 +523,21 @@ func (o easyConnectHIDOptions) form(preferredIP net.IP) (url.Values, string, str
 
 // Structured XML reply keeps session tokens out of error messages.
 type ecAuthResponse struct {
-	XMLName      xml.Name `xml:"Auth"`
-	ErrorCode    string   `xml:"ErrorCode"`
-	Result       string   `xml:"Result"`
-	NextAuth     string   `xml:"NextAuth"`
-	NextService  string   `xml:"NextService"`
-	Message      string   `xml:"Message"`
-	Note         string   `xml:"Note"`
-	AdminHint    string   `xml:"ADMIN_HINT"`
-	UserPhone    string   `xml:"USER_PHONE"`
-	TwfID        string   `xml:"TwfID"`
-	RSAKey       string   `xml:"RSA_ENCRYPT_KEY"`
-	RSAExponent  string   `xml:"RSA_ENCRYPT_EXP"`
-	CSRFRandCode string   `xml:"CSRF_RAND_CODE"`
-	RandomImage  string   `xml:"RndImg"`
-	VPNVersion   string   `xml:"VPNVERSION"`
+	XMLName         xml.Name `xml:"Auth"`
+	ErrorCode       string   `xml:"ErrorCode"`
+	Result          string   `xml:"Result"`
+	NextAuth        string   `xml:"NextAuth"`
+	NextService     string   `xml:"NextService"`
+	Message         string   `xml:"Message"`
+	Note            string   `xml:"Note"`
+	AdminHint       string   `xml:"ADMIN_HINT"`
+	UserPhone       string   `xml:"USER_PHONE"`
+	TwfID           string   `xml:"TwfID"`
+	RSAKey          string   `xml:"RSA_ENCRYPT_KEY"`
+	RSAExponent     string   `xml:"RSA_ENCRYPT_EXP"`
+	CSRFRandCode    string   `xml:"CSRF_RAND_CODE"`
+	RandomImage     string   `xml:"RndImg"`
+	VPNVersion      string   `xml:"VPNVERSION"`
 	PWPErrorCode    string   `xml:"pwpErrorCode"`
 	PWPRemain       string   `xml:"pwdRemaintm"`
 	PswMask         string   `xml:"PswMask"`
@@ -1504,13 +1504,17 @@ func (a *easyConnectAuthenticator) handleForcedPasswordChange(ctx context.Contex
 	return "", errors.New("修改密码失败次数过多，请稍后重试")
 }
 
+func easyConnectSMSSentText(raw string) bool {
+	return strings.Contains(raw, "验证码已发送到您的手机") || strings.Contains(raw, "请输入验证码：")
+}
+
 func (a *easyConnectAuthenticator) loginSMS(ctx context.Context) error {
 	data, err := a.doRequest(ctx, "/por/login_sms.csp?apiversion=1", url.Values{})
 	if err != nil {
 		return fmt.Errorf("请求短信验证码失败：%w", err)
 	}
 	raw := string(data)
-	alreadySent := strings.Contains(raw, "验证码已发送到您的手机") || strings.Contains(raw, "请输入验证码：")
+	alreadySent := easyConnectSMSSentText(raw)
 	var phoneReply ecAuthResponse
 	parsed := xml.Unmarshal(data, &phoneReply) == nil
 	if !alreadySent && !strings.Contains(raw, "<USER_PHONE>") {
@@ -1553,7 +1557,7 @@ func (a *easyConnectAuthenticator) loginSMS(ctx context.Context) error {
 			if sendReply.ErrorCode != "" && sendReply.ErrorCode != "1" {
 				return sendReply.failure("发送短信验证码")
 			}
-		} else {
+		} else if !easyConnectSMSSentText(string(sendData)) && !strings.Contains(string(sendData), "Auth sms suc") {
 			if formatted := formatEasyConnectXMLDetail("发送短信验证码失败", string(sendData)); formatted != "" {
 				return errors.New(formatted)
 			}
@@ -1566,9 +1570,9 @@ func (a *easyConnectAuthenticator) loginSMS(ctx context.Context) error {
 		}
 	}
 	ans, err := a.ask(ctx, Challenge{
-		Kind:    "code",
+		Kind:     "code",
 		CodeKind: "sms",
-		Message: msg,
+		Message:  msg,
 	})
 	if err != nil {
 		return err
@@ -1601,9 +1605,9 @@ func (a *easyConnectAuthenticator) loginTOTP(ctx context.Context) error {
 		return errors.New("网关要求动态口令（TOTP），但当前不支持交互验证")
 	}
 	ans, err := a.ask(ctx, Challenge{
-		Kind:    "code",
+		Kind:     "code",
 		CodeKind: "totp",
-		Message: "请输入动态口令（TOTP）",
+		Message:  "请输入动态口令（TOTP）",
 	})
 	if err != nil {
 		return err

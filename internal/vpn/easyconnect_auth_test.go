@@ -61,6 +61,15 @@ func TestHIDFormFromMAC(t *testing.T) {
 	if explicit.Get("macaddress") != "02-ab-00-00-00-01" {
 		t.Fatalf("explicit macaddress = %q, want 02-ab-00-00-00-01", explicit.Get("macaddress"))
 	}
+	wideHID := strings.Repeat("码", 128)
+	wideForm, _, _, err := (easyConnectHIDOptions{
+		HID:        wideHID,
+		MACAddress: "02:ab:00:00:00:01",
+		Hostname:   "TEST-PC",
+	}).form(nil)
+	if err != nil || wideForm.Get("hid") != wideHID {
+		t.Fatalf("128-rune explicit HID form = %q, %v", wideForm.Get("hid"), err)
+	}
 
 	for _, bad := range []easyConnectHIDOptions{
 		{MACAddress: "not-a-mac"},
@@ -70,6 +79,7 @@ func TestHIDFormFromMAC(t *testing.T) {
 		{MACAddress: "02:ab:00:00:00:01", HID: "bad hid"},
 		{MACAddress: "02:ab:00:00:00:01", HID: "bad\nhid"},
 		{MACAddress: "02:ab:00:00:00:01", HID: strings.Repeat("a", 129)},
+		{MACAddress: "02:ab:00:00:00:01", HID: strings.Repeat("码", 129)},
 	} {
 		if _, _, _, err := bad.form(nil); err == nil {
 			t.Fatalf("expected error for %+v", bad)
@@ -424,14 +434,21 @@ func TestEasyConnectSubmitHIDAcceptsSuccessWithoutResultOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name        string
-		submitReply string
-		wantSMS     bool
+		name         string
+		submitReply  string
+		postSMSReply string
+		wantSMS      bool
 	}{
 		{
 			name:        "next sms with result 0",
 			submitReply: `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><NextService>auth/sms</NextService><Message>submit hardid success, next allow login!</Message></Auth>`,
 			wantSMS:     true,
+		},
+		{
+			name:         "next sms with plain text post_sms success",
+			submitReply:  `<Auth><ErrorCode>1</ErrorCode><Result>0</Result><NextService>auth/sms</NextService><Message>submit hardid success, next allow login!</Message></Auth>`,
+			postSMSReply: "验证码已发送到您的手机",
+			wantSMS:      true,
 		},
 		{
 			name:        "complete with empty result",
@@ -462,7 +479,11 @@ func TestEasyConnectSubmitHIDAcceptsSuccessWithoutResultOne(t *testing.T) {
 					if r.FormValue("phone_index") != "0" {
 						t.Errorf("post_sms phone_index = %q, want 0", r.FormValue("phone_index"))
 					}
-					fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode></Auth>`)
+					if tc.postSMSReply != "" {
+						fmt.Fprint(w, tc.postSMSReply)
+					} else {
+						fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode></Auth>`)
+					}
 				case "/por/login_sms1.csp":
 					smsDone.Store(true)
 					fmt.Fprint(w, `<Auth><ErrorCode>1</ErrorCode><Result>1</Result><TwfID>sms-sid</TwfID></Auth>`)
