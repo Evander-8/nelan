@@ -3,50 +3,41 @@ package vpn
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 )
 
-var atrustNonceState struct {
-	sync.Mutex
-	value uint64
-}
-
-func atrustNonce() string {
-	atrustNonceState.Lock()
-	defer atrustNonceState.Unlock()
-	if atrustNonceState.value == 0 {
-		atrustNonceState.value = uint64(time.Now().Unix()) % 2147483647
-		if atrustNonceState.value == 0 {
-			atrustNonceState.value = 1
-		}
+func atrustNonce() (string, error) {
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", fmt.Errorf("生成 anti-MITM 随机挑战失败: %w", err)
 	}
-	const (
-		modulus           = uint64(2147483647)
-		rejectionBoundary = uint64(0x7FFFFF00)
-	)
-	nonce := make([]byte, 0, 32)
-	for len(nonce) < 32 {
-		atrustNonceState.value = 48271 * atrustNonceState.value % modulus
-		value := atrustNonceState.value - 1
-		if value >= rejectionBoundary {
-			continue
-		}
-		nonce = append(nonce, byte(value&0xFF))
-	}
-	return strings.ToUpper(fmt.Sprintf("%x", nonce))
+	return strings.ToUpper(hex.EncodeToString(nonce)), nil
 }
 
 func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket string) error {
-	nonce := atrustNonce()
-	payload := []byte(fmt.Sprintf("\n            {\n                \"nonce\": \"%s\",\n                \"ticket\": \"%s\"\n            }\n        ", nonce, ticket))
+	nonce, err := atrustNonce()
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(struct {
+		Nonce  string `json:"nonce"`
+		Ticket string `json:"ticket"`
+	}{
+		Nonce:  nonce,
+		Ticket: ticket,
+	})
+	if err != nil {
+		return err
+	}
 	params := auth.WithSharedParams(url.Values{"mobileId": {s.deviceID}})
 	path := "/controller/v1/public/antiMITMRequest?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+path, bytes.NewReader(payload))
@@ -81,9 +72,12 @@ func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket st
 	if re.Code == 10000008 {
 		return fmt.Errorf("aTrust anti-MITM request detected a MITM attack")
 	}
-	expected := atrustHMAC(s.signKey, body)
-	actual := strings.TrimSpace(resp.Header.Get("X-Response-Sig"))
-	if !strings.EqualFold(actual, expected) {
+	expectedBytes, err := hex.DecodeString(atrustHMAC(s.signKey, body))
+	if err != nil {
+		return fmt.Errorf("aTrust anti-MITM response signature mismatch")
+	}
+	actualBytes, err := hex.DecodeString(strings.TrimSpace(resp.Header.Get("X-Response-Sig")))
+	if err != nil || !hmac.Equal(actualBytes, expectedBytes) {
 		return fmt.Errorf("aTrust anti-MITM response signature mismatch")
 	}
 	return nil
