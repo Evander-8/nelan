@@ -11,7 +11,12 @@ import (
 func handshakeATrust(ctx context.Context, raw net.Conn, host string) (net.Conn, error) {
 	spa, ok := raw.(*spaConn)
 	if !ok {
-		conn := tls.Client(raw, &tls.Config{ServerName: host, InsecureSkipVerify: true, SessionTicketsDisabled: true})
+		cfg, err := gatewayTLSConfig(host)
+		if err != nil {
+			return nil, err
+		}
+		cfg.SessionTicketsDisabled = true
+		conn := tls.Client(raw, cfg)
 		if err := conn.HandshakeContext(ctx); err != nil {
 			return nil, err
 		}
@@ -21,7 +26,12 @@ func handshakeATrust(ctx context.Context, raw net.Conn, host string) (net.Conn, 
 	if err != nil {
 		return nil, err
 	}
-	conn := utls.UClient(spa.Conn, &utls.Config{ServerName: host, InsecureSkipVerify: true, SessionTicketsDisabled: true}, utls.HelloCustom)
+	ucfg, err := gatewayUTLSConfig(host)
+	if err != nil {
+		return nil, err
+	}
+	ucfg.SessionTicketsDisabled = true
+	conn := utls.UClient(spa.Conn, ucfg, utls.HelloCustom)
 	spec := utls.ClientHelloSpec{
 		TLSVersMin: tls.VersionTLS12, TLSVersMax: tls.VersionTLS13,
 		CipherSuites: []uint16{

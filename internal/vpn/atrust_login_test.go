@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -32,7 +31,7 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 		mu.Unlock()
 	}
 	var reportSeen bool
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record(r.URL.Path)
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
@@ -233,7 +232,7 @@ func TestATrustTokenStepPrefersExplicitMethod(t *testing.T) {
 func TestATrustAuthChainAcceptsLastAllowedStep(t *testing.T) {
 	for _, steps := range []int{atrustMaxAuthSteps, atrustMaxAuthSteps + 1} {
 		var count atomic.Int32
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if int(count.Add(1)) < steps {
 				fmt.Fprint(w, `{"code":0,"data":{"nextService":"auth/authCheck"}}`)
 				return
@@ -271,7 +270,7 @@ func TestATrustUnknownTokenMethodDoesNotPromptForTOTP(t *testing.T) {
 }
 
 func TestATrustTokenChallengeFailure(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/auth/token" {
 			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
@@ -299,7 +298,7 @@ func TestATrustTokenChallengeFailure(t *testing.T) {
 }
 
 func testATrustSecondaryToken(t *testing.T, key *rsa.PrivateKey, passwordData, checkData, codeKind string) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
@@ -385,7 +384,7 @@ func TestATrustPrimarySMSNormalizesMainlandMobileOnce(t *testing.T) {
 	wantPhone := "86-" + phone
 	var sends atomic.Int32
 	var prompts atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprint(w, `{"code":0,"data":{"csrfToken":"csrf-1","isLogin":0,"authServerInfoList":[{"authType":"auth/smsCheckCode","loginDomain":"sms"}]}}`)
@@ -453,7 +452,7 @@ func TestATrustClientResourceUsesBoundedEndpointLimit(t *testing.T) {
 	var bodySize atomic.Int64
 	const prefix = `{"code":0,"data":"`
 	const suffix = `"}`
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, prefix)
 		_, _ = io.WriteString(w, strings.Repeat("x", int(bodySize.Load())))

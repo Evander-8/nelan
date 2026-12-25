@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -21,7 +20,7 @@ import (
 
 // The tunnel must sign with the key negotiated at login, not a random one.
 func TestLoginSignKeyReachesTunnelClient(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/authConfig"):
 			_, _ = w.Write([]byte(`{"code":0,"data":{"isLogin":1,"antiMITMAttackData":{"enable":1,"antiMITMRequest":true,"devicePubKeyMod":"ABCD","devicePubKeyExp":"65537","challenge":"abc"}}}`))
@@ -66,7 +65,7 @@ func TestLoginSignKeyFollowsAntiMITMConfig(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/authConfig") {
 					_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1,"csrfToken":"csrf-1"`+tc.anti+`}}`)
 					return
@@ -154,7 +153,7 @@ func TestConnectPassesAntiMITMSignKeyToTunnel(t *testing.T) {
 		}
 	})
 
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/public/manifest":
 			_, _ = io.WriteString(w, `{"code":0,"data":{}}`)

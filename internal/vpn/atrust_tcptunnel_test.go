@@ -26,6 +26,7 @@ import (
 func startMockTCPTunnelServer(t *testing.T, onConn func(net.Conn)) string {
 	t.Helper()
 	certSrc := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	trustTestCerts(t, certSrc.Certificate())
 	certs := certSrc.TLS.Certificates
 	certSrc.Close()
 
@@ -140,7 +141,7 @@ func newTestTunnelSession(nodeAddr string, zeroRTT bool) *Session {
 }
 
 func TestTunnelSessionRotationDuringHandshake(t *testing.T) {
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-2", Path: "/"})
 		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
 	}))

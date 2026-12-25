@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -183,26 +182,33 @@ type atrustPwdSession struct {
 }
 
 func newATrustPwdSession(baseHost string, dial func(context.Context, string, string) (net.Conn, error), ask func(context.Context, Challenge) (Answer, error)) *atrustPwdSession {
-	tr := &http.Transport{
-		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
-		ResponseHeaderTimeout: 15 * time.Second,
-	}
-	if dial != nil {
-		tr.DialContext = dial
-		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-			defer cancel()
-			raw, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			host, _, _ := net.SplitHostPort(addr)
-			conn, err := handshakeATrust(ctx, raw, host)
-			if err != nil {
-				_ = raw.Close()
-			}
-			return conn, err
+	var rt http.RoundTripper
+	tlsCfg, tlsErr := gatewayTLSConfig("")
+	if tlsErr != nil {
+		rt = errorRoundTripper{err: tlsErr}
+	} else {
+		tr := &http.Transport{
+			TLSClientConfig:       tlsCfg,
+			ResponseHeaderTimeout: 15 * time.Second,
 		}
+		if dial != nil {
+			tr.DialContext = dial
+			tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+				defer cancel()
+				raw, err := dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				host, _, _ := net.SplitHostPort(addr)
+				conn, err := handshakeATrust(ctx, raw, host)
+				if err != nil {
+					_ = raw.Close()
+				}
+				return conn, err
+			}
+		}
+		rt = tr
 	}
 	jar, _ := cookiejar.New(nil)
 	deviceID := atrustRandHex(32)
@@ -212,7 +218,7 @@ func newATrustPwdSession(baseHost string, dial func(context.Context, string, str
 		rid:        base64.StdEncoding.EncodeToString([]byte(baseHost)),
 		deviceID:   deviceID,
 		env:        atrustEnvHeader(deviceID),
-		httpClient: &http.Client{Transport: tr, Jar: jar, Timeout: 25 * time.Second},
+		httpClient: &http.Client{Transport: rt, Jar: jar, Timeout: 25 * time.Second},
 		ask:        ask,
 	}
 }
@@ -470,7 +476,9 @@ func (s *atrustPwdSession) authConfigWith(ctx context.Context, purpose authConfi
 		s.signKey[i] = first[i] ^ second[i]
 	}
 	if anti.Enable == 1 && !bool(anti.AntiMITMRequest) && len(s.signKey) > 0 && anti.Ticket != "" {
-		_ = s.performAntiMITMRequest(ctx, anti.Ticket)
+		if err := s.performAntiMITMRequest(ctx, anti.Ticket); err != nil {
+			return nil, err
+		}
 	}
 	return config, nil
 }

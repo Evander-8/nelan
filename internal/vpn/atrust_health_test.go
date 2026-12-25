@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +17,7 @@ import (
 )
 
 func TestCheckSessionReturnsFreshStateAndReportsExpiry(t *testing.T) {
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" {
 			http.NotFound(w, r)
 			return
@@ -64,7 +63,7 @@ func (c *healthTrackedConn) Close() error {
 
 func TestRefreshKeepsCSRFAndCookiesAcrossChecks(t *testing.T) {
 	var requests atomic.Int32
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" || r.URL.Query().Get("needTicket") != "0" {
 			http.NotFound(w, r)
 			return
@@ -205,7 +204,7 @@ func TestHealthCheckAcceptsLoginFieldVariants(t *testing.T) {
 		`{"code":0,"data":{"isLogin":1,"antiMITMAttackData":{"enable":0,"antiMITMRequest":0}}}`,
 	} {
 		var requests atomic.Int32
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
 			if r.Method != "GET" || r.URL.Path != "/passport/v1/public/authConfig" || r.URL.Query().Get("needTicket") != "0" {
 				t.Error("health check attempted a login")
@@ -240,7 +239,7 @@ func TestCompatibleHealthCheckRequiresExplicitLogin(t *testing.T) {
 		{`{"code":"0","data":{"isLogin":1,"antiMITMAttackData":{"enable":1,"ticket":"test"}}}`, false},
 		{`{"code":0,"data":{"isLogin":1,"antiMITMAttackData":{"enable":"1","ticket":"test"}}}`, false},
 	} {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet || r.URL.Path != "/passport/v1/public/authConfig" {
 				t.Errorf("unexpected compatibility request: %s %s", r.Method, r.URL.Path)
 			}
@@ -258,7 +257,7 @@ func TestCompatibleHealthCheckRequiresExplicitLogin(t *testing.T) {
 func TestCheckSessionCancellationDoesNotPoisonControlSession(t *testing.T) {
 	requested := make(chan struct{})
 	var calls atomic.Int32
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		if n == 1 {
 			close(requested)
@@ -307,7 +306,7 @@ func TestCheckSessionCancellationDoesNotPoisonControlSession(t *testing.T) {
 }
 
 func TestSessionRotationSurvivesSaveFailure(t *testing.T) {
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "refreshed", Path: "/"})
 		_, _ = io.WriteString(w, `{"code":0,"data":{"isLogin":1}}`)
 	}))
@@ -327,7 +326,7 @@ func TestSessionSnapshotAvailableDuringRefreshAndSave(t *testing.T) {
 	requested, saving := make(chan struct{}), make(chan struct{})
 	respond, finishSave := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(requested)
 		select {
 		case <-respond:
@@ -392,7 +391,7 @@ func TestSessionSnapshotAvailableDuringRefreshAndSave(t *testing.T) {
 }
 
 func TestSPAHealthRefresh(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("needTicket") != "0" || r.URL.Path != "/passport/v1/public/authConfig" {
 			t.Errorf("unexpected refresh %s", r.URL)
 		}

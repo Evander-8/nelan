@@ -3,6 +3,7 @@ package vpn
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,7 +131,12 @@ func discoveryError(err error) error {
 	var dns *net.DNSError
 	var network net.Error
 	var record tls.RecordHeaderError
+	var unknownAuth x509.UnknownAuthorityError
+	var invalidCert x509.CertificateInvalidError
+	var hostErr x509.HostnameError
 	switch {
+	case errors.As(err, &unknownAuth), errors.As(err, &invalidCert), errors.As(err, &hostErr):
+		return errors.New("网关 TLS 证书校验失败，请检查网关证书或通过 NELAN_CA_CERT 指定公司根 CA")
 	case errors.As(err, &status):
 		switch {
 		case status.status >= 300 && status.status < 400:

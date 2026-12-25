@@ -3,6 +3,8 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -280,6 +282,16 @@ func TestCancelOnlyOneLogin(t *testing.T) {
 	}
 }
 
+func trustTestCert(t *testing.T, cert *x509.Certificate) {
+	t.Helper()
+	caPath := filepath.Join(t.TempDir(), "test-ca.pem")
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	if err := os.WriteFile(caPath, data, 0o600); err != nil {
+		t.Fatalf("write test CA: %v", err)
+	}
+	t.Setenv("NELAN_CA_CERT", caPath)
+}
+
 func TestDefaultConnectorCancelAutoLogin(t *testing.T) {
 	t.Run("CancelWhileStallingManifest", func(t *testing.T) {
 		arrived := make(chan struct{}, 1)
@@ -293,6 +305,7 @@ func TestDefaultConnectorCancelAutoLogin(t *testing.T) {
 		}))
 		defer srv.Close()
 		defer close(release)
+		trustTestCert(t, srv.Certificate())
 
 		service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 		if err != nil {
@@ -344,6 +357,7 @@ func TestDefaultConnectorCancelAutoLogin(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
+		trustTestCert(t, srv.Certificate())
 
 		service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 		if err != nil {

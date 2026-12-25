@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -25,7 +24,7 @@ func TestBindingReasonAndPendingIdentity(t *testing.T) {
 	}
 	var binds, prompts atomic.Int32
 	var device atomic.Value
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rnd","authServerInfoList":[{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
@@ -100,7 +99,7 @@ func TestBindingReasonAndPendingIdentity(t *testing.T) {
 
 func TestBindingIncludesOnlyExplicitlySelectedDevices(t *testing.T) {
 	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
@@ -153,7 +152,7 @@ func TestBindingReasonIsBoundedAndOptional(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				if tc.name == "self-service" {
 					io.WriteString(w, `{"code":0,"data":{"bindStatus":0}}`)

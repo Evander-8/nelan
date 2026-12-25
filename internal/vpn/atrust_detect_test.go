@@ -23,7 +23,7 @@ import (
 
 func TestDetectGatewayPrimarySourcesAndDefaultDomain(t *testing.T) {
 	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Method != http.MethodGet || r.URL.Path != "/passport/v1/public/authConfig" ||
 			r.URL.Query().Get("needTicket") != "1" ||
@@ -90,7 +90,7 @@ func TestDetectGatewayConfigVariantsAndSafeErrors(t *testing.T) {
 		{"too large", 200, strings.Repeat("x", atrustMaxResponseBytes+1), "响应过大"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc.status == 302 {
 					w.Header().Set("Location", "https://other.example.test/login?ticket=hidden-body")
 				}
@@ -157,7 +157,7 @@ func TestExpiredSavedSessionDoesNotReplayCredentials(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := calls.Add(1)
 				if r.Method != "GET" || r.URL.Path != "/passport/v1/public/authConfig" {
 					t.Errorf("unexpected request: %s", r.URL.Path)
@@ -227,7 +227,7 @@ func TestDetectGatewayNormalizesRejectsAndDeduplicates(t *testing.T) {
 		}
 	}
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" {
 			http.NotFound(w, r)
 			return
@@ -370,6 +370,7 @@ func TestSPAAuthConfigHandshake(t *testing.T) {
 			}}
 			server.StartTLS()
 			defer server.Close()
+			trustTestCerts(t, server.Certificate())
 			addr := server.Listener.Addr().String()
 			spa, err := newSPADialer("fc14116030915409", spaRandomDeviceID(), (&net.Dialer{}).DialContext)
 			if err != nil {

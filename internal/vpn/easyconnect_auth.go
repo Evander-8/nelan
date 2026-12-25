@@ -6,7 +6,6 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -579,12 +578,19 @@ func (a *easyConnectAuthenticator) lastLocalIP() net.IP {
 }
 
 func newEasyConnectHTTPClient(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+	tlsCfg, err := gatewayTLSConfig("")
+	if err != nil {
+		return &http.Client{
+			Timeout:   easyConnectHTTPTimeout,
+			Transport: errorRoundTripper{err: err},
+		}
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// Gateway control traffic must use the underlay even if HTTPS_PROXY
 	// points at a local proxy that currently routes through this profile.
 	transport.Proxy = nil
 	transport.DialContext = dial
-	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	transport.TLSClientConfig = tlsCfg
 	transport.ResponseHeaderTimeout = easyConnectResponseHeaderTimeout
 	return &http.Client{
 		Timeout:   easyConnectHTTPTimeout,

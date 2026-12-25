@@ -125,7 +125,7 @@ func TestEasyConnectAuthFactorDispatch(t *testing.T) {
 
 func newTestECAuthServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string) {
 	t.Helper()
-	srv := httptest.NewTLSServer(handler)
+	srv := newTrustedTLSServer(t, handler)
 	t.Cleanup(srv.Close)
 	u, err := url.Parse(srv.URL)
 	if err != nil {

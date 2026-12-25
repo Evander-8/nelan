@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -32,7 +31,7 @@ func TestATrustManualPasswordChangeRespectsSecondaryAuth(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var verified, submitted atomic.Bool
-			gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gw := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/passport/v1/public/authConfig":
 					fmt.Fprintf(w, `{"code":0,"data":{"defaultDomain":"local","pubKey":%q,"pubKeyExp":"%d"}}`, key.N.Text(16), key.E)
@@ -108,7 +107,7 @@ func TestATrustForcedPasswordChangeFlow(t *testing.T) {
 	var changed, completed atomic.Bool
 	var logins atomic.Int32
 
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","firstAuth":["auth/psw"],"defaultDomain":"local","authServerInfoList":[{"authType":"auth/psw","loginDomain":"other"},{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)
@@ -289,7 +288,7 @@ func TestATrustManualSecurityModifyPwdFlow(t *testing.T) {
 	}
 	var securityCalled atomic.Bool
 
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			fmt.Fprintf(w, `{"code":0,"data":{"csrfToken":"csrf-1","pubKey":%q,"pubKeyExp":"%d","antiReplayRand":"rand-1","defaultDomain":"corp","authServerInfoList":[{"authType":"auth/psw","loginDomain":"corp"},{"authType":"auth/psw","loginDomain":"local"}]}}`, key.N.Text(16), key.E)

@@ -73,6 +73,10 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, addre
 		s.logs.Addf(LogInfo, "[分流] %s -> 直连 %s", source, target.Address())
 		return conn, nil
 	}
+	if s.shouldBlockDirectDNS(target.Host) {
+		s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（内网域名禁止本机 DNS 解析） %s", source, target.Address())
+		return nil, routing.ErrUnmatched
+	}
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", target.Host)
 	if err != nil {
 		s.logs.Addf(LogWarn, "[分流] %s -> 直连失败 %s：%v", source, target.Address(), err)

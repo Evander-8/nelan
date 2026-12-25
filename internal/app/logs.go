@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +68,7 @@ func (l *LogStore) Add(level LogLevel, message string) {
 	if l == nil {
 		return
 	}
-	message = strings.TrimSpace(message)
+	message = redactSensitive(strings.TrimSpace(message))
 	if message == "" {
 		return
 	}
@@ -181,4 +182,18 @@ func RedactURL(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+var (
+	secretQueryRe  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|sid|ticket|token|access_token|refresh_token)=([^&\s"';]+)`)
+	secretHeaderRe = regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie|x-sdp-signature|x-request-sig|x-response-sig)\s*:\s*([^\r\n]+)`)
+)
+
+func redactSensitive(message string) string {
+	if message == "" {
+		return message
+	}
+	message = secretQueryRe.ReplaceAllString(message, "$1=<redacted>")
+	message = secretHeaderRe.ReplaceAllString(message, "$1: <redacted>")
+	return message
 }

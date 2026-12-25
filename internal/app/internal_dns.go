@@ -331,3 +331,49 @@ func isUnknownName(err error) bool {
 	var dnsErr *net.DNSError
 	return errors.As(err, &dnsErr) && dnsErr.IsNotFound
 }
+
+var reservedInternalSuffixes = []string{
+	".internal",
+	".corp",
+	".lan",
+	".intranet",
+	".home.arpa",
+	".localdomain",
+}
+
+func (s *Service) shouldBlockDirectDNS(rawHost string) bool {
+	host := normalizeHost(rawHost)
+	if host == "" || host == "localhost" {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range reservedInternalSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.internal == nil || s.internal.gatewayHosts[host] {
+		return false
+	}
+	zone := routing.InternalZone(host)
+	if zone == "" {
+		return false
+	}
+	for _, profile := range s.config.Profiles {
+		current := s.connections[profile.ID]
+		if current == nil || current.scope == nil {
+			continue
+		}
+		if current.scope.allows(host, zone) {
+			return true
+		}
+	}
+	return false
+}

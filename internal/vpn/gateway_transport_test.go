@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
@@ -46,7 +45,7 @@ func TestClosedGatewayTransportRefusesLateDials(t *testing.T) {
 
 func TestGatewaySystemDNSKeepsHTTPSAuthority(t *testing.T) {
 	const host = "vpn.example.test"
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServerForHost(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS.ServerName != host || !strings.HasPrefix(r.Host, host+":") {
 			t.Errorf("gateway name lost: SNI=%q Host=%q", r.TLS.ServerName, r.Host)
 		}

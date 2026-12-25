@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -77,7 +76,7 @@ func TestParseAndApplyAppNames(t *testing.T) {
 }
 
 func TestResumeKeepsNamesAndRotatedSIDFromSameResourceResponse(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/passport/v1/public/authConfig":
 			if c, err := r.Cookie("sid"); err != nil || c.Value != "sid-1" {
@@ -121,7 +120,7 @@ func TestResumeKeepsNamesAndRotatedSIDFromSameResourceResponse(t *testing.T) {
 }
 
 func TestResumeOnlyNeverStartsPrimaryLogin(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
@@ -135,7 +134,7 @@ func TestResumeOnlyNeverStartsPrimaryLogin(t *testing.T) {
 }
 
 func TestATrustRequiresCredentialsOnlyWhenStartingPrimaryLogin(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" {
 			t.Errorf("unexpected login attempt with missing credentials: %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -234,7 +233,7 @@ func TestStripSessionSIDAndSessionClientData(t *testing.T) {
 	}
 
 	// Verify Session.ClientData returns latest health snapshot.
-	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/passport/v1/public/authConfig" {
 			http.NotFound(w, r)
 			return
@@ -279,7 +278,7 @@ func TestConnectCanceledAndNilSessionClose(t *testing.T) {
 	t.Run("CancelWhileWaitingManifest", func(t *testing.T) {
 		arrived := make(chan struct{}, 1)
 		release := make(chan struct{})
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case arrived <- struct{}{}:
 			default:
@@ -335,7 +334,7 @@ func TestConnectCanceledAndNilSessionClose(t *testing.T) {
 	})
 
 	t.Run("CancelWhileWaitingChallenge", func(t *testing.T) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := newTrustedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/public/manifest":
